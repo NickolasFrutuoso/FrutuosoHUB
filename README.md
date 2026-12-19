@@ -1,0 +1,146 @@
+# Frutuoso HUB — UI Library
+
+Biblioteca de interface em arquivo único (base para todos os nossos scripts), com visual e API no estilo Alexandria/Ouroboros (base Obsidian).
+
+- **Base:** [Obsidian UI Library](https://github.com/deividcomsono/Obsidian) (MIT, © 2025 deividcomsono)
+- **Modificações/extras:** © 2026 Frutuoso — tema escuro padrão, fontes GothamSSm, Home tab, Crafting, Discord, dropdowns com Select All/Deselect (multi), sliders com glow no preenchimento, glow 4 camadas nos checkboxes marcados e nas barras de progresso, botão de minimizar, círculo flutuante arrastável com logo, contorno de janela arredondado, sidebar/rodapé estilo Alexandria, e os extras de Window/Tab.
+- **Addons inclusos no mesmo arquivo:** `Library.ThemeManager` e `Library.SaveManager` (temas e configs).
+- **Objeto global:** `getgenv().FrutuosoGetLibrary` (função que retorna a Library). Nunca use `getgenv().Library` — esse nome pertence ao hub Obsidian/Alexandria e é zerado no Unload dele.
+
+## Arquivos
+
+| Arquivo | O que é |
+|---|---|
+| `Library.lua` | A biblioteca completa (arquivo único, ~772 KB, 23 mil linhas) |
+| `Example.lua` | Script de exemplo (Home, Automation, Quests, Shop, Teleport, Crafting, Settings, Discord) |
+| `LICENSE` | MIT (Obsidian + Frutuoso) |
+
+## Como carregar
+
+Depois de subir no GitHub, use a URL raw:
+
+```lua
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"))()
+```
+
+Para testar local no Real (sem GitHub), com `Library.lua` salvo em `workspace/FrutuosoHUB/Library.lua`:
+
+```lua
+local Library = loadstring(readfile("FrutuosoHUB/Library.lua"), "=FrutuosoHUB")()
+loadstring(readfile("FrutuosoHUB/Example.lua"), "=FrutuosoExample")()
+```
+
+## Uso básico
+
+```lua
+local Window = Library:CreateWindow({
+    Logo = "rbxassetid://98507253428744", -- wordmark Frutuoso (opcional; sem isso usa monograma "F")
+    LogoSize = UDim2.fromOffset(126, 42),
+    Title = "Frutuoso",
+    Footer = "Nome do Jogo",
+    Size = UDim2.fromOffset(940, 560),
+    Center = true,
+    AutoShow = true,
+    Resizable = true,
+    ToggleKeybind = Enum.KeyCode.RightControl,
+})
+
+Window:SetVersion("Build: 0.1")
+Window:SetFooterLeft("discord.gg/...")
+
+-- Aba Home (perfil + status ao vivo + links)
+Window:AddHomeTab({
+    Username = game:GetService("Players").LocalPlayer.DisplayName,
+    GameName = "Nome do Jogo",
+    Creator = "Estúdio",
+    Links = {
+        { Title = "Community", Url = "discord.gg/...", Icon = "message-circle" },
+    },
+})
+
+-- Aba normal
+local Main = Window:AddTab("Main", "house")
+local Left = Main:AddLeftGroupbox("Controles", "sliders-horizontal")
+local Right = Main:AddRightGroupbox("Extras", "sparkles")
+
+Left:AddToggle("MeuToggle", { Text = "Ligar algo", Default = false, Callback = function(v) end })
+Left:AddSlider("MeuSlider", { Text = "Valor", Default = 50, Min = 0, Max = 100, Rounding = 0, Suffix = "%", Callback = function(v) end })
+Left:AddDropdown("MeuDropdown", { Text = "Escolha", Values = { "A", "B", "C" }, Default = 1, Callback = function(v) end })
+Left:AddInput("MeuInput", { Text = "Nome", Default = "", Placeholder = "Digite...", Finished = true })
+Left:AddButton({ Text = "Executar", Func = function() end })
+Left:AddDivider()
+Left:AddLabel("Texto"):AddKeyPicker("MinhaKey", { Default = "E", Mode = "Toggle", Text = "Minha key" })
+Left:AddLabel("Cor"):AddColorPicker("MinhaCor", { Default = Color3.fromRGB(125, 85, 255), Title = "Cor" })
+```
+
+Elementos disponíveis: `AddToggle`, `AddCheckbox`, `AddSlider`, `AddDropdown`, `AddInput`, `AddButton`, `AddLabel`, `AddDivider`, `AddColorPicker`, `AddKeyPicker`, `AddDependencyBox`, `AddDependencyGroupbox`, `AddViewport`, `AddImage`, `AddVideo`, `AddSettings`.
+
+## Extras
+
+```lua
+-- Clima e escala
+Library:SetWeather("Snow")          -- None / Snow / Sakura / Rain
+Library:SetWeatherMode("Screen")    -- Screen | Window
+Library:SetUserScale(100)           -- 50..200 (%)
+Library:SetAdaptiveSize(true)
+Library:GetAdaptiveScale()
+
+-- Fundo, minimizar e aviso rápido
+Library:SetBackgroundDim(true, 0.5)
+Library:Minimize()
+Library:Restore()
+Library:AddHint("Feito!", 3)
+
+-- Botão flutuante (círculo com a logo do Discord) e "ilha"
+Library:SetToggleButtonVisible(true)
+Library:SetIslandEnabled(true)      -- mantido por compatibilidade (sem pílula)
+
+-- Páginas extras
+Window:AddHomeTab({ ... })
+local Crafting = Window:AddCraftingPage({ Items = { ... } })
+Window:AddDiscordTab({ Title = "Ouroboros", Invite = "discord.gg/...", Website = "..." })
+
+-- Window/Tab extras
+Window:SetFooterLeft("...") / SetFooterRight("...") / SetVersion("...") / SetBadge("...")
+Window:SetUsername("...") / SetProfile({ ... })
+Window:SetSidebarVisible(true) / SetTabLayout("Sidebar"|"Compact")
+Main:SetSelected(true) / SetText("...") / SetCounts(3) / Refresh() / RefreshLive()
+```
+
+## Temas e configs (addons inclusos)
+
+```lua
+local UISettings = Window:AddTab("Settings", "settings")
+local ThemeManager = Library.ThemeManager
+local SaveManager = Library.SaveManager
+
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+ThemeManager:SetFolder("FrutuosoHUB")
+SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
+SaveManager:BuildConfigSection(UISettings)
+ThemeManager:ApplyToTab(UISettings)
+```
+
+## Observações
+
+- `Library:Unload()` destrói tudo (janela, clima, dim, botão flutuante) e limpa `getgenv().FrutuosoGetLibrary`.
+- Tecla padrão para abrir/fechar: `RightControl` (configurável em `ToggleKeybind`).
+- Glow: checkboxes marcados, preenchimento de sliders (>0) e barras de progresso (Crafting, carregamento, notificação). Botões não têm glow.
+- Círculo flutuante: arraste com mouse/toque (limite de 6px entre clique e arraste) mantém o círculo dentro da tela e salva a posição em `Library.ToggleButtonPosition`.
+- O arquivo é um só: biblioteca + extras + ThemeManager + SaveManager.
+
+## Subir para o Git
+
+```bash
+git init
+git add Library.lua Example.lua README.md LICENSE
+git commit -m "Frutuoso HUB 1.0.0"
+git branch -M main
+git remote add origin https://github.com/NickolasFrutuoso/FrutuosoHUB.git
+git push -u origin main
+```
+
+A URL de carregamento e o `Example.lua` já estão apontando para `NickolasFrutuoso/FrutuosoHUB`.
