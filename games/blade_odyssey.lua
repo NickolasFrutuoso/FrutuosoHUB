@@ -1149,6 +1149,14 @@ Window:AddHomeTab({
     },
 })
 
+-- Discord tab (hidden from the tab bar; opened by the Discord button in the sidebar/footer)
+Window:AddDiscordTab({
+    Title = "Frutuoso",
+    Invite = "discord.gg/frutuoso",
+    Website = "github.com/NickolasFrutuoso/FrutuosoHUB",
+    Description = "Updates, support and new releases all land in the server first.",
+})
+
 --// ===================== WEAPONS & SKILLS =====================
 local SkillsFolder = RS:FindFirstChild("Skills")
 
@@ -1278,7 +1286,7 @@ local function refreshWeapons()
     refreshSkills()
 end
 
--- Auto Attack (M1) checkbox shared by the Farm and Weapons boxes
+-- Auto Attack (M1) checkbox (single toggle in the Farm box; mirrored from headless Configure)
 local function setAutoM1(v, from)
     S.autoM1 = v == true
     if not S.autoM1 and S.holdOn then
@@ -1288,7 +1296,6 @@ local function setAutoM1(v, from)
     if S._syncM1 then return end
     S._syncM1 = true
     if from ~= "m1" and ui.m1Toggle then pcall(function() ui.m1Toggle:SetValue(S.autoM1) end) end
-    if from ~= "aa" and ui.autoAttack then pcall(function() ui.autoAttack:SetValue(S.autoM1) end) end
     S._syncM1 = false
 end
 
@@ -1497,11 +1504,6 @@ ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
         S.weapon.auto = v == true
         S.weapon.next = 0
     end,
-})
-ui.autoAttack = WeaponBox:AddToggle("AutoAttack", {
-    Text = "Auto Attack (M1)",
-    Default = true,
-    Callback = function(v) setAutoM1(v, "aa") end,
 })
 ui.weaponInfoLabel = WeaponBox:AddLabel("Weapon: —")
 
@@ -1865,6 +1867,176 @@ MenuBox:AddButton({
         if c then pcall(function() c:Invoke("Unload") end) else if Library then Library:Unload() end end
     end,
 })
+
+local InterfaceBox = ConfigTab:AddLeftGroupbox("Interface", "monitor")
+local SizeLabel = InterfaceBox:AddLabel("Size: - | Pos: -")
+local function RefreshSizeLabel()
+    local Frame = Window.MainFrame
+    if not Frame then
+        return
+    end
+    local Abs, Size = Frame.AbsolutePosition, Frame.AbsoluteSize
+    pcall(function()
+        SizeLabel:SetText(
+            string.format(
+                "Size: %d, %d | Pos: %d, %d",
+                math.floor(Size.X / Library.DPIScale + 0.5),
+                math.floor(Size.Y / Library.DPIScale + 0.5),
+                math.floor(Abs.X + 0.5),
+                math.floor(Abs.Y + 0.5)
+            )
+        )
+    end)
+end
+InterfaceBox:AddButton({
+    Text = "Copy size & position",
+    Func = function()
+        local Frame = Window.MainFrame
+        if Frame and setclipboard then
+            setclipboard(string.format("%d, %d", math.floor(Frame.AbsoluteSize.X), math.floor(Frame.AbsoluteSize.Y)))
+        end
+    end,
+})
+InterfaceBox:AddToggle("ToggleButton", {
+    Text = "Toggle Button",
+    Default = true,
+    Callback = function(Value)
+        Library:SetToggleButtonVisible(Value == true)
+    end,
+})
+InterfaceBox:AddDropdown("ToggleButtonMode", {
+    Text = "Toggle Button Mode",
+    Values = { "For Mobile & Mac Only", "Both Mobile & PC" },
+    Default = 1,
+})
+InterfaceBox:AddToggle("DisplayIsland", {
+    Text = "Display Island",
+    Default = true,
+    Callback = function(Value)
+        Library:SetIslandEnabled(Value == true)
+    end,
+})
+-- Tracks held mouse/touch pointers so UI Scale only applies on release
+local UserInputService = game:GetService("UserInputService")
+Library._PointersDown = 0
+if not Library._PointerTrackerConn then
+    Library._PointerTrackerConn = UserInputService.InputBegan:Connect(function(Input)
+        if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+            Library._PointersDown = (Library._PointersDown or 0) + 1
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(Input)
+        if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+            Library._PointersDown = math.max(0, (Library._PointersDown or 1) - 1)
+            if Library._PendingUIScale ~= nil then
+                local Pending = Library._PendingUIScale
+                Library._PendingUIScale = nil
+                Library:SetUserScale(Pending)
+            end
+        end
+    end)
+end
+
+InterfaceBox:AddSlider("UIScale", {
+    Text = "UI Scale",
+    Default = 100,
+    Min = 50,
+    Max = 150,
+    Rounding = 0,
+    Suffix = "%",
+    FormatDisplayValue = function(slider, value)
+        local ScreenPct = math.floor(Library:GetAdaptiveScale() * 100 + 0.5)
+        return string.format("%d%% (screen: %d%%)", value, ScreenPct)
+    end,
+    Callback = function(Value)
+        if (Library._PointersDown or 0) > 0 then
+            Library._PendingUIScale = Value
+            return
+        end
+        Library._PendingUIScale = nil
+        Library:SetUserScale(Value)
+    end,
+})
+InterfaceBox:AddToggle("AdaptiveSize", {
+    Text = "Adaptive Size",
+    Default = true,
+    Callback = function(Value)
+        Library:SetAdaptiveSize(Value == true)
+        pcall(function()
+            Library.Options.UIScale:Display()
+        end)
+    end,
+})
+InterfaceBox:AddDropdown("WeatherSelect", {
+    Text = "Weather",
+    Values = Library:GetWeatherTypes(),
+    Default = 1,
+    Callback = function(Value)
+        Library:SetWeather(Value)
+    end,
+})
+InterfaceBox:AddDropdown("WeatherModeSelect", {
+    Text = "Weather Mode",
+    Values = Library:GetWeatherModes(),
+    Default = 1,
+    Callback = function(Value)
+        Library:SetWeatherMode(Value)
+    end,
+})
+InterfaceBox:AddToggle("BackgroundDim", {
+    Text = "Background Dim",
+    Default = false,
+    Callback = function(Value)
+        Library:SetBackgroundDim(Value == true, Library.BackgroundDimAmount)
+    end,
+})
+InterfaceBox:AddSlider("DimAmount", {
+    Text = "Dim Amount",
+    Default = 50,
+    Min = 0,
+    Max = 100,
+    Rounding = 0,
+    Suffix = "%",
+    Callback = function(Value)
+        Library:SetBackgroundDim(Library.BackgroundDim, Value / 100)
+    end,
+})
+
+local ThemingBox = ConfigTab:AddLeftGroupbox("Theming", "paintbrush")
+local function BindThemeColor(LabelText, SchemeKey, PickerIdx)
+    local Row = ThemingBox:AddLabel(LabelText)
+    Row:AddColorPicker(PickerIdx, {
+        Default = Library.Scheme[SchemeKey],
+        Title = LabelText,
+        Callback = function(Color)
+            Library.Scheme[SchemeKey] = Color
+            -- keep the ThemeManager ColorPicker (Options[SchemeKey]) in sync:
+            -- Export/Save theme read the current colors from it
+            local SchemeOption = Library.Options[SchemeKey]
+            if SchemeOption and SchemeOption ~= Library.Options[PickerIdx] and SchemeOption.SetValueRGB then
+                SchemeOption:SetValueRGB(Color)
+            end
+            Library:UpdateColorsUsingRegistry()
+        end,
+    })
+end
+BindThemeColor("Accent", "AccentColor", "AccentPicker")
+BindThemeColor("Backgrounds", "BackgroundColor", "BackgroundPicker")
+BindThemeColor("Main Backgrounds", "MainColor", "MainPicker")
+BindThemeColor("Outline", "OutlineColor", "OutlinePicker")
+BindThemeColor("Text Color", "FontColor", "FontPicker")
+
+-- Themes + configuration (bundled addons: auto save / load / theme editor)
+local ThemeManager = Library.ThemeManager
+local SaveManager = Library.SaveManager
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+ThemeManager:SetFolder("FrutuosoHUB")
+SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
+SaveManager:BuildConfigSection(ConfigTab)
+ThemeManager:ApplyToTab(ConfigTab)
 
 --// ===================== SUBSYSTEMS (TICKS) =====================
 local function invCount(name)
@@ -2542,6 +2714,7 @@ if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end
 Library.ToggleKeybind = Library.Options.MenuKeybind
 Library:SetAdaptiveSize(true)
 Library:SetToggleButtonVisible(true)
+Library:SetIslandEnabled(true)
 
 refreshRows()
 refreshWeapons()
@@ -2580,8 +2753,10 @@ task.spawn(function()
     while S.alive do
         pcall(refreshInfo)
         pcall(refreshAllLabels)
+        pcall(RefreshSizeLabel)
         task.wait(0.5)
     end
 end)
+pcall(RefreshSizeLabel)
 
 print("[Frutuoso HUB] Blade Odyssey loaded")
