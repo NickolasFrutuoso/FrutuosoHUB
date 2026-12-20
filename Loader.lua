@@ -9,7 +9,9 @@
 
     Como funciona:
       * "Load script" (ou ENTER) valida a key em CONFIG.KeyListUrl (JSON remoto),
-        baixa CONFIG.LibraryUrl (Library.lua do Frutuoso HUB), executa e fecha o Loader.
+        baixa CONFIG.DispatcherUrl (o intermediário), executa e fecha o Loader.
+        O intermediário lê o PlaceId: se o jogo estiver em GAMES ele carrega o
+        script daquele jogo; se não, mostra o aviso de jogo não suportado.
       * "Get a key" copia BRAND.KeyLink para a área de transferência.
       * Lista de keys (keys.json):
             { "keys": ["FRUTU-XXXX-XXXX-XXXX-XXXX"] }
@@ -49,8 +51,8 @@ local BRAND = {
 local CONFIG = {
     -- Lista remota de keys válidas (JSON). Editar no repo: NickolasFrutuoso/FrutuosoHUB → keys.json
     KeyListUrl              = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/keys.json",
-    -- Script carregado quando a key é aceita
-    LibraryUrl              = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua",
+    -- Intermediário (Dispatcher.lua): lê o PlaceId do jogo e carrega o script certo
+    DispatcherUrl           = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Dispatcher.lua",
     -- Key/preferências salvas no workspace do executor
     KeyCacheFile            = "FrutuosoLoader/key.txt",
     PrefsFile               = "FrutuosoLoader/prefs.json",
@@ -1271,7 +1273,7 @@ local function httpGetRetry(url, tries)
     local lastErr = "unknown"
     for i = 1, tries or 1 do
         local ok, res = pcall(function() return game:HttpGet(url) end)
-        if ok and type(res) == "string" and #res > 0 then
+        if ok and type(res) == "string" and #res > 0 and not res:find("^404") then
             return true, res
         end
         lastErr = ok and "empty response" or tostring(res)
@@ -1324,23 +1326,23 @@ local function startLoad()
             return
         end
 
-        -- 2) key ok → baixa e executa a Library
+        -- 2) key ok → baixa e executa o Dispatcher (intermediário que escolhe o script pelo PlaceId)
         log("key accepted")
         setBadge("Key valid", COL.Light)
         setStatus("Key accepted. Loading script…", COL.Light)
         saveKey(key)
 
-        local okLib, body = httpGetRetry(CONFIG.LibraryUrl .. "?t=" .. tostring(os.time()), 3)
+        local okLib, body = httpGetRetry(CONFIG.DispatcherUrl .. "?t=" .. tostring(os.time()), 3)
         if not okLib then
             State.loading = false
             stopLoadingAnim()
-            log("library download failed: " .. tostring(body))
+            log("dispatcher download failed: " .. tostring(body))
             setBadge("Invalid key", COL.Error)
             setStatus("Load failed. Try again.", COL.Error)
             return
         end
 
-        local chunk, compileErr = loadstring(body, "=FrutuosoHUB")
+        local chunk, compileErr = loadstring(body, "=FrutuosoDispatcher")
         if not chunk then
             State.loading = false
             stopLoadingAnim()
@@ -1359,7 +1361,7 @@ local function startLoad()
             return
         end
 
-        log("Frutuoso HUB loaded")
+        log("dispatcher loaded")
         setStatus("Loaded.", COL.Light)
         State.loading = false
         task.wait(0.15)
