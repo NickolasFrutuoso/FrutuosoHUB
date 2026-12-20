@@ -30,7 +30,7 @@ local BRAND = {
     Kind          = "Loader",
     Brand         = "Frutuoso",
     HubName       = "Frutuoso HUB",
-    DiscordInvite = "discord.gg/frutuoso",           -- TODO: convite real do Discord
+    DiscordInvite = "discord.gg/ePd7VcXYX",
     DiscordLogo   = "rbxassetid://72895946939278",   -- logo quadrada do Discord (mesma da Library)
     Copyright     = "© 2026 Frutuoso. All Rights Reserved.",
 }

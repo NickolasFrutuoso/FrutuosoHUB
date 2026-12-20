@@ -47,9 +47,9 @@ local BRAND = {
     Brand          = "Frutuoso",                     -- nome curto (card Discord, "Buy X Premium", copyright)
     HubName        = "Frutuoso HUB",
     Version        = "v0.1",                         -- versão do script (linha "Script version" do card da key)
-    DiscordInvite  = "discord.gg/frutuoso",          -- TODO: convite real do Discord (o botão copia esse link e a contagem online/membros vem da API do Discord por ele)
+    DiscordInvite  = "discord.gg/ePd7VcXYX",          -- convite real do Discord (o botão copia este link e a contagem online/membros vem da API do Discord por ele)
     DiscordLogo    = "rbxassetid://72895946939278",  -- logo quadrada do Discord do Frutuoso HUB (a mesma usada na Library)
-    KeyLink        = "https://discord.gg/frutuoso",  -- TODO: link de como conseguir a key (site/Discord) — é o que o "Get a key" copia
+    KeyLink        = "https://discord.gg/ePd7VcXYX",  -- link de como conseguir a key (convite do Discord) — é o que o "Get a key" copia
     GameTitle      = "[⚔️] BLADE ODYSSEY",            -- só fallback: o nome real é lido do jogo atual (GetProductInfo)
     GameIcon       = "rbxthumb://type=GameIcon&id=9996328924&w=150&h=150", -- só fallback: o ícone real é lido do jogo atual (universeId)
     PriceMonthly   = "$4",                           -- TODO: preço da aba Purchase (aba desativada por enquanto)

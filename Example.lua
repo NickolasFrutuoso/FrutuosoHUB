@@ -68,7 +68,7 @@ Window:AddHomeTab({
     GameName = "Blade Odyssey",
     Creator = "TaleSun Studios",
     Links = {
-        { Title = "Community", Url = "discord.gg/frutuoso", Icon = "message-circle" },
+        { Title = "Community", Url = "discord.gg/ePd7VcXYX", Icon = "message-circle" },
         { Title = "Website", Url = "github.com/NickolasFrutuoso/FrutuosoHUB", Icon = "globe" },
     },
 })
@@ -414,7 +414,7 @@ ThemeManager:ApplyToTab(Settings)
 --// =========================== DISCORD ===========================
 Window:AddDiscordTab({
     Title = "Frutuoso",
-    Invite = "discord.gg/frutuoso",
+    Invite = "discord.gg/ePd7VcXYX",
     Website = "github.com/NickolasFrutuoso/FrutuosoHUB",
     Description = "Updates, support and new releases all land in the server first.",
 })
