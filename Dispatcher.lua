@@ -643,10 +643,14 @@ end
 -- FLUXO
 -- ============================================================================
 local function fetchScript(url)
+    -- Cache-buster: o CDN do GitHub guarda 404/respostas antigas por alguns minutos;
+    -- sem isso um script recém-publicado (ou atualizado) pode continuar "não encontrado".
+    local sep = url:find("?") and "&" or "?"
+    local bustUrl = url .. sep .. "t=" .. tostring(os.time())
     local lastErr = "unknown"
     for i = 1, 3 do
         local ok, res = pcall(function()
-            return game:HttpGet(url)
+            return game:HttpGet(bustUrl)
         end)
         if ok and type(res) == "string" and #res > 0 and not res:find("^404") then
             return res
