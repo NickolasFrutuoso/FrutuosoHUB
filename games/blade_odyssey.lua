@@ -150,6 +150,9 @@ local S = {
         eqSig = "", silent = false, lastTp = 0 },
     -- races
     race = { auto = false, next = 0, target = "", targets = {}, message = "", list = {} },
+    -- fishing
+    fish = { auto = false, sell = true, limit = 100, next = 0, fired = 0, bag = 0, sold = 0, soldBag = 0,
+        phase = "idle", message = "", lastTp = 0, lastSell = 0, sellStarted = 0, silent = false },
     -- relics
     relic = { auto = false, next = 0, data = nil, message = "", lastTp = 0, atDealer = false },
     -- merchant
@@ -171,7 +174,7 @@ local ROWS = {}
 local MOB_NAMES, BOSS_NAMES = {}, {}
 local ui = {}
 local selectTarget, toggleTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog, setBountyAuto
-local traitRerollOnce, traitAtAltar, goToNpcFn
+local traitRerollOnce, traitAtAltar, goToNpcFn, fishSellNowFn
 local getNetWorth -- forward
 
 --// ===================== BODY / MOVEMENT =====================
@@ -1771,6 +1774,53 @@ RelicBox:AddButton({
     end,
 })
 
+--// ===================== FISHING TAB =====================
+local FishTab = Window:AddTab("Fishing", "fish")
+local FishBox = FishTab:AddLeftGroupbox("Auto Fish", "fish")
+ui.fishAutoToggle = FishBox:AddToggle("FishAuto", {
+    Text = "Auto Fish (instant E at the Fish Pond, Floating Village)",
+    Default = false,
+    Callback = function(v)
+        if S.fish.silent then return end
+        S.fish.auto = v == true
+        S.fish.next = 0
+        S.fish.lastTp = 0
+        S.fish.phase = "idle"
+        S.fish.message = ""
+        if S.fish.auto then
+            -- fishing teleports the character away: stop the mob farm so both do not fight
+            if S.running then
+                setRunning(false)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+            end
+        end
+    end,
+})
+ui.fishSellToggle = FishBox:AddToggle("FishAutoSell", {
+    Text = "Auto sell all fish at the Fisherman",
+    Default = true,
+    Callback = function(v) S.fish.sell = v == true end,
+})
+ui.fishLimitSlider = FishBox:AddSlider("FishSellAt", {
+    Text = "Sell when bag reaches",
+    Default = 100,
+    Min = 10,
+    Max = 200,
+    Rounding = 0,
+    Callback = function(v) S.fish.limit = tonumber(v) or 100 end,
+})
+ui.fishBagLabel = FishBox:AddLabel("Fish in bag: —")
+ui.fishStatusLabel = FishBox:AddLabel("Status: —")
+FishBox:AddButton({
+    Text = "Sell all fish now (goes to the Fisherman)",
+    Func = function()
+        task.spawn(function()
+            local ok, err = pcall(fishSellNowFn)
+            if not ok then S.fish.message = "sell failed: " .. tostring(err):sub(1, 50) end
+        end)
+    end,
+})
+
 --// ===================== TELEPORT TAB =====================
 local TPTab = Window:AddTab("Teleport", "map-pin")
 local IslandsBox = TPTab:AddLeftGroupbox("Islands", "map-pin")
@@ -2561,6 +2611,171 @@ local function raceTick()
     end
 end
 
+--// ===================== FISHING (FISH POND + FISHERMAN) =====================
+-- Reference spot on the wooden hangar/pier in Floating Village (in front of the Fish Pond prompt)
+local FISH_SPOT = Vector3.new(245, 20.3, 1648.4)
+
+local function fishCount()
+    local n = 0
+    local inv = P:FindFirstChild("Inventory")
+    if not inv then return 0 end
+    for _, it in ipairs(inv:GetChildren()) do
+        local ln = it.Name:lower()
+        if (ln:find("fish") and not ln:find("bones")) or ln:find("mackerel") or ln:find("carpe") or ln:find("tuna")
+            or ln:find("salmon") or ln:find("trout") or ln:find("cod") or ln:find("bass") or ln:find("eel")
+            or ln:find("shark") or ln:find("squid") or ln:find("octopus") or ln:find("crab") or ln:find("herring")
+            or ln:find("anchovy") or ln:find("pike") then
+            n += tonumber(it.Value) or 0
+        end
+    end
+    return n
+end
+
+local function fishPondPrompt()
+    local E = workspace:FindFirstChild("Environment")
+    local fv = E and E:FindFirstChild("Floating Village")
+    local pond = fv and fv:FindFirstChild("Fish Pond")
+    local prompt = pond and pond:FindFirstChild("ProximityPrompt")
+    if prompt and prompt.ActionText == "Fish" then return prompt end
+    -- fallback: any proximity prompt with ActionText "Fish"
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.ActionText == "Fish" then return d end
+    end
+    return nil
+end
+
+local function fishermanPos()
+    local I = workspace:FindFirstChild("Interactables")
+    local mer = I and I:FindFirstChild("Merchants")
+    local fm = mer and mer:FindFirstChild("Fisherman")
+    local p = fm and fm:FindFirstChildWhichIsA("BasePart", true)
+    return p and p.Position
+end
+
+local function fishAtSpot()
+    local _, _, root = body()
+    if not root then return false end
+    local dx = root.Position.X - FISH_SPOT.X
+    local dz = root.Position.Z - FISH_SPOT.Z
+    return (dx * dx + dz * dz) < 36 and math.abs(root.Position.Y - FISH_SPOT.Y) < 8
+end
+
+local function sellFishRequest()
+    local ok = fire(Remotes.Merchant and Remotes.Merchant.SellAllFish)
+    return ok
+end
+
+fishSellNowFn = function()
+    local fp = fishermanPos()
+    if not fp then
+        fire(Remotes.RequestTeleport, "Floating Village")
+        local t0 = os.clock()
+        while os.clock() - t0 < 12 and S.alive and not fp do
+            task.wait(0.3)
+            fp = fishermanPos()
+        end
+    end
+    if not fp then
+        S.fish.message = "Fisherman not found"
+        return
+    end
+    local _, _, root = body()
+    if not root then return end
+    simpleTeleport(fp + Vector3.new(4, 4, 4), fp)
+    task.wait(0.5)
+    local before = fishCount()
+    sellFishRequest()
+    local t0 = os.clock()
+    while os.clock() - t0 < 2.5 and fishCount() >= before and before > 0 do
+        task.wait(0.2)
+        if os.clock() - t0 > 0.8 then sellFishRequest() end
+    end
+    S.fish.bag = fishCount()
+    S.fish.message = "sold " .. tostring(math.max(0, before - S.fish.bag)) .. " fish"
+    S.fish.next = 0
+end
+
+local function fishTick()
+    if not S.fish.auto or os.clock() < S.fish.next then return end
+    S.fish.next = os.clock() + 0.12
+    local _, _, root = body()
+    if not root then return end
+    S.fish.bag = fishCount()
+
+    -- selling phase: hold position next to the Fisherman until the fish are gone
+    if S.fish.phase == "sell" then
+        local now = os.clock()
+        if S.fish.bag <= 0 then
+            S.fish.sold += S.fish.soldBag
+            S.fish.soldBag = 0
+            S.fish.phase = "idle"
+            S.fish.message = "sold all fish, going back to the pond"
+            S.fish.next = now + 0.4
+        elseif S.fish.bag ~= S.fish.lastBag then
+            -- still dropping: a late catch may have slipped in after the first sell
+            S.fish.lastBag = S.fish.bag
+            S.fish.lastProgress = now
+        elseif now - (S.fish.sellStarted or 0) > 1.4 and now - (S.fish.lastProgress or S.fish.sellStarted or 0) > 1.6 then
+            -- nothing more being sold: count what left the bag and go back
+            S.fish.sold += math.max(0, (S.fish.soldBag or 0) - S.fish.bag)
+            S.fish.soldBag = 0
+            S.fish.phase = "idle"
+            S.fish.sellCooldownUntil = now + 5
+            S.fish.message = S.fish.bag > 0 and ("sold, " .. tostring(S.fish.bag) .. " left") or "sold all fish, going back to the pond"
+            S.fish.next = now + 0.4
+        elseif now - (S.fish.lastSell or 0) > 0.6 then
+            S.fish.lastSell = now
+            sellFishRequest()
+        end
+        return
+    end
+
+    local prompt = fishPondPrompt()
+    if not prompt then
+        if os.clock() - (S.fish.lastTp or 0) > 6 then
+            S.fish.lastTp = os.clock()
+            fire(Remotes.RequestTeleport, "Floating Village")
+            S.fish.message = "traveling to Floating Village"
+        end
+        return
+    end
+
+    -- must stand on the wooden hangar/pier (prompt range spot)
+    if not fishAtSpot() then
+        simpleTeleport(FISH_SPOT, Vector3.new(FISH_SPOT.X, FISH_SPOT.Y, FISH_SPOT.Z - 12))
+        S.fish.message = "going to the fishing spot"
+        S.fish.next = os.clock() + 0.25
+        return
+    end
+
+    local limit = tonumber(S.fish.limit) or 100
+    if S.fish.sell and S.fish.bag >= limit and S.fish.bag > 0 and os.clock() >= (S.fish.sellCooldownUntil or 0) then
+        local fp = fishermanPos()
+        if fp then
+            local now = os.clock()
+            S.fish.soldBag = S.fish.bag
+            S.fish.phase = "sell"
+            S.fish.sellStarted = now
+            S.fish.lastSell = 0
+            S.fish.lastBag = S.fish.bag
+            S.fish.lastProgress = now
+            S.fish.message = "teleporting to the Fisherman (" .. tostring(S.fish.bag) .. " fish)"
+            simpleTeleport(fp + Vector3.new(4, 4, 4), fp)
+            S.fish.next = os.clock() + 0.5
+            return
+        end
+    end
+
+    -- instant E: fire the Fish Pond prompt without holding
+    if fireproximityprompt then
+        pcall(function() fireproximityprompt(prompt) end)
+        S.fish.fired += 1
+        if S.fish.message ~= "fishing" then S.fish.message = "fishing" end
+    else
+        S.fish.message = "fireproximityprompt unavailable"
+    end
+end
+
 local function dealerPos()
     local I = workspace:FindFirstChild("Interactables")
     local m = I and I:FindFirstChild("Void Dealer")
@@ -2701,6 +2916,8 @@ local function refreshInfo()
                 tostring(cur or "—"), S.trait.message ~= "" and (" · " .. S.trait.message) or ""))
         end
     end
+    -- Fishing bag count
+    if not S.fish.auto then S.fish.bag = fishCount() end
     -- Relic
     local okV, vd = inv(Remotes.VoidDealerRequest, "Get")
     if okV and type(vd) == "table" then
@@ -2770,6 +2987,13 @@ local function refreshAllLabels()
     if ui.raceStatusLabel then
         ui.raceStatusLabel:SetText("Status: " .. (S.race.message ~= "" and S.race.message or "—"))
     end
+    -- Fishing
+    if ui.fishBagLabel then
+        ui.fishBagLabel:SetText(string.format("Fish in bag: %d / %d · sold: %d", tonumber(S.fish.bag) or 0, tonumber(S.fish.limit) or 100, tonumber(S.fish.sold) or 0))
+    end
+    if ui.fishStatusLabel then
+        ui.fishStatusLabel:SetText("Status: " .. (S.fish.message ~= "" and S.fish.message or "—"))
+    end
     -- Player
     local level = tonumber(statValue("Level")) or 0
     local gold = tonumber(statValue("Gold")) or 0
@@ -2814,6 +3038,7 @@ local function unload()
     S.alive = false
     S.running = false
     S.bounty.auto = false
+    S.fish.auto = false
     S.quests.auto = false
     S.trait.auto = false
     S.race.auto = false
@@ -2865,6 +3090,14 @@ local function statusTable()
         gold = tonumber(statValue("Gold")) or 0,
         goldPerHour = S.tracker.goldPerHour,
         race = tostring(statValue("Race") or ""),
+        fishAuto = S.fish.auto,
+        fishSell = S.fish.sell,
+        fishLimit = S.fish.limit,
+        fishBag = S.fish.bag,
+        fishSold = S.fish.sold,
+        fishPhase = S.fish.phase,
+        fishMessage = S.fish.message,
+        fishFired = S.fish.fired,
         bountyAuto = S.bounty.auto,
         bountyAutoSet = S.bounty.autoSet,
         bountyLastMsg = S.bounty.lastMsg,
@@ -2976,6 +3209,24 @@ control.OnInvoke = function(action, data)
         if data.autoTravel ~= nil then
             S.autoTravel = data.autoTravel == true
             pcall(function() if ui.travelToggle then ui.travelToggle:SetValue(S.autoTravel) end end)
+        end
+        if data.fishAuto ~= nil then
+            S.fish.silent = true
+            pcall(function() if ui.fishAutoToggle then ui.fishAutoToggle:SetValue(data.fishAuto == true) end end)
+            S.fish.silent = false
+            S.fish.auto = data.fishAuto == true
+            S.fish.next = 0
+            S.fish.lastTp = 0
+            S.fish.phase = "idle"
+            S.fish.message = ""
+        end
+        if data.fishSell ~= nil then
+            S.fish.sell = data.fishSell == true
+            pcall(function() if ui.fishSellToggle then ui.fishSellToggle:SetValue(S.fish.sell) end end)
+        end
+        if data.fishLimit then
+            S.fish.limit = tonumber(data.fishLimit) or S.fish.limit
+            pcall(function() if ui.fishLimitSlider then ui.fishLimitSlider:SetValue(S.fish.limit) end end)
         end
         if type(data.bountyFarm) == "table" then
             local sel = {}
@@ -3140,6 +3391,7 @@ task.spawn(function()
             pcall(updateLabels)
         end
         pcall(bountyTick)
+        pcall(fishTick)
         pcall(questsTick)
         pcall(traitTick)
         pcall(raceTick)
