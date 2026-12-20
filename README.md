@@ -182,31 +182,82 @@ O BLADE ODYSSEY já está mapeado para `games/blade_odyssey.lua` (basta subir o 
 ## BLADE ODYSSEY (`games/blade_odyssey.lua`)
 
 Script do Frutuoso HUB para o BLADE ODYSSEY (PlaceId 136167497667219): abas Home, Farm,
-Bounties, Progress (Traits/Races/Quests), Relics, Fishing, Teleport, Player e Config.
-Controle headless: `ScreenGui FrutuosoBladeState > BindableFunction FrutuosoBladeControl`
+Bounties, Progress (Traits/Races/Quests), Relics, Rush, Dungeon, Fishing, Teleport, Player e
+Config. Controle headless: `ScreenGui FrutuosoBladeState > BindableFunction FrutuosoBladeControl`
 (`Status · Catalog · Select · Start · Pause · Configure · Refresh · GoNpc · Unload`).
 
-**Aba Relics — Auto Relic Farm** (replaces o antigo "Auto Buy Relics"):
+**Aba Relics — Auto Relic Farm**:
 
 - `Relics` (multi): todas as 13 relíquias do `VoidRelicConfig` (Abyss, Ash, Dusk, Eclipse,
   Entropy, Gloom, Murk, Nihil, Oblivion, Rift, Shade, Singularity, Wraith).
-- `Farm Target`: `Bounties` ou um mob/boss do catálogo; `Upgrade to III` (padrão ligado).
+- `Upgrade` (dropdown): `I`, `II` ou `III` — até qual tier melhorar antes de equipar (`I` = não
+  melhora).
+- `Bounties` (checkbox, padrão ligado): na espera da loja farma Bounties; desligado, fica
+  farmando o `Farm Target` (ou só espera, se o alvo for `Bounties`).
+- `Farm Target`: `Bounties` ou um mob/boss do catálogo com o nível ao lado (`Redmane · Lv. 2000`).
 - Ciclo por relíquia selecionada (em rodízio, em loop): se já tem no inventário usa/equipa;
-  senão compra no Void Dealer (slot da rotação atual, 8 min) → melhora até Tier III (se o toggle
-  estiver ligado) → equipa (tira outra relíquia equipada; se não houver, desequipa o último
-  acessório e guarda para restaurar no fim) → farma o alvo escolhido até `VoidRelicProgress`
-  completar (`VoidRelicReady`) → abre (`VoidDealerRequest "Open"`, registra os drops) → próxima
-  relíquia selecionada. Sem cópia e sem oferta na loja (ou sem Traces): avisa no `Status`
+  senão compra no Void Dealer (slot da rotação atual, 8 min) → melhora até o tier escolhido →
+  equipa (tira outra relíquia equipada; se não houver, desequipa o último acessório e guarda
+  para devolver ao desligar) → farma o alvo escolhido até `VoidRelicProgress` completar
+  (`VoidRelicReady`) → abre (`VoidDealerRequest "Open"`, registra os drops) → próxima relíquia
+  selecionada. Sem cópia e sem oferta na loja (ou sem Traces): avisa no `Status`
   (`Waiting for <Relic> in shop` / `Not enough traces for <Relic>`) e farma Bounties até a
   rotação trazer a relíquia de novo; aí compra e o loop continua.
 - Ao ligar, guarda o estado do farm (seleção/alvo/Auto Bounties) e o restaura ao desligar;
-  ao desligar também devolve o acessório deslocado. Auto Fish desliga o Relic Farm.
+  ao desligar também devolve o acessório deslocado (espera o slot liberar antes de reequipar).
+  Auto Fish / Boss Rush / Dungeon desligam o Relic Farm (e vice-versa).
 - `Configure` aceita `{ relicFarm = { relics = {"Ash","Murk"}, target = "Redmane" | "Bounties",
-  upgrade = true, enabled = true } }`; `Status.relicFarm` devolve fase, item ativo, progresso,
-  mensagem, `opened`, `bought`, `selected`, `displaced` etc.
+  upgradeTier = 1|2|3 | "I"|"II"|"III", useBounties = true, enabled = true } }`;
+  `Status.relicFarm` devolve fase, item ativo, progresso, mensagem, `opened`, `bought`,
+  `selected`, `displaced`, `upgradeTier`, `useBounties` etc.
 - Comandos da loja (Void Dealer): comprar/melhorar exigem estar a ~9 studs do NPC (o script
   pausa o farm e viaja até Neon Oasis); `Open` funciona de qualquer lugar. Equipar/desequipar
   usa `Remotes.Accessories.RequestEquipAccessory/RequestUnequipAccessory`.
+
+**Aba Rush — Boss Rush** (ilha `Rush Altar`, `BossRushRequest`):
+
+- `Auto Boss Rush` (toggle): viaja para a ilha do Rush Altar (portal `Rush Altar`), fica perto
+  do Boss Rush Keeper, fabrica a `Rush Key` (`CraftKey`, 25.000 Gold + 4 Rush Shard) se o
+  `Craft Key` estiver ligado, inicia a run (`Start`, dificuldade do dropdown
+  `Easy/Medium/Hard/Extreme`) e luta as 15 waves; ao terminar, o loop recomeça. As waves são
+  detectadas pelos mobs com atributo `BossRush` no `workspace.Mobs` (`BossRushWave`, `OwnerId`),
+  e o farm normal (M1/Hold/skills) é reaproveitado com o alvo trocado dinamicamente. Durante a
+  run o script não viaja nem faz hop e mantém o personagem dentro da arena (clamp no heartbeat)
+  para não tomar a penalidade de "fora da arena".
+- `Craft Key` (checkbox), `Difficulty` (dropdown), labels: `Status`, `Wave`, `Keys/Coins`,
+  `Clears/Best`, `Last` (resultado da última run vindo do evento `Ended` do remote `BossRush`:
+  `cleared 15/15`, `died 9/15`, `left 4/15`...).
+- `Rush Upgrades`: `Upgrades` (multi: Damage, Health, Gold Gain, XP Gain) e `Mode`
+  (`Off`/`One`/`Multi`) — com `One` compra 1 nível por vez (a cada 2 s) e com `Multi` compra o
+  máximo seguido enquanto houver Rush Coins; sempre o selecionado de menor nível; labels
+  `Levels` e `Upgrades`.
+- `Rush Merchant`: `Auto Buy` + `Items` (multi: Experience Candy 8, Essence of Rebirth 25,
+  Divine Beauty 900, Stellar Grace 1000 — tudo em Rush Coin) compra quando dá; labels `Buying`
+  e `Status` (ex.: `waiting: Essence of Rebirth needs Rush Coin 10/25`).
+- Ao desligar o `Auto Boss Rush` com run ativa o script sai da run
+  (`BossRush:FireServer("Quit")`).
+
+**Aba Dungeon — Dungeon Tower** (mesma ilha do Rush Altar, `DungeonRequest`):
+
+- `Auto Dungeon` (toggle): fica perto do `Dungeon Tower` (`Interactables.Dungeon Tower`;
+  `Info.Nearby` é obrigatório para `Start`), fabrica a `Dungeon Key` (`CraftKey`, 30.000 Gold +
+  3 Boss Essence) se o `Craft Key` estiver ligado, inicia (`Start`) e luta as waves infinitas
+  (mobs com atributo `Dungeon` no `workspace.Mobs`, `DungeonWave`, `OwnerId`; usam o mesmo drive
+  de arena do Boss Rush). Quando morre/termina → volta, refaz a key e recomeça (loop). A torre
+  não tem upgrades (só o Boss Rush tem).
+- Labels: `Status`, `Wave`, `Keys/Runs`, `Best`, `Last`.
+- `Dungeon Merchant`: `Auto Buy` + `Items` (multi: High IQ Glasses, Dwarf Helmet, Elvish Scarf,
+  Elvish Plushie, Elvish Earrings, Elven Mage, Hero's Cape, Heroic Warrior — custam Gold +
+  Dungeon Shard, Undead Dust, Grimoire Page, Mimic Fang, Demon Horn, Boss Essence); compra
+  quando há todos os materiais e mostra o que falta no `Status`.
+- `Configure` aceita `{ rush = { enabled, difficulty, craftKey, upMode = "Off"|"One"|"Multi",
+  upgrades = {...}, merchantAuto, merchantItems = {...} }, dungeon = { enabled, craftKey,
+  merchantAuto, merchantItems = {...} } }`; `Status.rush` / `Status.dungeon` / `Status.arena`
+  expõem o estado (fase, wave, active, keys, upgrades, mensagens etc.).
+- `BossRush:FireServer("Quit")` / `Dungeon:FireServer("Quit")` saem da run (o `Leave` do
+  `BossRushRequest` não encerra a run de Boss Rush); o remote `BossRush` envia
+  `Started/Wave/WaveCleared/Break/Outside/Inside/Ended` (o `Ended` traz `Cleared`, `Reason`,
+  `WavesCleared`, `Message`).
 
 ## Subir para o Git
 
