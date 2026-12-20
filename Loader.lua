@@ -303,6 +303,7 @@ local function cleanup()
     if rawget(getgenv(), "__FrutuosoLoaderCleanup") == cleanup then
         getgenv().__FrutuosoLoaderCleanup = nil
     end
+    getgenv().FrutuosoLoaderGetAPI = nil
 end
 
 local prevCleanup = rawget(getgenv(), "__FrutuosoLoaderCleanup")
@@ -1178,13 +1179,15 @@ addTabButton("Home", 1)
 addTabButton("Purchase", 2)
 addTabButton("Settings", 3)
 
-for name, data in pairs(TabButtons) do
-    conn(data.button.MouseButton1Click, function() selectTab(name) end)
-    conn(data.button.MouseEnter, function()
-        if State.tab ~= name then data.label.TextColor3 = COL.Soft end
+for tabName, data in pairs(TabButtons) do
+    local name = tabName
+    local info = data
+    conn(info.button.MouseButton1Click, function() selectTab(name) end)
+    conn(info.button.MouseEnter, function()
+        if State.tab ~= name then info.label.TextColor3 = COL.Soft end
     end)
-    conn(data.button.MouseLeave, function()
-        if State.tab ~= name then data.label.TextColor3 = COL.Dim end
+    conn(info.button.MouseLeave, function()
+        if State.tab ~= name then info.label.TextColor3 = COL.Dim end
     end)
 end
 
@@ -1325,3 +1328,12 @@ if State.playIntro then
 end
 
 log("loader ready · " .. executorText)
+
+-- API para teste/controle externo (getter, nunca uma table com Unload no genv)
+getgenv().FrutuosoLoaderGetAPI = function()
+    return {
+        SelectTab = selectTab,
+        SetConsole = setConsole,
+        StartLoad = startLoad,
+    }
+end
