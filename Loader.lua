@@ -1,9 +1,9 @@
 --[[
     Frutuoso HUB — Loader / Key System
     ============================================================================
-    Tela "Frutuoso | Loader": janela 880 px de largura com altura automática (header
-    60 + Home + rodapé 52), centralizada, overlay 55%, BuilderSans. Sem barra de abas:
-    a Home é a única tela.
+    Tela "Frutuoso | Loader": janela 880 px de largura com altura automática (header 60
+    + Home; a janela termina 16 px abaixo dos cards), centralizada, overlay 55%,
+    BuilderSans. Sem barra de abas e sem rodapé: a Home é a única tela.
 
     Tudo que é do jogo/cliente é lido em tempo de execução: nome e ícone do jogo
     (GetProductInfo + universeId), Place ID, usuário/avatar, executor e versão.
@@ -39,7 +39,7 @@ local BRAND = {
     Kind           = "Loader",                       -- subtítulo do header
     Brand          = "Frutuoso",                     -- nome curto (card Discord, "Buy X Premium", copyright)
     HubName        = "Frutuoso HUB",
-    Version        = "v0.1",                         -- versão do script (rodapé e linha "Script version" do card da key)
+    Version        = "v0.1",                         -- versão do script (linha "Script version" do card da key)
     DiscordInvite  = "discord.gg/frutuoso",          -- TODO: convite real do Discord (o botão copia esse link e a contagem online/membros vem da API do Discord por ele)
     DiscordLogo    = "rbxassetid://72895946939278",  -- logo quadrada do Discord do Frutuoso HUB (a mesma usada na Library)
     KeyLink        = "https://discord.gg/frutuoso",  -- TODO: link de como conseguir a key (site/Discord) — é o que o "Get a key" copia
@@ -497,29 +497,6 @@ outline(btnClose, COL.Stroke, 0, 1)
 local closeBar1 = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Muted, Rotation = 45, Parent = btnClose })
 local closeBar2 = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Muted, Rotation = -45, Parent = btnClose })
 
--- Rodapé da janela -----------------------------------------------------------
-local footer = frame({ Name = "Footer", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 52), Parent = win })
-frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = footer })
-
-local footerLeft = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), Parent = footer })
-list(footerLeft, "Horizontal", 10, "Left", "Center")
-label({ Text = BRAND.HubName, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = footerLeft })
-
--- Versão no canto direito do rodapé (texto simples, sem fundo/borda/clique)
-label({
-    Name = "VersionLabel",
-    Text = BRAND.Version,
-    TextSize = 13,
-    FontFace = FONT_REG,
-    TextColor3 = COL.Dim,
-    AutomaticSize = AUTO_XY,
-    Size = UDim2.new(0, 0, 0, 0),
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -20, 0.5, 0),
-    TextXAlignment = Enum.TextXAlignment.Right,
-    Parent = footer,
-})
-
 -- HOME --------------------------------------------------------------------------
 
 -- Habilidades de UI (definidas antes do wiring) ------------------------------
@@ -554,9 +531,9 @@ local function hoverText(btn, normal, hover)
 end
 
 -- Linha de informação (label cinza à esquerda, valor à direita, divisória fina no topo)
--- usada no card Session e no card Access key
-local function infoRow(parent, order, keyText, valueText)
-    local row = frame({ Size = UDim2.new(1, 0, 0, 30), LayoutOrder = order, Parent = parent })
+-- usada no card Session (30 px) e no card Access key (28 px)
+local function infoRow(parent, order, keyText, valueText, height)
+    local row = frame({ Size = UDim2.new(1, 0, 0, height or 30), LayoutOrder = order, Parent = parent })
     frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, Parent = row })
     label({ Text = keyText, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 4), Parent = row })
     local valueLabel = label({ Text = valueText, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 4), TextXAlignment = Enum.TextXAlignment.Right, Parent = row })
@@ -699,7 +676,7 @@ local statusLabel = label({
 })
 
 -- Linhas de informação no estilo do card Session (label cinza à esquerda, valor à direita)
-local keyStatusValue = infoRow(keyCard, 6, "Key status", "Not checked")
+local keyStatusValue = infoRow(keyCard, 6, "Key status", "Not checked", 28)
 keyStatusValue.TextColor3 = COL.Muted
 
 local function setKeyStatus(text, color)
@@ -707,22 +684,8 @@ local function setKeyStatus(text, color)
     keyStatusValue.TextColor3 = color or COL.Muted
 end
 
--- "Script version" usa a mesma variável de versão do rodapé (BRAND.Version)
-infoRow(keyCard, 7, "Script version", BRAND.Version)
-
--- Espaçador invisível: só recebe altura se ainda sobrar diferença para a coluna da direita.
-local keySpacer = frame({ Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, LayoutOrder = 8, Parent = keyCard })
-
--- Hint do ENTER no fim do card, separado do conteúdo por uma divisória fina (estilo do card Session)
-frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 9, Parent = keyCard })
-
-local shortcutRow = frame({ Size = UDim2.new(1, 0, 0, 24), LayoutOrder = 10, Parent = keyCard })
-list(shortcutRow, "Horizontal", 8, "Left", "Center")
-local enterPill = label({ Text = "ENTER", TextSize = 11, FontFace = FONT_BOLD, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, LayoutOrder = 2, Parent = shortcutRow })
-round(enterPill, 6)
-outline(enterPill, COL.Stroke, 0, 1)
-pad(enterPill, 4, 9, 4, 9)
-label({ Text = "Load script", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = shortcutRow })
+-- "Script version" usa a variável de versão do script (BRAND.Version)
+infoRow(keyCard, 7, "Script version", BRAND.Version, 28)
 
 -- Card do Discord
 local discordCard = card(rightCol, { order = 1, gap = 14 })
@@ -771,15 +734,22 @@ do
     end
 end
 
+-- Texto curto entre o cabeçalho e o botão (mesma fonte/cor do texto auxiliar do card Access key)
+label({
+    Text = "Get updates, report bugs and request new games.",
+    TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
+    TextWrapped = true,
+    AutomaticSize = Enum.AutomaticSize.Y,
+    Size = UDim2.new(1, 0, 0, 0),
+    LayoutOrder = 2,
+    Parent = discordCard,
+})
+
 local btnJoin = button({
     Text = "Join the Discord", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
     BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
     Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 3, Parent = discordCard,
 })
-
--- Espaçador invisível antes do botão: quando o card da key é mais alto, ele cresce para o
--- "Join the Discord" ficar ancorado na base do card, alinhando as duas colunas.
-local discordSpacer = frame({ Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, LayoutOrder = 2, Parent = discordCard })
 round(btnJoin, 8)
 gradient(btnJoin, 90, WHITE, rgb(204, 204, 204))
 new("UIScale", { Scale = 1, Parent = btnJoin })
@@ -1569,37 +1539,18 @@ end
 refreshMask()
 applyUsername()
 
--- Ajuste de layout: iguala a base das duas colunas (o espaçador do card da key ou o
--- padding inferior do card Session, conforme qual coluna for mais alta) e faz a janela
--- terminar logo abaixo do conteúdo, com o rodapé colado nele. O AbsoluteSize só fecha
--- depois dos primeiros frames (medição das fontes), então reaplicamos (~1,5 s).
+-- Ajuste de layout: a janela termina logo abaixo dos cards (o padding de 16 px de baixo vem
+-- do próprio homePage, igual ao das laterais). O AbsoluteSize só fecha depois dos primeiros
+-- frames (medição das fontes), então reaplicamos (~1,5 s).
 task.spawn(function()
     local appliedH = -1
     local deadline = os.clock() + 1.5
     while win.Parent and os.clock() < deadline do
         task.wait(0.04)
-        local keyPad = keySpacer.AbsoluteSize.Y
-        -- o espaçador do card do Discord sempre ocupa um gap extra de 14 no UIListLayout (gap do card)
-        local discPad = discordSpacer.AbsoluteSize.Y + 14
-        local leftNatural = leftCol.AbsoluteSize.Y - keyPad
-        local rightNatural = rightCol.AbsoluteSize.Y - discPad
-        local target = math.max(leftNatural, rightNatural)
-        if target > 1 then
-            local wantKey = math.max(0, target - leftNatural)
-            local wantRight = math.max(0, target - rightNatural)
-            if math.abs(keyPad - wantKey) > 0.5 then
-                keySpacer.Size = UDim2.new(1, 0, 0, wantKey)
-            end
-            -- o que sobrar do lado direito vai para o espaçador do card do Discord (botão na base)
-            local wantDisc = math.max(0, wantRight - 14)
-            if math.abs(discordSpacer.AbsoluteSize.Y - wantDisc) > 0.5 then
-                discordSpacer.Size = UDim2.new(1, 0, 0, wantDisc)
-            end
-        end
         local homeH = homePage.AbsoluteSize.Y
         if homeH > 0 and homeH ~= appliedH then
             appliedH = homeH
-            win.Size = UDim2.fromOffset(880, 60 + homeH + 52)
+            win.Size = UDim2.fromOffset(880, 60 + homeH)
         end
     end
 end)

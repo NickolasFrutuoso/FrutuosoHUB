@@ -124,6 +124,13 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Alinhamento das colunas: o loop de layout agora calcula a altura natural de cada coluna (`leftCol − keySpacer`, `rightCol − (discordSpacer + 14)`) e iguala as duas: se a direita for maior, cresce o `keySpacer` (card da key); se o card da key for maior (caso atual: 457 vs 371), cresce o `discordSpacer` invisível colocado antes do `Join the Discord` (LayoutOrder 2; botão passou a LayoutOrder 3), que fica ancorado na base do card do Discord. Medido: win 880×601, colunas 457/457, bases 703/703, `keySpacer` 0, `discordSpacer` 72, card do Discord 220, Session 225 (natural), gap cards→rodapé 16 px, rodapé colado na base.
 - Testado ao vivo: `Key status` inicial `Not checked` (140,140,140); digitar/Delete → `Not checked`; key inválida → `Invalid` (224,108,108); key válida → `Valid` (126,201,155) já com a intro na tela; `Script version` = `v0.1`; hint dentro do `keyCard`.
 
+## Ajustes 10 (2026-12-20): sem rodapé, sem hint ENTER, frase no card do Discord
+- Removidos: o rodapé inteiro (`footer`, linha divisória, `footerLeft`, label `Frutuoso HUB`, `VersionLabel` `v0.1`), o `keySpacer`, a divisória do hint e o `shortcutRow` (badge `ENTER` + `Load script`) do card Access key, e o `discordSpacer`. Nada no código referencia esses elementos; o atalho ENTER continua igual (`textBox.FocusLost` com `enterPressed` e o `InputBegan` de Return chamam `startLoad`).
+- Altura da janela: `win.Size = (880, 60 + homePage.AbsoluteSize.Y)` — o padding inferior de 16 px vem do `UIPadding` do `homePage` (mesmo das laterais). Medido: janela 880×490, topo/lados/baixo = 16 px.
+- Card do Discord: novo `TextLabel` (LayoutOrder 2) entre o cabeçalho e o botão — `Get updates, report bugs and request new games.`, 13 px, `FONT_REG`, `COL.Muted`, `TextXAlignment.Left`, `TextWrapped = true`, `AutomaticSize.Y`, `Size (1,0,0,0)`; ficou em 1 linha (13 px) com o gap 14 do card de cada lado (cabeçalho→texto e texto→botão).
+- Alinhamento sem espaçadores: a coluna direita (Discord 161 + 12 + Session 225 = 398) passou a bater com a esquerda (gameCard 96 + 12 + keyCard 290 = 398) usando `infoRow` com parâmetro de altura — 28 px nas duas linhas do card Access key e 30 px no Session; o loop de layout agora só cuida da altura da janela. Medido: colunas 398/398, bases 700/700.
+- Testado ao vivo: sem `Footer` nem label `ENTER`; `Hide`/`Show` mascara; key inválida → `Key status` `Invalid` (224,108,108); `Delete` → `Not checked`; texto do Discord presente e com 1 linha.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.
