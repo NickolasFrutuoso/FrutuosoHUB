@@ -399,6 +399,26 @@ local function simpleTeleport(pos, lookAt)
     return true
 end
 
+-- Teleporta para junto de um ponto fixo (centro da arena / Dungeon Tower).
+-- Usado por RX.rushTick e RX.dungeonTick antes de iniciar a corrida.
+local function teleportNearPos(pos)
+    if typeof(pos) ~= "Vector3" then return false end
+    local _, h, root = body()
+    if not root then return false end
+    releaseMotion()
+    local dest = Vector3.new(pos.X, pos.Y + 5, pos.Z)
+    root.CFrame = CFrame.lookAt(dest, Vector3.new(dest.X, dest.Y, dest.Z - 10))
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    if h then
+        h.AutoRotate = true
+        if h:GetState() == Enum.HumanoidStateType.Physics then
+            h:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end
+    return true
+end
+
 local function ensureTool(h)
     local ch = P.Character
     if not ch then return false end
