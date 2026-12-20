@@ -1205,9 +1205,17 @@ local function refreshSkills()
     if #names == 0 then names = { "—" } end
     if ui.skillsDropdown then pcall(function() ui.skillsDropdown:SetValues(names) end) end
     if ui.weaponInfoLabel then
-        ui.weaponInfoLabel:SetText(string.format("Weapon: %s · Skills: %d%s",
-            S.weapon.current ~= "" and S.weapon.current or "—", #S.weapon.skills,
-            S.weapon.message ~= "" and (" · " .. S.weapon.message) or ""))
+        ui.weaponInfoLabel:SetText("Weapon: " .. (S.weapon.current ~= "" and S.weapon.current or "—"))
+    end
+    if ui.weaponSkillsLabel then
+        ui.weaponSkillsLabel:SetText("Skills: " .. tostring(#S.weapon.skills))
+    end
+    if ui.weaponMsgLabel then
+        local msg = S.weapon.message or ""
+        ui.weaponMsgLabel:SetText(msg)
+        if ui.weaponMsgLabel.Visible ~= (msg ~= "") then
+            ui.weaponMsgLabel:SetVisible(msg ~= "")
+        end
     end
 end
 
@@ -1515,6 +1523,9 @@ ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
     end,
 })
 ui.weaponInfoLabel = WeaponBox:AddLabel("Weapon: —")
+ui.weaponSkillsLabel = WeaponBox:AddLabel("Skills: 0")
+ui.weaponMsgLabel = WeaponBox:AddLabel("")
+ui.weaponMsgLabel:SetVisible(false)
 
 --// ===================== BOUNTIES TAB =====================
 local BountyTab = Window:AddTab("Bounties", "scroll")
@@ -1551,8 +1562,15 @@ do
     pcall(function() ui.bountyDropdown:SetValue(all) end)
 end
 ui.bountyActiveLabel = BountyBox:AddLabel("Active: —")
+ui.bountyProgressLabel = BountyBox:AddLabel("Progress: —")
 ui.bountyOffersLabel = BountyBox:AddLabel("Offers: —")
+ui.bountyOfferLines = {}
+for _ = 1, 5 do
+    ui.bountyOfferLines[#ui.bountyOfferLines + 1] = BountyBox:AddLabel("")
+    ui.bountyOfferLines[#ui.bountyOfferLines]:SetVisible(false)
+end
 ui.bountyInfoLabel = BountyBox:AddLabel("Completed: —")
+ui.bountyRefreshLabel = BountyBox:AddLabel("New offer in: —")
 BountyBox:AddButton({
     Text = "Refresh",
     Func = function()
@@ -1571,7 +1589,9 @@ ui.questsToggle = QuestsBox:AddToggle("AutoQuests", {
     Default = false,
     Callback = function(v) S.quests.auto = v == true; S.quests.next = 0 end,
 })
-ui.questsLabel = QuestsBox:AddLabel("Golden: —")
+ui.questsDailyLabel = QuestsBox:AddLabel("Daily quests: —")
+ui.questsWeeklyLabel = QuestsBox:AddLabel("Weekly quests: —")
+ui.questsLabel = QuestsBox:AddLabel("Claimed: —")
 ui.passLabel = QuestsBox:AddLabel("Battle Pass: —")
 QuestsBox:AddButton({
     Text = "Claim now",
@@ -1626,7 +1646,9 @@ if #TRAIT_LABELS == 0 then
 end
 
 local TraitsBox = ProgTab:AddLeftGroupbox("Traits", "bar-chart-3")
-ui.traitInfoLabel = TraitsBox:AddLabel("Crystals: — · Pity: —")
+ui.traitInfoLabel = TraitsBox:AddLabel("Crystals: —")
+ui.traitGoldLabel = TraitsBox:AddLabel("Gold: —")
+ui.traitPityLabel = TraitsBox:AddLabel("Pity: —")
 ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
     Text = "Item",
     Values = { "—" },
@@ -1666,6 +1688,7 @@ ui.traitAutoToggle = TraitsBox:AddToggle("TraitAuto", {
     Callback = function(v) S.trait.auto = v == true; S.trait.next = 0; S.trait.lastTp = 0 end,
 })
 ui.traitStatusLabel = TraitsBox:AddLabel("Trait: —")
+ui.traitMsgLabel = TraitsBox:AddLabel("Status: —")
 TraitsBox:AddButton({
     Text = "Reroll Once",
     Func = function()
@@ -1697,7 +1720,8 @@ TraitsBox:AddButton({
 
 -- Races
 local RacesBox = ProgTab:AddRightGroupbox("Races", "crown")
-ui.raceInfoLabel = RacesBox:AddLabel("Race: — · Essences: —")
+ui.raceInfoLabel = RacesBox:AddLabel("Race: —")
+ui.raceEssenceLabel = RacesBox:AddLabel("Essences: —")
 ui.raceDropdown = RacesBox:AddDropdown("RaceTarget", {
     Text = "Target Races",
     Values = { "—" },
@@ -1742,7 +1766,8 @@ ui.relicToggle = RelicBox:AddToggle("RelicAuto", {
     Default = false,
     Callback = function(v) S.relic.auto = v == true; S.relic.next = 0; S.relic.lastTp = 0 end,
 })
-ui.relicInfoLabel = RelicBox:AddLabel("Traces: — · Rotation: —")
+ui.relicInfoLabel = RelicBox:AddLabel("Traces: —")
+ui.relicRotationLabel = RelicBox:AddLabel("Rotation: —")
 ui.relicStatusLabel = RelicBox:AddLabel("Status: —")
 ui.relicStockLabel = RelicBox:AddLabel("Stock: —")
 ui.relicStockLines = {}
@@ -1814,6 +1839,7 @@ ui.fishLimitSlider = FishBox:AddSlider("FishSellAt", {
     Callback = function(v) S.fish.limit = tonumber(v) or 100 end,
 })
 ui.fishBagLabel = FishBox:AddLabel("Fish in bag: —")
+ui.fishSoldLabel = FishBox:AddLabel("Sold: —")
 ui.fishStatusLabel = FishBox:AddLabel("Status: —")
 FishBox:AddButton({
     Text = "Sell Now",
@@ -2007,6 +2033,7 @@ local PlayerTab = Window:AddTab("Player", "activity")
 local StatsBox2 = PlayerTab:AddLeftGroupbox("Player", "activity")
 ui.pLevelLabel = StatsBox2:AddLabel("Level: —")
 ui.pGoldLabel = StatsBox2:AddLabel("Gold: —")
+ui.pGoldRateLabel = StatsBox2:AddLabel("Gold/h: —")
 ui.pRaceLabel = StatsBox2:AddLabel("Race: —")
 ui.pWeaponLabel = StatsBox2:AddLabel("Weapon: —")
 ui.pFruitLabel = StatsBox2:AddLabel("Fruit: —")
@@ -2911,14 +2938,13 @@ local function refreshInfo()
         local cur = traitCurrent(td, S.trait.target)
         local pLegend = td.Pity and (td.Pity.Legendary or 0) or 0
         local pMyth = td.Pity and (td.Pity.Mythic or 0) or 0
-        if ui.traitInfoLabel then
-            ui.traitInfoLabel:SetText(string.format("Crystals: %s · Gold: %s · Pity: L%d/M%d",
-                fmtNum(td.Crystals or 0), fmtNum(td.Gold or 0), tonumber(pLegend) or 0, tonumber(pMyth) or 0))
-        end
+        if ui.traitInfoLabel then ui.traitInfoLabel:SetText("Crystals: " .. fmtNum(td.Crystals or 0)) end
+        if ui.traitGoldLabel then ui.traitGoldLabel:SetText("Gold: " .. fmtNum(td.Gold or 0)) end
+        if ui.traitPityLabel then ui.traitPityLabel:SetText(string.format("Pity: L%d/M%d", tonumber(pLegend) or 0, tonumber(pMyth) or 0)) end
         if ui.traitStatusLabel then
-            ui.traitStatusLabel:SetText(string.format("Trait (%s): %s%s", tostring(S.trait.target ~= "" and S.trait.target or "—"),
-                tostring(cur or "—"), S.trait.message ~= "" and (" · " .. S.trait.message) or ""))
+            ui.traitStatusLabel:SetText(string.format("Trait (%s): %s", tostring(S.trait.target ~= "" and S.trait.target or "—"), tostring(cur or "—")))
         end
+        if ui.traitMsgLabel then ui.traitMsgLabel:SetText("Status: " .. (S.trait.message ~= "" and S.trait.message or "—")) end
     end
     -- Fishing bag count
     if not S.fish.auto then S.fish.bag = fishCount() end
@@ -2926,9 +2952,8 @@ local function refreshInfo()
     local okV, vd = inv(Remotes.VoidDealerRequest, "Get")
     if okV and type(vd) == "table" then
         S.relic.data = vd
-        if ui.relicInfoLabel then
-            ui.relicInfoLabel:SetText(string.format("Traces: %s · Rotation: %s", fmtNum(vd.Traces or 0), tostring(vd.Rotation or "—")))
-        end
+        if ui.relicInfoLabel then ui.relicInfoLabel:SetText("Traces: " .. fmtNum(vd.Traces or 0)) end
+        if ui.relicRotationLabel then ui.relicRotationLabel:SetText("Rotation: " .. tostring(vd.Rotation or "—")) end
         local stockParts = {}
         for _, st in ipairs(vd.Stock or {}) do
             stockParts[#stockParts + 1] = string.format("%s (%d Traces)%s", tostring(st.Item), tonumber(st.Price) or 0, st.Bought and " [bought]" or "")
@@ -2957,38 +2982,48 @@ local function refreshAllLabels()
     pcall(updateLabels)
     -- Bounties
     local b = S.bounty.data
+    local activeBounty = b and type(b.Active) == "table" and b.Active
+    local hasActive = activeBounty and (activeBounty.Key or activeBounty.Mob)
     if ui.bountyActiveLabel then
-        local active = b and type(b.Active) == "table" and b.Active
-        if active and (active.Key or active.Mob) then
-            ui.bountyActiveLabel:SetText(string.format("Active: %s · %s/%s", tostring(active.Key or active.Mob),
-                tostring(active.Progress or 0), tostring(active.Goal or 0)))
-        else
-            ui.bountyActiveLabel:SetText("Active: —")
+        ui.bountyActiveLabel:SetText("Active: " .. (hasActive and tostring(activeBounty.Key or activeBounty.Mob) or "—"))
+    end
+    if ui.bountyProgressLabel then
+        ui.bountyProgressLabel:SetText(hasActive
+            and string.format("Progress: %s/%s", tostring(activeBounty.Progress or 0), tostring(activeBounty.Goal or 0))
+            or "Progress: —")
+    end
+    local offerLines = {}
+    if b and type(b.Offers) == "table" then
+        for _, off in ipairs(b.Offers) do
+            local key = type(off) == "table" and (off.Key or off.Mob) or off
+            local cfg = BOUNTY_BY_KEY[key]
+            offerLines[#offerLines + 1] = tostring(key) .. (cfg and (" — " .. fmtNum(cfg.Gold)) or "")
         end
     end
     if ui.bountyOffersLabel then
-        local offers = b and b.Offers
-        local t = {}
-        if type(offers) == "table" then
-            for _, off in ipairs(offers) do
-                local key = type(off) == "table" and (off.Key or off.Mob) or off
-                local cfg = BOUNTY_BY_KEY[key]
-                t[#t + 1] = tostring(key) .. (cfg and (" " .. fmtNum(cfg.Gold)) or "")
+        ui.bountyOffersLabel:SetText(#offerLines > 0 and "Offers:" or "Offers: —")
+    end
+    if ui.bountyOfferLines then
+        for i, lbl in ipairs(ui.bountyOfferLines) do
+            local line = offerLines[i]
+            if line then
+                lbl:SetText(line)
+                if not lbl.Visible then lbl:SetVisible(true) end
+            elseif lbl.Visible then
+                lbl:SetVisible(false)
             end
         end
-        ui.bountyOffersLabel:SetText("Offers: " .. (#t > 0 and table.concat(t, " | ") or "—"))
     end
-    if ui.bountyInfoLabel then
-        local done = b and (b.Completed or 0) or 0
-        local inSec = (b and b.OffersRefreshAt and b.Now) and math.max(0, (b.OffersRefreshAt - b.Now)) or 0
-        ui.bountyInfoLabel:SetText(string.format("Completed: %s · New offer in %ds", tostring(done), math.floor(inSec)))
-    end
+    local done = b and (b.Completed or 0) or 0
+    local inSec = (b and b.OffersRefreshAt and b.Now) and math.max(0, (b.OffersRefreshAt - b.Now)) or 0
+    if ui.bountyInfoLabel then ui.bountyInfoLabel:SetText("Completed: " .. tostring(done)) end
+    if ui.bountyRefreshLabel then ui.bountyRefreshLabel:SetText(string.format("New offer in: %ds", math.floor(inSec))) end
     -- Quests
+    local d, w = S.quests.daily, S.quests.weekly
+    if ui.questsDailyLabel then ui.questsDailyLabel:SetText("Daily quests: " .. tostring(type(d) == "table" and #d or 0)) end
+    if ui.questsWeeklyLabel then ui.questsWeeklyLabel:SetText("Weekly quests: " .. tostring(type(w) == "table" and #w or 0)) end
     if ui.questsLabel then
-        local d, w = S.quests.daily, S.quests.weekly
-        ui.questsLabel:SetText(string.format("Golden: %d daily · %d weekly · %s",
-            type(d) == "table" and #d or 0, type(w) == "table" and #w or 0,
-            S.quests.last ~= "" and S.quests.last or ("total claimed: " .. tostring(S.quests.goldenClaimed))))
+        ui.questsLabel:SetText("Claimed: " .. (S.quests.last ~= "" and S.quests.last or tostring(S.quests.goldenClaimed)))
     end
     if ui.passLabel then
         ui.passLabel:SetText("Battle Pass: " .. (S.quests.auto and "auto claiming" or "manual"))
@@ -2996,16 +3031,16 @@ local function refreshAllLabels()
     -- Races
     local race = tostring(statValue("Race") or "—")
     local ess = invCount("Essence of Rebirth")
-    if ui.raceInfoLabel then
-        ui.raceInfoLabel:SetText(string.format("Race: %s · Essences: %d", race, ess))
-    end
+    if ui.raceInfoLabel then ui.raceInfoLabel:SetText("Race: " .. race) end
+    if ui.raceEssenceLabel then ui.raceEssenceLabel:SetText("Essences: " .. tostring(ess)) end
     if ui.raceStatusLabel then
         ui.raceStatusLabel:SetText("Status: " .. (S.race.message ~= "" and S.race.message or "—"))
     end
     -- Fishing
     if ui.fishBagLabel then
-        ui.fishBagLabel:SetText(string.format("Fish in bag: %d / %d · sold: %d", tonumber(S.fish.bag) or 0, tonumber(S.fish.limit) or 100, tonumber(S.fish.sold) or 0))
+        ui.fishBagLabel:SetText(string.format("Fish in bag: %d / %d", tonumber(S.fish.bag) or 0, tonumber(S.fish.limit) or 100))
     end
+    if ui.fishSoldLabel then ui.fishSoldLabel:SetText("Sold: " .. tostring(tonumber(S.fish.sold) or 0)) end
     if ui.fishStatusLabel then
         ui.fishStatusLabel:SetText("Status: " .. (S.fish.message ~= "" and S.fish.message or "—"))
     end
@@ -3013,7 +3048,8 @@ local function refreshAllLabels()
     local level = tonumber(statValue("Level")) or 0
     local gold = tonumber(statValue("Gold")) or 0
     if ui.pLevelLabel then ui.pLevelLabel:SetText("Level: " .. tostring(level)) end
-    if ui.pGoldLabel then ui.pGoldLabel:SetText(string.format("Gold: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour))) end
+    if ui.pGoldLabel then ui.pGoldLabel:SetText("Gold: " .. fmtNum(gold)) end
+    if ui.pGoldRateLabel then ui.pGoldRateLabel:SetText("Gold/h: " .. fmtNum(S.tracker.goldPerHour)) end
     if ui.pRaceLabel then ui.pRaceLabel:SetText("Race: " .. race) end
     if ui.pWeaponLabel then ui.pWeaponLabel:SetText("Weapon: " .. tostring(statValue("CurrentWeapon") or "—")) end
     if ui.pFruitLabel then ui.pFruitLabel:SetText("Fruit: " .. tostring(statValue("CurrentFruit") or "—")) end

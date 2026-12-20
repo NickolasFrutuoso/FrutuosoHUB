@@ -241,6 +241,15 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Labels de toggles/botões/dropdowns encurtados: "Auto Fish (instant E at the Fish Pond, Floating Village)" → **Auto Fish**; "Auto sell all fish at the Fisherman" → **Auto Sell Fish**; "Sell when bag reaches" → **Sell At**; "Sell all fish now (goes to the Fisherman)" → **Sell Now**; "Auto Bounties (accept, farm and claim)" → **Auto Bounties**; "Auto claim (Golden / Battle Pass)" → **Auto Claim**; "Refresh offers"/"Refresh weapons & skills"/"Refresh stock" → **Refresh**; "Travel to target island" → **Auto Travel**; "Weapon (equip on select)" → **Weapon**; "Equipped weapon / power / fruit" → **Item**; "Stop when rolled (keep)" → **Keep Traits**; "Auto reroll (1 Trait Crystal + 2500 gold, at the Trait Altar)" → **Auto Reroll**; "Reroll once now (goes to the Trait Altar)" → **Reroll Once**; "Target races (stops when one is reached)" → **Target Races**; "Auto roll until a target race (1 Essence of Rebirth)" → **Auto Roll**; "Change directly to target race (game price)" → **Change Race**; "Auto buy relics (go to dealer, Buy offers)" → **Auto Buy Relics**; "Open ready relics" → **Open Relics**; "Teleport to island" → **Teleport**; "NPC / station" → **NPC**.
 - Relics → Void Dealer: `ui.relicStockLabel` vira só o cabeçalho "Stock:" e `ui.relicStockLines` (5 labels, `AddLabel("")` + `SetVisible(false)` quando sobra) recebe uma relíquia por linha (`Item (N Traces) [bought]`); `refreshInfo` preenche as linhas visíveis e esconde as vazias. Medido: Stock: / Ash Relic I (8 Traces) / Murk Relic I (8 Traces) / Gloom Relic I (8 Traces) / Rift Relic I (20 Traces) / Abyss Relic I (20 Traces), sem truncar nem sobrepor (screenshot conferido).
 
+## Ajustes 26 (2026-12-20): tudo que demonstra valores/lista em linhas separadas (como o Stock das Relics)
+- Bounties: `Active:` + `Progress:` em linhas próprias; `Offers:` com **uma oferta por linha** (`ui.bountyOfferLines`, 5 labels, oculta as vazias; formato `Key — Gold`); `Completed:` e `New offer in: Ns` separados.
+- Quests: `Daily quests:` / `Weekly quests:` / `Claimed:` / `Battle Pass:` em linhas separadas.
+- Traits: `Crystals:` / `Gold:` / `Pity:` em linhas separadas; `Trait (item): X` e `Status: msg` separados (`ui.traitMsgLabel`).
+- Races: `Race:` / `Essences:` separados. Relics: `Traces:` / `Rotation:` separados (+ Stock já linha por relíquia).
+- Fishing: `Fish in bag: N / limit` e `Sold: N` separados. Player: `Gold:` e `Gold/h:` separados (Weapon/Fruit/Power já estavam).
+- Weapons & Skills: `Weapon: X`, `Skills: N` e a mensagem ("refreshed"/"equipping...") em `ui.weaponMsgLabel` que só aparece quando há texto.
+- Verificado ao vivo: Offers → `Redmane — 6.0K` / `FallenAngel — 3.6K` / `IceKnight — 2.8K` em linhas distintas; todas as labels novas presentes no `gethui().FrutuosoHUB`; compile/reload ok.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.
