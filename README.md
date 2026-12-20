@@ -18,6 +18,14 @@ Biblioteca de interface em arquivo único (base para todos os nossos scripts), c
 | `keys.json` | Lista remota de keys válidas lida pelo Loader |
 | `LICENSE` | MIT (Obsidian + Frutuoso) |
 
+## Documentação
+
+| Guia | Conteúdo |
+|---|---|
+| [`docs/LIBRARY_GUIDE.md`](docs/LIBRARY_GUIDE.md) | Guia completo da Library: carregar, `CreateWindow`, Window/Tab/Groupbox, todos os elementos (Toggle, Dropdown, Slider, Button, Label, Input, KeyPicker, ColorPicker, Viewport…), métodos, `Notify`, temas (`ThemeManager`), configs (`SaveManager`), `AddHomeTab`, `AddDiscordTab`, armadilhas |
+| [`docs/SCRIPT_DEV_GUIDE.md`](docs/SCRIPT_DEV_GUIDE.md) | Tudo que aprendemos criando scripts de jogo: arquitetura do `games/blade_odyssey.lua`, estado `S`, controle headless, regras do projeto, conhecimento do jogo (farm, armas/skills, bounties, traits, races, relics, fishing, teleporte, NPCs), armadilhas e checklist de teste |
+| [`docs/WORKFLOW.md`](docs/WORKFLOW.md) | Ciclo editar → sync → compile → reload → testar → commit |
+
 ## Como carregar
 
 Depois de subir no GitHub, use a URL raw:
