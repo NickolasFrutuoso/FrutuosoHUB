@@ -184,6 +184,18 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Padrão (Mobs primeiro): 60 s → 35 abates, +1998 gold, intervalos 0,5-2,2 s (1 log fantasma de fallback); 30 s → 18 abates, +1170 gold, 2 logs fantasma.
 - Testes (a)(b)(c) do M1 (22 s cada, Mobs primeiro): base 18/25 s; dist=3 → 15 abates; repositionEps=0.5 → 13 abates + 2 diags; reholdOnSwitch=true → 15 abates — nada disso mudou o resultado (o M1 já acerta o alvo real a 6 studs com holdOn=true e tool equipada); ficaram como opções (`Configure{repositionEps=, reholdOnSwitch=, folderOrder=}`) com padrão 0/false/{Mobs,ClientMobs}.
 
+## Ajustes 18 (2026-12-20): farm — posicionamento por chão real (peito a peito) em vez de pés a pés
+- Problema: `heightCorrection = h.HipHeight + root.Size.Y/2 - th.HipHeight - tr.Size.Y/2` alinhava os pés do jogador aos pés do mob; com mob maior que o jogador a correção ficava negativa e o root ia para baixo do terreno (só funcionava como Titan).
+- Base: `MAX_RISE = 8` (constante no topo) e `groundYAt(x, z, fromY, character)` com um único `GROUND_RAY = RaycastParams.new()` (`FilterType.Exclude`), ignorando character + `Workspace.Mobs` + `Workspace.ClientMobs`, raio de fromY+3 para baixo, comprimento 500.
+- Heartbeat: `local ch, h, root = body()`; primeiro só o horizontal (`flatPos`/`lookFlat` por farmType), depois `rootAboveGround = h.HipHeight + root.Size.Y/2`, `ground = groundYAt(flatPos.X, flatPos.Z, tr.Position.Y, ch)`, `y = tr.Position.Y` → `y = math.max(y, ground + rootAboveGround + 0.5)` se houver chão → `+ max(S.height, 4)` em "Acima" ou `+ S.height` nos demais → `y = math.min(y, ground + rootAboveGround + MAX_RISE)`. `dest = (flatPos.X, y, flatPos.Z)`; `look = (lookFlat.X, dest.Y, lookFlat.Z)`. `th.HipHeight`/`tr.Size.Y` não são mais usados.
+- Slider "Altura": `Min` passou de -10 para 0 (Default 0, Max 30).
+- Debug: `S.lastDest` / `S.lastGroundY` expostos no `Status` (destY e ground(Y) para conferência).
+- Medido ao vivo (Redmane, Bandit, Titan Fruit, Colossal Titan):
+  (a) normal x Redmane: rootY 9.5 = mobY 9.5, ground 6.2, pés 2.33 acima do chão, HP 90414→31242→0, kills +.
+  (b) normal x Bandit: rootY 10.2-10.6 = mobY, ground 7.6, pés 1.57-1.97 acima, HP 133, kills +.
+  (c) Titan Fruit x Bandit: root 12x12x6, rootY 14.1 = ground 7.6 + 6 + 0.5, pés 0.49 acima do chão, kills +.
+  (d) Colossal Titan (mobY 42, ground 12): normal → rootY 21.0 (= ground+1+MAX_RISE), pés 7.98, HP 1.899M→1.388M (M1 acerta); Titan → rootY 26.0 (= ground+6+MAX_RISE), HP 2.608M→2.558M.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

@@ -79,6 +79,26 @@ end
 
 local VU = game:GetService("VirtualUser")
 
+-- Altura maxima (studs) que o root pode subir acima do piso do chao (limita mobs gigantes)
+local MAX_RISE = 8
+
+-- Raycast de chao reaproveitado (um unico RaycastParams para todo o script)
+local GROUND_RAY = RaycastParams.new()
+GROUND_RAY.FilterType = Enum.RaycastFilterType.Exclude
+
+-- Y do chao em (x, z), partindo de fromY + 3 para baixo; ignora o personagem e as pastas de mobs
+local function groundYAt(x, z, fromY, character)
+    local exclude = {}
+    if character then exclude[#exclude + 1] = character end
+    local mobs = workspace:FindFirstChild("Mobs")
+    if mobs then exclude[#exclude + 1] = mobs end
+    local clientMobs = workspace:FindFirstChild("ClientMobs")
+    if clientMobs then exclude[#exclude + 1] = clientMobs end
+    GROUND_RAY.FilterDescendantsInstances = exclude
+    local hit = workspace:Raycast(Vector3.new(x, fromY + 3, z), Vector3.new(0, -500, 0), GROUND_RAY)
+    return hit and hit.Position.Y or nil
+end
+
 --// ===================== ESTADO =====================
 local S = {
     alive = true,
@@ -936,32 +956,55 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     if not S.alive or not S.running then return end
     local m, th, tr = S.targetModel, S.targetHum, S.targetRoot
     if not (m and m.Parent and th and th.Parent and tr and tr.Parent) or isTargetDead(m, th) then return end
-    local _, h, root = body()
+    local ch, h, root = body()
     if not h or not root then return end
     ensureMotion(root)
 
     local base = CFrame.new(tr.Position) * tr.CFrame.Rotation
-    local heightCorrection = h.HipHeight + root.Size.Y / 2 - th.HipHeight - tr.Size.Y / 2
-    local dest, look
+    -- 1) Posicao horizontal (XZ) por tipo de TP
+    local flatPos, lookFlat
 
     if S.farmType == "Girando" then
         S.orbitAngle = (S.orbitAngle + math.rad(S.orbitSpeed) * dt) % (math.pi * 2)
         local offset = Vector3.new(math.sin(S.orbitAngle) * S.distance, 0, math.cos(S.orbitAngle) * S.distance)
-        dest = base:PointToWorldSpace(offset) + Vector3.new(0, heightCorrection + S.height, 0)
-        look = tr.Position
+        flatPos = base:PointToWorldSpace(offset)
+        lookFlat = tr.Position
     elseif S.farmType == "Acima" then
-        local up = math.max(S.height, 4)
-        dest = tr.Position + Vector3.new(0, heightCorrection + up, 0)
+        flatPos = tr.Position
         local flat = Vector3.new(tr.CFrame.LookVector.X, 0, tr.CFrame.LookVector.Z)
         if flat.Magnitude < 0.01 then flat = Vector3.new(0.01, 0, 0) end
-        look = tr.Position + flat.Unit * 0.5
+        lookFlat = tr.Position + flat.Unit * 0.5
     elseif S.farmType == "Na frente" then
-        dest = base:PointToWorldSpace(Vector3.new(0, 0, -S.distance)) + Vector3.new(0, heightCorrection + S.height, 0)
-        look = tr.Position
+        flatPos = base:PointToWorldSpace(Vector3.new(0, 0, -S.distance))
+        lookFlat = tr.Position
     else
-        dest = base:PointToWorldSpace(Vector3.new(0, 0, S.distance)) + Vector3.new(0, heightCorrection + S.height, 0)
-        look = tr.Position
+        flatPos = base:PointToWorldSpace(Vector3.new(0, 0, S.distance))
+        lookFlat = tr.Position
     end
+
+    -- 2) Altura: peito (root) do jogador na altura do peito (root) do mob, com o chao real
+    -- como piso minimo (mob maior nao empurra mais o root para baixo do terreno).
+    -- Em mobs gigantes a subida fica limitada a MAX_RISE acima do piso.
+    local rootAboveGround = h.HipHeight + root.Size.Y / 2
+    local ground = groundYAt(flatPos.X, flatPos.Z, tr.Position.Y, ch)
+    local y = tr.Position.Y
+    if ground then
+        y = math.max(y, ground + rootAboveGround + 0.5)
+    end
+    if S.farmType == "Acima" then
+        y = y + math.max(S.height, 4)
+    else
+        y = y + S.height
+    end
+    if ground then
+        y = math.min(y, ground + rootAboveGround + MAX_RISE)
+    end
+
+    local dest = Vector3.new(flatPos.X, y, flatPos.Z)
+    local look = Vector3.new(lookFlat.X, dest.Y, lookFlat.Z)
+    S.lastDest = { dest.X, dest.Y, dest.Z, S.height }
+    S.lastGroundY = ground
+
     -- teste (b): se ja esta colado no destino, nao reescreve o CFrame todo quadro
     if S.repositionEps > 0 and (root.Position - dest).Magnitude < S.repositionEps then return end
     placeCharacter(root, dest, look)
@@ -1130,7 +1173,7 @@ ui.distanceSlider = FarmBox:AddSlider("Distancia", {
 })
 ui.heightSlider = FarmBox:AddSlider("Altura", {
     Text = "Altura",
-    Default = 0, Min = -10, Max = 30, Rounding = 0,
+    Default = 0, Min = 0, Max = 30, Rounding = 0,
     Callback = function(v) S.height = tonumber(v) or 0 end,
 })
 ui.orbitSlider = FarmBox:AddSlider("GiroVel", {
@@ -1977,6 +2020,9 @@ local function statusTable()
         motion = S.motion ~= nil,
         targetHealth = th and th.Health or nil,
         targetDistance = (root and tr) and (root.Position - tr.Position).Magnitude or nil,
+        targetPos = tr and { tr.Position.X, tr.Position.Y, tr.Position.Z } or nil,
+        lastDest = S.lastDest,
+        lastGroundY = S.lastGroundY,
         rootPos = root and { root.Position.X, root.Position.Y, root.Position.Z } or nil,
         bountyData = S.bounty.data,
         relicData = S.relic.data,
