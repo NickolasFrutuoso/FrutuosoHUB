@@ -1119,10 +1119,12 @@ local function setStatus(text, color)
 end
 
 local function setBadge(text, activeColor)
-    badge.Text = text
+    -- só troca texto/cor (sem "pulso" de escala: o selo não pode encolher ao clicar em Delete/Load script)
+    if badge.Text ~= text then
+        badge.Text = text
+    end
     badge.TextColor3 = activeColor or COL.Muted
-    badgeScale.Scale = 0.94
-    TweenService:Create(badgeScale, TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+    badgeScale.Scale = 1
 end
 
 local function refreshMask()
