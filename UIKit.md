@@ -3,11 +3,12 @@
 Kit de componentes de **exibição** (somente leitura) para as groupboxes da Library.
 Não reimplementa controles nativos (Toggle, Dropdown, Slider, Button, KeyPicker) — esses continuam vindo da Library.
 
-- Arquivo: `UIKit.luau` (versão `UIKit.Version = "1.0"`)
+- Arquivo: `UIKit.luau` (versão `UIKit.Version = "1.1"`)
 - Cores: tudo vem de `Library.Scheme` via `Library.Registry`; as únicas cores fixas são os tons semânticos em `kit.Colors`
 - Fontes: mesma família da Library (GothamSSm), pesos Medium/Bold
-- Responsivo: largura sempre relativa (`UDim2.new(1, ...)`), textos com `TextTruncate = AtEnd`, chips com wrap
+- Responsivo: largura sempre relativa (`UDim2.new(1, ...)`), textos com `TextTruncate = AtEnd`, chips medidos por `Library:GetTextBounds` e limitados à largura disponível (quebram linha, nunca vazam)
 - Setters idempotentes: guardam o último valor e não tocam na Instance quando nada mudou (pode chamar 2x por segundo sem custo)
+- Auditor embutido: `UIKit.Audit(root)` e `kit:Audit()` — ver seção própria
 
 ---
 
@@ -66,25 +67,52 @@ O `kit` (retorno de `UIKit.new(Library)`) registra todos os componentes criados.
 ## Componentes
 
 Todos os construtores recebem `(groupbox, ...)` e são adicionados ao fim do `groupbox.Container`.
-Todos aceitam valores `nil` (viram `"—"`) e passam por `tostring`.
+Todos aceitam valores `nil` **e `""`** (viram `"—"`), `0` vira `"0"`, e tudo passa por `tostring`.
 Todos têm `Destroy()`; setters em componente destruído/parent nil retornam sem erro.
 
-### 1. `UI.Row(groupbox, { Label, Value, Tone, Last })`
+### 1. `UI.Row(groupbox, { Label, Value, Tone, Last, Right, Chips })`
 
-Linha "Rótulo ........ Valor": rótulo cinza à esquerda, valor em destaque à direita, altura 28, divisor fino embaixo.
-`Last = true` omite o divisor (use na última linha, quando emenda num controle nativo).
+Linha "Rótulo ........ Valor": rótulo cinza à esquerda, valor em destaque à direita, **altura 28**, divisor fino embaixo (a 1 px da base; `Last = true` omite o divisor na última linha).
+
+`Right` escolhe o que fica à direita:
+
+| `Right` | À direita | Método para atualizar |
+|---|---|---|
+| `"Text"` (padrão) | texto do `Value` (44% da largura, `FontColor`/`Tone`) | `SetValue(texto, tone?)` |
+| `"Chips"` | chips alinhados à direita (`Right`), na MESMA linha do rótulo; se não couberem, quebram linha DENTRO da área direita (60% da largura) e a Row cresce em altura com o rótulo alinhado ao topo | `SetChips({{Text, Value?, Tone?}, ...})` ou `Chips = {...}` |
+| `"Badge"` | badge (pílula) à direita, centralizado na vertical | `SetValue(texto, tone?)` ou `SetBadge(texto, tone?)` (ou `Value`/`Tone` no construtor) |
 
 ```lua
 local rowCrystals = UI.Row(Box, { Label = "Crystals", Value = "0" })
-local rowGold = UI.Row(Box, { Label = "Gold", Value = "0", Tone = "Gold", Last = true })
+local rowGold = UI.Row(Box, { Label = "Gold", Value = "0", Tone = "Gold" })
+local rowPity = UI.Row(Box, {
+    Label = "Pity",
+    Right = "Chips",
+    Chips = {
+        { Text = "L", Value = "61", Tone = "Warning" },
+        { Text = "M", Value = "39", Tone = "Danger" },
+        { Text = "Pity", Value = "90%" },
+    },
+})
+local rowStatus = UI.Row(Box, { Label = "Auto claim", Right = "Badge", Value = "manual", Tone = "Neutral", Last = true })
 
 rowCrystals:SetValue(tostring(3))
 rowGold:SetValue(Fmt.Num(18543210), "Gold")
-rowGold:SetLabel("Gold (total)")
-rowGold:SetVisible(false)
+rowPity:SetChips({                -- pode trocar a quantidade: 0, 2, 6...
+    { Text = "L", Value = "12", Tone = "Warning" },
+    { Text = "M", Value = "34", Tone = "Danger" },
+})
+rowStatus:SetValue("auto claiming", "Success")
+rowStatus:SetLabel("Auto claim")
+
+-- também é possível criar vazia e preencher depois
+local rowPity2 = UI.Row(Box, { Label = "Pity", Right = "Chips" })
+rowPity2:SetChips({})
 ```
 
-Métodos: `SetValue(texto, tone?)`, `SetLabel(texto)`, `SetVisible(bool)`, `Destroy()`.
+Regra de altura: com texto/badge a Row tem sempre 28 px. Com `Right = "Chips"` ela tem 28 px enquanto os chips cabem em 1 linha; quebrando em N linhas a altura vira `6 + N*22 + (N-1)*4` e o rótulo fica no topo, alinhado à primeira linha de chips. Não use um `Badge`/`Chips` solto embaixo da Row para "status": use `Right = "Badge"` (ou `"Chips"`) na própria Row.
+
+Métodos: `SetValue(texto, tone?)`, `SetLabel(texto)`, `SetChips(itens)`, `SetBadge(texto, tone?)`, `SetVisible(bool)`, `Destroy()`.
 
 ### 2. `UI.Tiles(groupbox, { Columns = 2|3|4, Items = { { Key, Label, Value, Tone? } } })`
 
@@ -121,6 +149,8 @@ card:Set("No active bounty", nil, nil)  -- mostra "—" e esvazia a barra
 card:Set("Pity", 1, 100, "1/100 (L)")   -- texto à direita customizado
 ```
 
+O texto da direita tem 84 px fixos, alinhado à direita e com `TextTruncate = AtEnd` (cabe `"36/40"`, `"1234/9999"`; textos maiores ganham `…` e nunca invadem o título, que tem 8 px de folga).
+
 Métodos: `Set(title, current, max, rightText?)` — `max` nil ou 0 mostra `"—"` e barra vazia; `SetVisible(bool)`; `Destroy()`.
 
 ### 4. `UI.ValueList(groupbox, { Empty = "—" })`
@@ -144,6 +174,7 @@ Métodos: `SetItems(items)` — itens `{ Name, Value, Tone?, Dim?, Tag? }`; `Des
 ### 5. `UI.Chips(groupbox, { Empty = "—" })`
 
 Pílulas com quebra de linha automática (`UIListLayout` horizontal com `Wraps`), altura 22, raio total, borda fina. Texto + valor opcional colorido. Pool igual ao ValueList.
+A largura de cada pílula é **medida** (`Library:GetTextBounds` + padding 8/8 + gap 5 entre texto e valor) e limitada à largura do groupbox: texto de 60+ caracteres trunca com `…` em vez de vazar; ao redimensionar a janela as pílulas são remedidas e a quebra de linha se ajusta.
 
 ```lua
 local chips = UI.Chips(Box, { Empty = "—" })
@@ -159,7 +190,7 @@ Métodos: `SetItems(items)` — itens `{ Text, Value?, Tone? }`; `Destroy()`.
 
 ### 6. `UI.Badge(groupbox, { Text, Tone })`
 
-Pílula única de estado ("stopped", "manual", "Rotation 3745416").
+Pílula única de estado ("stopped", "manual", "Rotation 3745416"). Largura medida e limitada à largura do groupbox (texto longo trunca). Para estado ao lado de um rótulo use `Row` com `Right = "Badge"`.
 
 ```lua
 local badge = UI.Badge(Box, { Text = "stopped", Tone = "Neutral" })
@@ -182,7 +213,7 @@ Métodos: `Set(texto)`, `Destroy()`.
 
 ### 8. `UI.Footer(groupbox, { Items = { { Icon, Text } } })`
 
-Linha com divisor acima, itens de 12 px cinza com ícone de 14 px (ícones lucide da Library via `Library.GetCustomIcon`; se o nome não existir, fica só o texto). Itens quebram linha se faltar espaço.
+Linha com divisor acima, itens de 12 px cinza com ícone de 14 px (ícones lucide da Library via `Library.GetCustomIcon`; se o nome não existir, fica só o texto). Itens quebram linha se faltar espaço; a largura de cada item é medida e limitada à largura do groupbox (texto longo trunca em vez de vazar).
 
 ```lua
 local footer = UI.Footer(Box, {
@@ -212,11 +243,40 @@ Métodos: `Destroy()`.
 
 ---
 
+## Auditor de layout (`UIKit.Audit` / `kit:Audit()`)
+
+```lua
+local issues = UI:Audit()            -- só o que o kit criou (componentes visíveis)
+local all = UIKit.Audit(root)        -- qualquer Instance (ex.: Window.MainFrame, groupbox.Container)
+for _, p in ipairs(issues) do
+    print(p.path, p.reason)          -- { instance, path, name, class, reason }
+end
+print("problemas:", #issues)         -- 0 = ok
+```
+
+`UIKit.Audit(root)` percorre `root:GetDescendants()` e devolve uma lista de `{ instance, path, name, class, reason }` (não altera nada, não yields). Regras:
+
+1. `Frame` visível com tamanho zero/negativo (ignora frames marcados como decorativos: divisores, trilho/preenchimento da barra).
+2. `TextLabel` com `TextBounds` maior que o `AbsoluteSize` e **sem** `TextTruncate` (nem `TextWrapped`) — texto cortado/estourando.
+3. Filho visível fora dos limites do pai (`ScrollingFrame` é pulado — rola de propósito).
+4. Irmãos visíveis do mesmo pai com retângulos sobrepostos (> 2×2 px; divisores/fundos decorativos e coisas ≤ 2 px são ignorados).
+5. Linhas da mesma lista (`_UIKit = "ListRow"`, usado pelo `ValueList`) com alturas diferentes — todas precisam ter 24 px.
+6. `ScrollingFrame` de groupbox com conteúdo maior que a caixa sem `ScrollingEnabled` e sem `CanvasSize` correspondente (conteúdo além do groupbox sem ele ter crescido).
+
+`kit:Audit()` audita cada componente visível criado pelo kit (prefixa `path` com o tipo: `Row :: Frame/Frame`), e também acusa componente mais largo que o `groupbox.Container`.
+
+Notas:
+- **Chame depois que o layout assentou** (ex.: `task.wait()` ou no callback de um botão). Logo no mesmo frame de um resize, `AbsolutePosition` de alguns filhos ainda é o antigo → falso positivo; no frame seguinte zera.
+- Componentes dentro de aba escondida (ancestral com `Visible = false`) são ignorados pelo `kit:Audit()`; para auditar essa aba, selecione-a antes.
+- Subárvores de botões nativos da Library (`_UIKitNative`) não são auditadas por dentro (o label interno do botão nativo pode ser maior que o botão em janelas muito estreitas — ver limitações no fim).
+
+---
+
 ## Quando usar cada um
 
 | Componente | Use para |
 |---|---|
-| **Row** | Pares rótulo/valor simples e numerosos (Crystals, Gold, Traces, Level, Kills). |
+| **Row** | Pares rótulo/valor simples e numerosos (Crystals, Gold, Traces, Level, Kills). Com `Right = "Chips"` o par vira "Pity + chips L/M" na mesma linha; com `Right = "Badge"` o estado fica à direita ("Status + manual"). |
 | **Tiles** | 2 a 4 números-chave para bater o olho (Daily, Weekly, Claimed; Active, Completed). |
 | **ProgressCard** | Qualquer coisa com meta (bounty 36/40, quest, pity com máximo). |
 | **ValueList** | Lista de tamanho variável com nome e valor (ofertas de bounty, estoque, inventário). |
@@ -230,7 +290,7 @@ Métodos: `Destroy()`.
 
 1. **Dados-chave** no topo: `Tiles` (2–4 números) ou `Row`s (pares simples) — nunca os dois para o mesmo conjunto.
 2. **Progresso**: `ProgressCard` se houver meta.
-3. **Lista ou chips**: `Caption` + `ValueList` (tamanho variável) ou `Chips` (tags curtas).
+3. **Lista ou chips**: `Caption` + `ValueList` (tamanho variável) ou `Chips` (tags curtas). Estado de uma linha só vai em `Row` com `Right = "Badge"` (ou no `Footer`), nunca misturado nos chips de outro dado.
 4. **Controles nativos** da Library (Toggle, Dropdown, Slider, Button).
 5. **Footer** com totais / cooldowns.
 
@@ -244,6 +304,8 @@ Máximo ~8 elementos por groupbox. Não repita o mesmo dado em dois componentes.
 - ❌ Misturar `Tiles` e `Row`s para o mesmo conjunto de dados.
 - ❌ Reimplementar Toggle/Dropdown/Slider/Button/KeyPicker — use os nativos.
 - ❌ `Color3` fixo fora de `kit.Colors`.
+- ❌ Chips/badge de status soltos embaixo de uma Row quando cabe `Right = "Chips"` / `Right = "Badge"`.
+- ❌ Confiar em `AbsolutePosition` no mesmo frame de um resize (chame `Audit` no frame seguinte).
 
 ---
 
@@ -257,10 +319,12 @@ Máximo ~8 elementos por groupbox. Não repita o mesmo dado em dois componentes.
    - métodos com **sintaxe de dois-pontos** (`function comp:Set(...)`) e guardando o último valor antes de tocar na Instance;
    - `safe(comp)` no começo de cada setter;
    - `function comp:Destroy() comp:_baseDestroy() end`;
-   - `return registerComponent(comp)`;
+   - `return registerComponent(comp, "NomeDoComponente", groupbox)` — o tipo aparece no `kit:Audit()` e o `groupbox` permite avisar o resize e checar largura;
+   - marque divisores/fundos decorativos com `inst:SetAttribute("_UIKitDecor", true)` e linhas de lista com `inst:SetAttribute("_UIKit", "ListRow")` (regras do auditor);
+   - conexões que precisam morrer com o componente passam por `connect(comp, conn)`;
    - se o número de filhos mudar, chame `boxResize(groupbox)` (usa `Groupbox:Resize` da Library).
 2. Registre na documentação acima (API + "Quando usar").
-3. Adicione um bloco no `examples/UIKit_Demo.luau` e confira: 200 updates sem crescer descendants, resize da janela e Unload sem sobras.
+3. Adicione um bloco no `examples/UIKit_Demo.luau` e confira: 200 updates sem crescer descendants, resize da janela, `kit:Audit()` = 0 e Unload sem sobras.
 
 ---
 
@@ -271,3 +335,18 @@ Máximo ~8 elementos por groupbox. Não repita o mesmo dado em dois componentes.
 - **Ícones**: `Library.GetCustomIcon(nome)` resolve ícones lucide (ex.: `"check"`, `"clock"`, `"layout-dashboard"`); `Library:CreateIcon(iconObj, { Size, ImageColor3, LayoutOrder, Parent })` devolve o GuiObject — usado no `Footer`. Se o nome não existir, o Footer fica só com o texto.
 - **Unload**: `Library:OnUnload(callback)` registra callbacks executados no `Library:Unload()` (antes das abas serem destruídas). O `UIKit.new(Library)` registra `kit:Destroy()` ali; o script consumidor pode chamar `UI:Destroy()` no próprio unload (o blade faz).
 - **AddButton**: `groupbox:AddButton({ Text, Func, Icon })` devolve um objeto com `:AddButton(...)` para sub-botões lado a lado (larguras iguais) — é o que o `ButtonRow` usa; há fallback próprio com TextButtons se a Library não tiver.
+- **Limitações da Library encontradas nos testes de interface** (não dá para contornar pelo kit):
+  - `MinSize` da janela = 480×360; não existe coluna única: `AddLeftGroupbox`/`AddRightGroupbox` ficam sempre lado a lado (a 560 px cada groupbox tem ~133 px de conteúdo; a 480 px, ~93 px — tudo trunca, mas não quebra);
+  - o cabeçalho do groupbox pode quebrar em 2 linhas em janelas estreitas (ex.: 480 px);
+  - cada coluna da aba rola em um `ScrollingFrame` próprio (a esquerda e a direita rolam independentes) e a barra de rolagem é invisível (`ScrollBarImageThickness = 0`);
+  - no rodapé da sidebar o rótulo do jogo é montado como `"[⚔️] " .. upper(game name)` — o emoji ⚔️ é desenhado por cima do `[`/`]` (parece um "X" sobre o texto). É da Library (`Library.lua` linhas ~18834 e ~19906, origem em `scratch/obsidian/noliar_extras.lua`), não do kit/Demo;
+  - o Search do topo só indexa elementos nativos da Library: componentes do kit não são filtrados (e o layout não desalinha);
+  - botões nativos podem ter o label interno maior que o botão em larguras mínimas (o auditor pula a árvore interna deles por isso);
+  - `AbsolutePosition` de filhos de abas escondidas/logo após resize fica desatualizado por 1 frame (o `Audit` ignora abas escondidas; chame-o no frame seguinte).
+
+---
+
+## Demo (`examples/UIKit_Demo.luau`)
+
+Abre uma janela 960×570 com 10 abas: **Display** (todos os componentes: ProgressCard, Tiles, Rows texto/Pity com 3 chips/Pity x6 com 6 chips/Badge, Footer, ValueList, ButtonRow, Toggle), **Lists** (ValueList com `[bought]`, Chips, Badges, Footer), **Stress** (ValueList 40 itens, Chips 30 itens, Tiles de 8 itens em 2, 3 e 4 colunas), **Long text** (strings de 60+ caracteres em todos os componentes), **Empty** (`nil` / `""` / `0` / listas vazias), **Mixed** (Traits, Bounties, Void Dealer e Races com Toggle/Dropdown/Slider/Button nativos no meio), **Inputs** (Toggle, Dropdown, Slider, KeyPicker), **Audit** (botões "Run audit" e "Full window"), **Readme** e uma aba de nome longo (overflow/rolagem da sidebar).
+`getgenv().FrutuosoUIKitDemo` expõe `UI`, `UIKit`, `Library`, `Window`, `windowFrame`, `tabs`, `c` (componentes), `selectTab`, `applyValues(i)`, `runAudit(root?)` e `stop`; `getgenv().FrutuosoUIKitDemoStop()` encerra o ticker de 1 s.

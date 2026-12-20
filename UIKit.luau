@@ -14,7 +14,7 @@
 
 local UIKit = {}
 
-UIKit.Version = "1.0"
+UIKit.Version = "1.1"
 
 -- tons semânticos (únicas cores fixas do kit)
 UIKit.Colors = {
@@ -92,7 +92,11 @@ local function str(v)
     if v == nil then
         return "—"
     end
-    return tostring(v)
+    local s = tostring(v)
+    if s == "" then
+        return "—"
+    end
+    return s
 end
 
 --// ===================== KIT =====================
@@ -226,13 +230,22 @@ function UIKit.new(Library)
     end
 
     local function divider(parent, position, theme)
-        return create("Frame", {
+        local line = create("Frame", {
             BackgroundTransparency = theme and 0.2 or 0,
             BorderSizePixel = 0,
             Position = position,
             Size = UDim2.new(1, 0, 0, 1),
             Parent = parent,
         }, { BackgroundColor3 = "OutlineColor" })
+        line:SetAttribute("_UIKitDecor", true)
+        return line
+    end
+
+    -- conexões que precisam ser desligadas no Destroy
+    local function connect(comp, conn)
+        comp._conns = comp._conns or {}
+        comp._conns[#comp._conns + 1] = conn
+        return conn
     end
 
     -- instância que precisa sair do Registry ao destruir
@@ -245,8 +258,11 @@ function UIKit.new(Library)
         return not comp.Destroyed and comp.Frame ~= nil and comp.Frame.Parent ~= nil
     end
 
-    local function registerComponent(comp)
+    local function registerComponent(comp, kind, groupbox)
         comp._nodes = comp._nodes or {}
+        comp._conns = comp._conns or {}
+        comp._kind = kind or "Component"
+        comp._groupbox = groupbox
         comp.Destroyed = false
         kit._components[#kit._components + 1] = comp
         return comp
@@ -264,6 +280,14 @@ function UIKit.new(Library)
                     comp._tween:Cancel()
                 end)
                 comp._tween = nil
+            end
+            for _, conn in ipairs(comp._conns or {}) do
+                pcall(function()
+                    conn:Disconnect()
+                end)
+            end
+            if comp._conns then
+                table.clear(comp._conns)
             end
             for _, inst in ipairs(comp._nodes) do
                 pcall(function()
@@ -314,67 +338,428 @@ function UIKit.new(Library)
         return nil
     end
 
+    --// ===================== MEDIÇÃO DE TEXTO / CHIPS =====================
+    local CHIP_H = 22
+    local CHIP_PAD = 8
+    local CHIP_GAP = 5
+
+    local function estimateTextWidth(text, size)
+        return math.ceil(#tostring(text or "") * size * 0.58)
+    end
+
+    local function textWidth(text, fontFace, size)
+        local strText = tostring(text or "")
+        if strText == "" then
+            return 0
+        end
+        if type(Library.GetTextBounds) == "function" then
+            local ok, x = pcall(Library.GetTextBounds, Library, strText, fontFace or FONT_MEDIUM, size, 100000)
+            if ok and type(x) == "number" then
+                return math.ceil(x)
+            end
+        end
+        return estimateTextWidth(strText, size)
+    end
+
+    local function containerWidth(groupbox)
+        local cw = groupbox and groupbox.Container and groupbox.Container.AbsoluteSize.X or 0
+        return cw
+    end
+
+    -- mede um chip (texto + valor opcional) e encolhe/trunca se não couber em maxWidth
+    local function planChip(item, maxWidth)
+        item = type(item) == "table" and item or {}
+        local text = str(item.Text)
+        local hasValue = item.Value ~= nil and tostring(item.Value) ~= ""
+        local value = hasValue and str(item.Value) or ""
+        local tw = textWidth(text, FONT_MEDIUM, SIZE_CHIP)
+        local vw = hasValue and textWidth(value, FONT_MEDIUM, SIZE_CHIP) or 0
+        local avail = math.max(math.floor(maxWidth or 100000), 24)
+        local pad = CHIP_PAD * 2
+        local full = pad + tw + (hasValue and (CHIP_GAP + vw) or 0)
+        if full > avail then
+            local inner = math.max(avail - pad, 8)
+            if hasValue then
+                local vmax = math.min(vw, math.floor(inner * 0.45))
+                local tmax = math.max(inner - vmax - CHIP_GAP, 8)
+                vw = math.min(vw, vmax)
+                tw = math.min(tw, tmax)
+            else
+                tw = math.min(tw, inner)
+            end
+            full = pad + tw + (hasValue and (CHIP_GAP + vw) or 0)
+        end
+        return {
+            text = text,
+            value = value,
+            hasValue = hasValue,
+            textW = math.max(tw, 0),
+            valueW = math.max(vw, 0),
+            width = math.ceil(math.min(full, avail)),
+            tone = item.Tone,
+        }
+    end
+
+    local function buildChip(comp, parent, index)
+        local chip = track(comp, create("Frame", {
+            BackgroundTransparency = 0,
+            Size = UDim2.new(0, 0, 0, CHIP_H),
+            LayoutOrder = index,
+            Parent = parent,
+        }, { BackgroundColor3 = "ControlColor" }))
+        chip:SetAttribute("_UIKit", "Chip")
+        create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = chip })
+        create("UIStroke", { Thickness = 1, Parent = chip }, { Color = "OutlineColor" })
+        local text = track(comp, label(chip, "", SIZE_CHIP, {
+            ThemeColor = "MutedColor",
+            Position = UDim2.fromOffset(CHIP_PAD, 0),
+            Size = UDim2.new(0, 0, 1, 0),
+            XAlign = Enum.TextXAlignment.Left,
+        }))
+        local value = track(comp, label(chip, "", SIZE_CHIP, {
+            FontFace = FONT_MEDIUM,
+            ThemeColor = "FontColor",
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, -CHIP_PAD, 0, 0),
+            Size = UDim2.new(0, 0, 1, 0),
+            XAlign = Enum.TextXAlignment.Right,
+        }))
+        value.Visible = false
+        return {
+            frame = chip,
+            text = text,
+            value = value,
+            tone = nil,
+            textCache = nil,
+            valueCache = nil,
+            hasValue = false,
+            width = -1,
+            tw = -1,
+            vw = -1,
+        }
+    end
+
+    local function applyChip(entry, plan)
+        local frame = entry.frame
+        if entry.width ~= plan.width then
+            entry.width = plan.width
+            frame.Size = UDim2.new(0, plan.width, 0, CHIP_H)
+        end
+        if entry.textCache ~= plan.text then
+            entry.textCache = plan.text
+            entry.text.Text = plan.text
+        end
+        if entry.tw ~= plan.textW then
+            entry.tw = plan.textW
+            entry.text.Size = UDim2.new(0, plan.textW, 1, 0)
+        end
+        if entry.hasValue ~= plan.hasValue then
+            entry.hasValue = plan.hasValue
+            entry.value.Visible = plan.hasValue
+        end
+        if plan.hasValue then
+            if entry.valueCache ~= plan.value then
+                entry.valueCache = plan.value
+                entry.value.Text = plan.value
+            end
+            if entry.vw ~= plan.valueW then
+                entry.vw = plan.valueW
+                entry.value.Size = UDim2.new(0, plan.valueW, 1, 0)
+            end
+            local c = toneColor(plan.tone, "Gold")
+            if entry.tone ~= c then
+                entry.tone = c
+                direct(entry.value, "TextColor3", c)
+            end
+        end
+        if not frame.Visible then
+            frame.Visible = true
+        end
+    end
+
     --// ===================== 1. ROW =====================
-    -- Linha "Rótulo ........ Valor" com divisor fino embaixo.
+    -- Linha "Rótulo ........ Valor" com divisor fino embaixo, altura 28.
+    -- Right = "Text" (padrão) | "Chips" (chips à direita; quebram linha dentro da área direita)
+    --                       | "Badge" (badge à direita)
     function kit.Row(groupbox, opts)
         opts = opts or {}
-        local comp = { _nodes = {} }
+        local comp = { _nodes = {}, _conns = {}, _groupbox = groupbox }
         makeBaseDestroy(comp)
+
+        local mode = "Text"
+        if opts.Right == "Chips" or opts.Right == "Badge" then
+            mode = opts.Right
+        end
+        local ROW_H = 28
 
         local frame = track(comp, create("Frame", {
             BackgroundTransparency = 1,
-            Size = UDim2.new(1, 0, 0, 28),
+            Size = UDim2.new(1, 0, 0, ROW_H),
             Parent = groupbox.Container,
         }))
+        frame:SetAttribute("_UIKit", "Row")
         comp.Frame = frame
 
         local nameLabel = track(comp, label(frame, str(opts.Label), SIZE_VALUE, {
             ThemeColor = "MutedColor",
-            Size = UDim2.new(0.55, 0, 1, 0),
+            Size = (mode == "Text") and UDim2.new(0.55, 0, 1, 0) or UDim2.new(0.38, 0, 0, 22),
+            Position = (mode == "Text") and UDim2.new(0, 0, 0, 0) or UDim2.fromOffset(0, 3),
             XAlign = Enum.TextXAlignment.Left,
-        }))
-        local valueLabel = track(comp, label(frame, str(opts.Value), SIZE_VALUE, {
-            FontFace = FONT_MEDIUM,
-            ThemeColor = "FontColor",
-            AnchorPoint = Vector2.new(1, 0.5),
-            Position = UDim2.new(1, 0, 0.5, 0),
-            Size = UDim2.new(0.44, 0, 1, 0),
-            XAlign = Enum.TextXAlignment.Right,
         }))
         local line = track(comp, divider(frame, UDim2.new(0, 0, 1, -1), true))
         line.Visible = not opts.Last
 
+        local valueLabel, rightBox, rightLayout, badgeFrame, badgeText, badgeStroke
         local lastTone = nil
+        local badgeToneState = nil
+        local lastBadgeText = nil
+
         local function applyTone(tone)
+            if not valueLabel then
+                return
+            end
             local c = toneColor(tone, "Neutral")
             if c ~= lastTone then
                 lastTone = c
                 direct(valueLabel, "TextColor3", c)
             end
         end
-        if opts.Tone ~= nil then
-            applyTone(opts.Tone)
+
+        local function applyBadgeTone(tone)
+            if not badgeFrame then
+                return
+            end
+            local key = tone
+            if key == nil then
+                key = "Neutral"
+            end
+            if badgeToneState == key then
+                return
+            end
+            badgeToneState = key
+            local isName = typeof(key) == "string" and (key == "Neutral" or key == "Muted")
+            if isName then
+                direct(badgeText, "TextColor3", key == "Muted" and S.MutedColor or S.FontColor)
+                direct(badgeStroke, "Color", S.OutlineColor)
+                badgeStroke.Transparency = 0
+            elseif typeof(key) == "Color3" then
+                direct(badgeText, "TextColor3", key)
+                direct(badgeStroke, "Color", key)
+                badgeStroke.Transparency = 0.45
+            else
+                direct(badgeText, "TextColor3", S.FontColor)
+                direct(badgeStroke, "Color", S.OutlineColor)
+                badgeStroke.Transparency = 0
+            end
+        end
+
+        if mode == "Text" then
+            valueLabel = track(comp, label(frame, str(opts.Value), SIZE_VALUE, {
+                FontFace = FONT_MEDIUM,
+                ThemeColor = "FontColor",
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, 0, 0.5, 0),
+                Size = UDim2.new(0.44, 0, 1, 0),
+                XAlign = Enum.TextXAlignment.Right,
+            }))
+            if opts.Tone ~= nil then
+                applyTone(opts.Tone)
+            end
+        elseif mode == "Chips" then
+            rightBox = track(comp, create("Frame", {
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, 0, 0, 3),
+                AutomaticSize = Enum.AutomaticSize.Y,
+                Size = UDim2.new(0.6, 0, 0, CHIP_H),
+                Parent = frame,
+            }))
+            rightBox:SetAttribute("_UIKit", "RowChips")
+            rightLayout = create("UIListLayout", {
+                FillDirection = Enum.FillDirection.Horizontal,
+                HorizontalAlignment = Enum.HorizontalAlignment.Right,
+                VerticalAlignment = Enum.VerticalAlignment.Top,
+                Wraps = true,
+                SortOrder = Enum.SortOrder.LayoutOrder,
+                Padding = UDim.new(0, 4),
+                Parent = rightBox,
+            })
+        else
+            badgeFrame = track(comp, create("Frame", {
+                BackgroundTransparency = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, 0, 0.5, 0),
+                Size = UDim2.new(0, 0, 0, CHIP_H),
+                Parent = frame,
+            }, { BackgroundColor3 = "ControlColor" }))
+            badgeFrame:SetAttribute("_UIKit", "RowBadge")
+            create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = badgeFrame })
+            badgeStroke = track(comp, create("UIStroke", { Thickness = 1, Parent = badgeFrame }, { Color = "OutlineColor" }))
+            badgeText = track(comp, label(badgeFrame, "", SIZE_CHIP, {
+                FontFace = FONT_MEDIUM,
+                ThemeColor = "FontColor",
+                Position = UDim2.fromOffset(9, 0),
+                Size = UDim2.new(1, -18, 1, 0),
+                XAlign = Enum.TextXAlignment.Center,
+            }))
+        end
+
+        --// ----- chips da Row (pool + quebra dentro da área direita) -----
+        local chips = {}
+        local chipCount = 0
+        local lastChips = nil
+        local layoutQueued = false
+        local lastBoxW = -1
+
+        local function applyChipsWidths()
+            if not safe(comp) or not rightBox then
+                return
+            end
+            local items = lastChips or {}
+            local maxW = rightBox.AbsoluteSize.X
+            if maxW <= 1 then
+                local cw = containerWidth(groupbox)
+                maxW = (cw > 1) and math.floor(cw * 0.6) or 120
+                if maxW < 24 then
+                    maxW = 24
+                end
+            end
+            for i = 1, #items do
+                if not chips[i] then
+                    chips[i] = buildChip(comp, rightBox, i)
+                end
+                applyChip(chips[i], planChip(items[i], maxW))
+            end
+            for i = #items + 1, chipCount do
+                local entry = chips[i]
+                if entry and entry.frame.Visible then
+                    entry.frame.Visible = false
+                end
+            end
+            chipCount = #items
+        end
+
+        local function refreshRowHeight()
+            if not safe(comp) or not rightBox then
+                return
+            end
+            local contentH = rightLayout and rightLayout.AbsoluteContentSize.Y or CHIP_H
+            if contentH <= 0 then
+                contentH = CHIP_H
+            end
+            local h = ROW_H
+            if contentH > CHIP_H + 0.5 then
+                h = math.ceil(contentH) + 6
+            end
+            if math.abs(frame.Size.Y.Offset - h) > 0.5 then
+                frame.Size = UDim2.new(1, 0, 0, h)
+                boxResize(groupbox)
+            end
+        end
+
+        local function scheduleChipsLayout()
+            if layoutQueued then
+                return
+            end
+            layoutQueued = true
+            task.defer(function()
+                layoutQueued = false
+                if safe(comp) then
+                    applyChipsWidths()
+                    task.defer(refreshRowHeight)
+                end
+            end)
+        end
+
+        local function layoutBadge(textValue, tone)
+            if not badgeFrame then
+                return
+            end
+            local s = str(textValue)
+            if badgeText.Text ~= s then
+                badgeText.Text = s
+            end
+            local fw = frame.AbsoluteSize.X
+            if fw <= 1 then
+                fw = (groupbox.Container and groupbox.Container.AbsoluteSize.X) or 300
+            end
+            local maxW = math.max(40, math.floor(fw * 0.6))
+            local w = math.ceil(math.min(18 + textWidth(s, FONT_MEDIUM, SIZE_CHIP), maxW))
+            if badgeFrame.Size.X.Offset ~= w then
+                badgeFrame.Size = UDim2.new(0, w, 0, CHIP_H)
+            end
+            if tone ~= nil then
+                applyBadgeTone(tone)
+            end
+        end
+
+        if mode == "Chips" then
+            connect(comp, rightBox:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+                if not safe(comp) then
+                    return
+                end
+                local w = rightBox.AbsoluteSize.X
+                if math.abs(w - lastBoxW) > 0.5 then
+                    lastBoxW = w
+                    scheduleChipsLayout()
+                else
+                    refreshRowHeight()
+                end
+            end))
+        elseif mode == "Badge" then
+            connect(comp, frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+                if not safe(comp) then
+                    return
+                end
+                lastBadgeText = lastBadgeText or str(opts.Value)
+                local fw = frame.AbsoluteSize.X
+                local maxW = math.max(40, math.floor(fw * 0.6))
+                local w = math.ceil(math.min(18 + textWidth(lastBadgeText, FONT_MEDIUM, SIZE_CHIP), maxW))
+                if badgeFrame.Size.X.Offset ~= w then
+                    badgeFrame.Size = UDim2.new(0, w, 0, CHIP_H)
+                end
+            end))
         end
 
         function comp:SetValue(text, tone)
             if not safe(comp) then
                 return
             end
-            local t = str(text)
-            if valueLabel.Text ~= t then
-                valueLabel.Text = t
+            if mode == "Text" then
+                local s = str(text)
+                if valueLabel.Text ~= s then
+                    valueLabel.Text = s
+                end
+                if tone ~= nil then
+                    applyTone(tone)
+                end
+            elseif mode == "Badge" then
+                lastBadgeText = str(text)
+                layoutBadge(text, tone)
             end
-            if tone ~= nil then
-                applyTone(tone)
+        end
+        function comp:SetChips(items)
+            if not safe(comp) or not rightBox then
+                return
             end
+            lastChips = type(items) == "table" and items or {}
+            applyChipsWidths()
+            task.defer(refreshRowHeight)
+        end
+        function comp:SetBadge(text, tone)
+            if not safe(comp) or not badgeFrame then
+                return
+            end
+            lastBadgeText = str(text)
+            layoutBadge(text, tone)
         end
         function comp:SetLabel(text)
             if not safe(comp) then
                 return
             end
-            local t = str(text)
-            if nameLabel.Text ~= t then
-                nameLabel.Text = t
+            local s = str(text)
+            if nameLabel.Text ~= s then
+                nameLabel.Text = s
             end
         end
         function comp:SetVisible(visible)
@@ -390,9 +775,19 @@ function UIKit.new(Library)
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        comp.Frame = frame
 
-        return registerComponent(comp)
+        if mode == "Chips" and type(opts.Chips) == "table" then
+            lastChips = opts.Chips
+            applyChipsWidths()
+            task.defer(refreshRowHeight)
+        elseif mode == "Badge" then
+            if opts.Tone ~= nil then
+                applyBadgeTone(opts.Tone)
+            end
+            layoutBadge(opts.Value, nil)
+        end
+
+        return registerComponent(comp, "Row", groupbox)
     end
 
     --// ===================== 2. TILES =====================
@@ -409,6 +804,7 @@ function UIKit.new(Library)
             Size = UDim2.new(1, 0, 0, 0),
             Parent = groupbox.Container,
         }))
+        frame:SetAttribute("_UIKit", "Tiles")
         comp.Frame = frame
         create("UIListLayout", {
             FillDirection = Enum.FillDirection.Vertical,
@@ -506,7 +902,7 @@ function UIKit.new(Library)
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "Tiles", groupbox)
     end
 
     --// ===================== 3. PROGRESSCARD =====================
@@ -521,6 +917,7 @@ function UIKit.new(Library)
             Size = UDim2.new(1, 0, 0, 52),
             Parent = groupbox.Container,
         }, { BackgroundColor3 = "ControlColor" }))
+        frame:SetAttribute("_UIKit", "ProgressCard")
         comp.Frame = frame
         create("UICorner", { CornerRadius = UDim.new(0, RADIUS_CARD), Parent = frame })
         create("UIStroke", { Thickness = 1, Parent = frame }, { Color = "OutlineColor" })
@@ -529,15 +926,14 @@ function UIKit.new(Library)
             FontFace = FONT_BOLD,
             ThemeColor = "FontColor",
             Position = UDim2.fromOffset(10, 8),
-            Size = UDim2.new(1, -108, 0, 18),
+            Size = UDim2.new(1, -112, 0, 18),
             XAlign = Enum.TextXAlignment.Left,
         }))
         local rightLabel = track(comp, label(frame, str(opts.Right), SIZE_FOOTER, {
             ThemeColor = "MutedColor",
             AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -10, 9, 0),
-            Size = UDim2.new(0, 80, 0, 16),
-            AutomaticSize = Enum.AutomaticSize.X,
+            Position = UDim2.new(1, -10, 0, 9),
+            Size = UDim2.new(0, 84, 0, 16),
             XAlign = Enum.TextXAlignment.Right,
         }))
         local trackBar = track(comp, create("Frame", {
@@ -547,6 +943,7 @@ function UIKit.new(Library)
             Size = UDim2.new(1, -20, 0, 6),
             Parent = frame,
         }, { BackgroundColor3 = "MainColor" }))
+        trackBar:SetAttribute("_UIKitDecor", true)
         create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = trackBar })
         local fill = track(comp, create("Frame", {
             BackgroundTransparency = 0,
@@ -554,6 +951,7 @@ function UIKit.new(Library)
             Size = UDim2.new(0, 0, 1, 0),
             Parent = trackBar,
         }, { BackgroundColor3 = "AccentColor" }))
+        fill:SetAttribute("_UIKitDecor", true)
         create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = fill })
 
         local lastRatio = 0
@@ -628,7 +1026,7 @@ function UIKit.new(Library)
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "ProgressCard", groupbox)
     end
 
     --// ===================== LISTAS COM POOL =====================
@@ -692,6 +1090,7 @@ function UIKit.new(Library)
             Size = UDim2.new(1, 0, 0, 0),
             Parent = groupbox.Container,
         }))
+        frame:SetAttribute("_UIKit", "ValueList")
         comp.Frame = frame
         create("UIListLayout", {
             FillDirection = Enum.FillDirection.Vertical,
@@ -707,9 +1106,10 @@ function UIKit.new(Library)
                 LayoutOrder = i,
                 Parent = frame,
             }))
+            rowFrame:SetAttribute("_UIKit", "ListRow")
             local name = track(comp, label(rowFrame, "", SIZE_VALUE, {
                 ThemeColor = "MutedColor",
-                Size = UDim2.new(0.62, 0, 1, 0),
+                Size = UDim2.new(0.6, 0, 1, 0),
                 XAlign = Enum.TextXAlignment.Left,
             }))
             local value = track(comp, label(rowFrame, "", SIZE_VALUE, {
@@ -772,14 +1172,14 @@ function UIKit.new(Library)
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "ValueList", groupbox)
     end
 
     --// ===================== 5. CHIPS =====================
-    -- Pílulas compactas que quebram linha (UIListLayout com Wraps).
+    -- Pílulas compactas que quebram linha; largura medida (nunca vaza do groupbox).
     function kit.Chips(groupbox, opts)
         opts = opts or {}
-        local comp = { _nodes = {} }
+        local comp = { _nodes = {}, _conns = {}, _groupbox = groupbox }
         makeBaseDestroy(comp)
 
         local frame = track(comp, create("Frame", {
@@ -788,132 +1188,120 @@ function UIKit.new(Library)
             Size = UDim2.new(1, 0, 0, 0),
             Parent = groupbox.Container,
         }))
+        frame:SetAttribute("_UIKit", "Chips")
         comp.Frame = frame
         create("UIListLayout", {
             FillDirection = Enum.FillDirection.Horizontal,
             HorizontalAlignment = Enum.HorizontalAlignment.Left,
-            VerticalAlignment = Enum.VerticalAlignment.Center,
+            VerticalAlignment = Enum.VerticalAlignment.Top,
             Wraps = true,
             SortOrder = Enum.SortOrder.LayoutOrder,
             Padding = UDim.new(0, 6),
             Parent = frame,
         })
 
-        poolList(groupbox, comp, opts, function(i)
-            local chip = track(comp, create("Frame", {
-                BackgroundTransparency = 0,
-                AutomaticSize = Enum.AutomaticSize.X,
-                Size = UDim2.new(0, 0, 0, 22),
-                LayoutOrder = i,
-                Parent = frame,
-            }, { BackgroundColor3 = "ControlColor" }))
-            create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = chip })
-            create("UIStroke", { Thickness = 1, Parent = chip }, { Color = "OutlineColor" })
-            create("UIPadding", {
-                PaddingLeft = UDim.new(0, 8),
-                PaddingRight = UDim.new(0, 8),
-                PaddingTop = UDim.new(0, 0),
-                PaddingBottom = UDim.new(0, 0),
-                Parent = chip,
-            })
-            create("UIListLayout", {
-                FillDirection = Enum.FillDirection.Horizontal,
-                VerticalAlignment = Enum.VerticalAlignment.Center,
-                SortOrder = Enum.SortOrder.LayoutOrder,
-                Padding = UDim.new(0, 5),
-                Parent = chip,
-            })
-            local text = track(comp, label(chip, "", SIZE_CHIP, {
-                ThemeColor = "MutedColor",
-                Size = UDim2.new(0, 0, 1, 0),
-                AutomaticSize = Enum.AutomaticSize.X,
-                LayoutOrder = 1,
-                Truncate = false,
-            }))
-            local value = track(comp, label(chip, "", SIZE_CHIP, {
-                FontFace = FONT_MEDIUM,
-                ThemeColor = "FontColor",
-                Size = UDim2.new(0, 0, 1, 0),
-                AutomaticSize = Enum.AutomaticSize.X,
-                LayoutOrder = 2,
-                Truncate = false,
-            }))
-            value.Visible = false
-            return { frame = chip, text = text, value = value, tone = nil, textCache = nil, valueCache = nil, hasValue = false }
-        end)
+        local entries = {}
+        local count = 0
+        local lastItems = {}
+        local emptyLabel = nil
+        local lastW = -1
+
+        local function render()
+            if not safe(comp) then
+                return
+            end
+            local maxW = frame.AbsoluteSize.X
+            if maxW <= 1 then
+                maxW = math.max(40, containerWidth(groupbox))
+            end
+            local items = lastItems
+            local n = #items
+            for i = 1, n do
+                if not entries[i] then
+                    entries[i] = buildChip(comp, frame, i)
+                end
+                applyChip(entries[i], planChip(items[i], maxW))
+            end
+            for i = n + 1, count do
+                local entry = entries[i]
+                if entry and entry.frame.Visible then
+                    entry.frame.Visible = false
+                end
+            end
+            if count ~= n then
+                count = n
+                boxResize(groupbox)
+            end
+            if n == 0 then
+                if not emptyLabel then
+                    emptyLabel = track(comp, label(frame, str(opts.Empty or "—"), SIZE_CAPTION, {
+                        ThemeColor = "MutedColor",
+                        Size = UDim2.new(1, 0, 0, 18),
+                        XAlign = Enum.TextXAlignment.Left,
+                    }))
+                end
+                emptyLabel.Visible = true
+            elseif emptyLabel then
+                emptyLabel.Visible = false
+            end
+        end
 
         function comp:SetItems(items)
             if not safe(comp) then
                 return
             end
-            items = type(items) == "table" and items or {}
-            local n = #items
-            for i = 1, n do
-                local item = items[i] or {}
-                local chip = comp._ensure(i)
-                local textText = str(item.Text)
-                if chip.textCache ~= textText then
-                    chip.textCache = textText
-                    chip.text.Text = textText
-                end
-                local hasValue = item.Value ~= nil and tostring(item.Value) ~= ""
-                if chip.hasValue ~= hasValue then
-                    chip.hasValue = hasValue
-                    chip.value.Visible = hasValue
-                end
-                if hasValue then
-                    local valText = str(item.Value)
-                    if chip.valueCache ~= valText then
-                        chip.valueCache = valText
-                        chip.value.Text = valText
-                    end
-                    local c = toneColor(item.Tone, "Gold")
-                    if chip.tone ~= c then
-                        chip.tone = c
-                        direct(chip.value, "TextColor3", c)
-                    end
-                end
-                if not chip.frame.Visible then
-                    chip.frame.Visible = true
-                end
+            lastItems = type(items) == "table" and items or {}
+            render()
+        end
+
+        connect(comp, frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+            if not safe(comp) then
+                return
             end
-            comp._finish(n)
+            local w = frame.AbsoluteSize.X
+            if math.abs(w - lastW) > 0.5 then
+                lastW = w
+                render()
+            end
+        end))
+
+        if type(opts.Items) == "table" then
+            comp:SetItems(opts.Items)
         end
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "Chips", groupbox)
     end
 
     --// ===================== 6. BADGE =====================
+    -- Pílula única de estado; largura medida e limitada à largura do groupbox.
     function kit.Badge(groupbox, opts)
         opts = opts or {}
-        local comp = { _nodes = {} }
+        local comp = { _nodes = {}, _conns = {}, _groupbox = groupbox }
         makeBaseDestroy(comp)
 
         local frame = track(comp, create("Frame", {
             BackgroundTransparency = 0,
-            AutomaticSize = Enum.AutomaticSize.X,
-            Size = UDim2.new(0, 0, 0, 22),
+            Size = UDim2.new(0, 0, 0, CHIP_H),
             Parent = groupbox.Container,
         }, { BackgroundColor3 = "ControlColor" }))
+        frame:SetAttribute("_UIKit", "Badge")
         comp.Frame = frame
         create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = frame })
         local stroke = track(comp, create("UIStroke", { Thickness = 1, Parent = frame }, { Color = "OutlineColor" }))
-        create("UIPadding", {
-            PaddingLeft = UDim.new(0, 9),
-            PaddingRight = UDim.new(0, 9),
-            Parent = frame,
-        })
-        local text = track(comp, label(frame, str(opts.Text), SIZE_CHIP, {
+        local text = track(comp, label(frame, "", SIZE_CHIP, {
             FontFace = FONT_MEDIUM,
             ThemeColor = "FontColor",
-            Size = UDim2.new(0, 0, 1, 0),
-            AutomaticSize = Enum.AutomaticSize.X,
-            Truncate = false,
+            Position = UDim2.fromOffset(9, 0),
+            Size = UDim2.new(1, -18, 1, 0),
+            XAlign = Enum.TextXAlignment.Center,
         }))
 
         local lastTone = nil
+        local lastText = nil
+        local lastParentW = -1
+
         local function applyTone(tone)
             local key = tone
             if key == nil then
@@ -938,19 +1326,52 @@ function UIKit.new(Library)
                 stroke.Transparency = 0
             end
         end
+
+        local function render(t)
+            if not safe(comp) then
+                return
+            end
+            local s = str(t)
+            if lastText ~= s then
+                lastText = s
+                text.Text = s
+            end
+            local parentW = frame.Parent and frame.Parent.AbsoluteSize.X or 0
+            if parentW <= 1 then
+                parentW = containerWidth(groupbox)
+            end
+            local maxW = math.max(40, parentW)
+            local w = math.ceil(math.min(18 + textWidth(s, FONT_MEDIUM, SIZE_CHIP), maxW))
+            if frame.Size.X.Offset ~= w then
+                frame.Size = UDim2.new(0, w, 0, CHIP_H)
+            end
+        end
+
         applyTone(opts.Tone)
+        render(opts.Text)
+
+        local hostBox = groupbox.Container
+        if hostBox then
+            connect(comp, hostBox:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+                if not safe(comp) then
+                    return
+                end
+                local parentW = hostBox.AbsoluteSize.X
+                if parentW > 1 and math.abs(parentW - lastParentW) > 0.5 then
+                    lastParentW = parentW
+                    render(lastText)
+                end
+            end))
+        end
 
         function comp:Set(value, tone)
             if not (comp.Frame and not comp.Destroyed) then
                 return
             end
-            local t = str(value)
-            if text.Text ~= t then
-                text.Text = t
-            end
             if tone ~= nil then
                 applyTone(tone)
             end
+            render(value)
         end
         function comp:SetVisible(visible)
             if not (comp.Frame and not comp.Destroyed) then
@@ -965,7 +1386,7 @@ function UIKit.new(Library)
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "Badge", groupbox)
     end
 
     --// ===================== 7. CAPTION =====================
@@ -978,6 +1399,7 @@ function UIKit.new(Library)
             Size = UDim2.new(1, 0, 0, 24),
             Parent = groupbox.Container,
         }))
+        frame:SetAttribute("_UIKit", "Caption")
         comp.Frame = frame
         track(comp, divider(frame, UDim2.new(0, 0, 0, 0), true))
         local textLabel = track(comp, label(frame, str(text), SIZE_CAPTION, {
@@ -999,14 +1421,14 @@ function UIKit.new(Library)
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "Caption", groupbox)
     end
 
     --// ===================== 8. FOOTER =====================
-    -- Linha com divisor acima, itens {Icon, Text} de 12 px.
+    -- Linha com divisor acima, itens {Icon, Text} de 12 px; larguras medidas (truncam se faltar espaço).
     function kit.Footer(groupbox, opts)
         opts = opts or {}
-        local comp = { _nodes = {} }
+        local comp = { _nodes = {}, _conns = {}, _groupbox = groupbox }
         makeBaseDestroy(comp)
 
         local frame = track(comp, create("Frame", {
@@ -1015,6 +1437,7 @@ function UIKit.new(Library)
             Size = UDim2.new(1, 0, 0, 0),
             Parent = groupbox.Container,
         }))
+        frame:SetAttribute("_UIKit", "Footer")
         comp.Frame = frame
         track(comp, divider(frame, UDim2.new(0, 0, 0, 0), true))
         local holder = track(comp, create("Frame", {
@@ -1029,15 +1452,44 @@ function UIKit.new(Library)
             VerticalAlignment = Enum.VerticalAlignment.Center,
             Wraps = true,
             SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 6),
+            Padding = UDim.new(0, 10),
             Parent = holder,
         })
 
+        local ICON = 14
+        local ICON_GAP = 4
         local entries = {}
+        local lastHolderW = -1
+
+        local function renderItem(entry)
+            local s = str(entry.textValue)
+            if entry.textLabel.Text ~= s then
+                entry.textLabel.Text = s
+            end
+            local ownerW = holder.AbsoluteSize.X
+            if ownerW <= 1 then
+                ownerW = containerWidth(groupbox)
+            end
+            -- desconta o padding do UIListLayout (10) para a linha quebrada não vazar
+            local maxW = math.max((ownerW > 1 and math.floor(ownerW) or 200) - 10, 40)
+            local iconW = entry.iconGui and (ICON + ICON_GAP) or 0
+            local tw = textWidth(s, FONT_MEDIUM, SIZE_FOOTER)
+            if iconW + tw > maxW then
+                tw = math.max(maxW - iconW, 8)
+            end
+            local total = math.min(iconW + tw, maxW)
+            if math.abs(entry.frame.Size.X.Offset - total) > 0.5 then
+                entry.frame.Size = UDim2.new(0, math.ceil(total), 0, 16)
+            end
+            if math.abs(entry.textLabel.Size.X.Offset - tw) > 0.5 then
+                entry.textLabel.Size = UDim2.new(0, math.ceil(tw), 1, 0)
+            end
+        end
+
         for i, item in ipairs(opts.Items or {}) do
+            item = type(item) == "table" and item or {}
             local itemFrame = track(comp, create("Frame", {
                 BackgroundTransparency = 1,
-                AutomaticSize = Enum.AutomaticSize.X,
                 Size = UDim2.new(0, 0, 0, 16),
                 LayoutOrder = i,
                 Parent = holder,
@@ -1046,22 +1498,39 @@ function UIKit.new(Library)
                 FillDirection = Enum.FillDirection.Horizontal,
                 VerticalAlignment = Enum.VerticalAlignment.Center,
                 SortOrder = Enum.SortOrder.LayoutOrder,
-                Padding = UDim.new(0, 4),
+                Padding = UDim.new(0, ICON_GAP),
                 Parent = itemFrame,
             })
-            local iconGui = icon(itemFrame, item.Icon, 14, "MutedColor", 1)
+            local iconGui = icon(itemFrame, item.Icon, ICON, "MutedColor", 1)
             if iconGui then
                 track(comp, iconGui)
             end
-            local textLabel = track(comp, label(itemFrame, str(item.Text), SIZE_FOOTER, {
+            local textLabel = track(comp, label(itemFrame, "", SIZE_FOOTER, {
                 ThemeColor = "MutedColor",
                 Size = UDim2.new(0, 0, 1, 0),
-                AutomaticSize = Enum.AutomaticSize.X,
                 LayoutOrder = 2,
-                Truncate = false,
             }))
-            entries[i] = { label = textLabel, cache = str(item.Text), frame = itemFrame }
+            entries[i] = {
+                frame = itemFrame,
+                textLabel = textLabel,
+                iconGui = iconGui,
+                textValue = item.Text,
+            }
+            renderItem(entries[i])
         end
+
+        connect(comp, holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+            if not safe(comp) then
+                return
+            end
+            local w = holder.AbsoluteSize.X
+            if math.abs(w - lastHolderW) > 0.5 then
+                lastHolderW = w
+                for i = 1, #entries do
+                    renderItem(entries[i])
+                end
+            end
+        end))
 
         function comp:Set(index, newText)
             if not safe(comp) then
@@ -1071,16 +1540,15 @@ function UIKit.new(Library)
             if not entry then
                 return
             end
-            local t = str(newText)
-            if entry.cache ~= t then
-                entry.cache = t
-                entry.label.Text = t
+            if entry.textValue ~= newText then
+                entry.textValue = newText
+                renderItem(entry)
             end
         end
         function comp:Destroy()
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "Footer", groupbox)
     end
 
     --// ===================== 9. BUTTONROW =====================
@@ -1098,6 +1566,12 @@ function UIKit.new(Library)
                 Func = type(first.Func) == "function" and first.Func or function() end,
                 Icon = first.Icon,
             })
+            -- botão nativo da Library: o Audit não entra nos internos dele
+            if main and main.Base then
+                pcall(function()
+                    main.Base:SetAttribute("_UIKitNative", true)
+                end)
+            end
             for i = 2, #buttons do
                 local b = buttons[i] or {}
                 if main and type(main.AddButton) == "function" then
@@ -1159,10 +1633,61 @@ function UIKit.new(Library)
             end
             comp:_baseDestroy()
         end
-        return registerComponent(comp)
+        return registerComponent(comp, "ButtonRow", groupbox)
     end
 
     --// ===================== KIT =====================
+    -- audita só as árvores criadas pelo kit
+    local function chainVisible(inst)
+        local node = inst
+        local steps = 0
+        while node and node:IsA("GuiObject") and steps < 32 do
+            if node.Visible == false then
+                return false
+            end
+            node = node.Parent
+            steps += 1
+        end
+        local gui = inst:FindFirstAncestorWhichIsA("LayerCollector")
+        if gui and gui.Enabled == false then
+            return false
+        end
+        return true
+    end
+
+    function kit:Audit()
+        local found = {}
+        for _, comp in ipairs(self._components) do
+            -- aba escondida não conta: geometria de aba invisível fica desatualizada
+            if comp and not comp.Destroyed and comp.Frame and comp.Frame.Parent ~= nil and chainVisible(comp.Frame) then
+                local label = comp._kind or "Component"
+                local issues = UIKit.Audit(comp.Frame)
+                for _, issue in ipairs(issues) do
+                    issue.path = label .. " :: " .. issue.path
+                    found[#found + 1] = issue
+                end
+                local gb = comp._groupbox
+                if gb and gb.Container then
+                    local fw = comp.Frame.AbsoluteSize.X
+                    local cw = gb.Container.AbsoluteSize.X
+                    if cw > 0.5 and fw > cw + 2 then
+                        found[#found + 1] = {
+                            instance = comp.Frame,
+                            path = label .. " :: Frame",
+                            name = comp.Frame.Name,
+                            class = comp.Frame.ClassName,
+                            reason = string.format("componente (%.0f) mais largo que o groupbox (%.0f)", fw, cw),
+                        }
+                    end
+                end
+            end
+        end
+        table.sort(found, function(a, b)
+            return a.path < b.path
+        end)
+        return found
+    end
+
     function kit:Destroy()
         for i = #self._components, 1, -1 do
             local comp = self._components[i]
@@ -1183,6 +1708,165 @@ function UIKit.new(Library)
     end
 
     return kit
+end
+
+--// ===================== AUDIT (automático de layout) =====================
+-- UIKit.Audit(root) percorre os descendentes de root e devolve uma lista de
+-- { instance, path, name, class, reason }. Não altera nada.
+local function instancePath(root, inst)
+    local parts = {}
+    local node = inst
+    local guard = 0
+    while node and node ~= root and guard < 64 do
+        table.insert(parts, 1, node.Name)
+        node = node.Parent
+        guard += 1
+    end
+    return table.concat(parts, "/")
+end
+
+function UIKit.Audit(root)
+    local issues = {}
+    if typeof(root) ~= "Instance" then
+        return issues
+    end
+    local function add(inst, reason)
+        issues[#issues + 1] = {
+            instance = inst,
+            path = instancePath(root, inst),
+            name = inst.Name,
+            class = inst.ClassName,
+            reason = reason,
+        }
+    end
+
+    local desc = root:GetDescendants()
+    local siblings = {}
+
+    local function inNativeSubtree(inst)
+        local node = inst
+        local steps = 0
+        while node and steps < 32 do
+            if node:GetAttribute("_UIKitNative") == true then
+                return true
+            end
+            if node == root then
+                break
+            end
+            node = node.Parent
+            steps += 1
+        end
+        return false
+    end
+
+    -- visível de verdade (aba escondida ou ancestral com Visible=false não conta)
+    local function shown(inst)
+        local node = inst
+        local steps = 0
+        while node and node ~= root and steps < 32 do
+            if node.Visible == false then
+                return false
+            end
+            node = node.Parent
+            steps += 1
+        end
+        return inst.Visible ~= false
+    end
+
+    for _, inst in ipairs(desc) do
+        if inst:IsA("GuiObject") and not inNativeSubtree(inst) then
+            local visible = shown(inst)
+            local pos, size = inst.AbsolutePosition, inst.AbsoluteSize
+            local parent = inst.Parent
+
+            -- 1. Frame visível com tamanho zero/negativo
+            if visible and inst:IsA("Frame") and inst:GetAttribute("_UIKitDecor") ~= true and (size.X <= 0.5 or size.Y <= 0.5) then
+                add(inst, string.format("Frame visivel com tamanho zero/negativo (%.1fx%.1f)", size.X, size.Y))
+            end
+
+            -- 2. Texto maior que a caixa sem TextTruncate
+            if inst:IsA("TextLabel") and visible and inst.Text ~= "" and inst.TextTransparency < 0.99 then
+                local tb = inst.TextBounds
+                if (tb.X > size.X + 1 or tb.Y > size.Y + 1) and inst.TextTruncate == Enum.TextTruncate.None and not inst.TextWrapped then
+                    add(inst, string.format("texto maior que a caixa (%.0fx%.0f > %.0fx%.0f) sem TextTruncate", tb.X, tb.Y, size.X, size.Y))
+                end
+            end
+
+            -- 3. Filho fora dos limites do pai (ScrollingFrame rola de propósito, é pulado)
+            if visible and parent and parent:IsA("GuiObject") and not parent:IsA("ScrollingFrame") then
+                local pp, ps = parent.AbsolutePosition, parent.AbsoluteSize
+                if ps.X > 0.5 and ps.Y > 0.5 then
+                    local tol = 1.5
+                    if pos.X < pp.X - tol or pos.Y < pp.Y - tol or pos.X + size.X > pp.X + ps.X + tol or pos.Y + size.Y > pp.Y + ps.Y + tol then
+                        add(inst, string.format(
+                            "fora dos limites do pai '%s' (%.0f,%.0f %.0fx%.0f vs %.0f,%.0f %.0fx%.0f)",
+                            parent.Name, pos.X, pos.Y, size.X, size.Y, pp.X, pp.Y, ps.X, ps.Y
+                        ))
+                    end
+                end
+            end
+
+            -- candidatos a checagem entre irmãos (ignora divisores/fundos decorativos e coisas minúsculas)
+            if visible and size.X > 2 and size.Y > 2 and inst:GetAttribute("_UIKitDecor") ~= true and parent then
+                if not siblings[parent] then
+                    siblings[parent] = {}
+                end
+                table.insert(siblings[parent], inst)
+            end
+        end
+    end
+
+    -- 4. Irmãos visíveis sobrepostos + 5. linhas da mesma lista com alturas diferentes
+    for parent, kids in pairs(siblings) do
+        if #kids > 1 then
+            for i = 1, #kids - 1 do
+                local a = kids[i]
+                local ap, as = a.AbsolutePosition, a.AbsoluteSize
+                local ax1, ay1, ax2, ay2 = ap.X, ap.Y, ap.X + as.X, ap.Y + as.Y
+                for j = i + 1, #kids do
+                    local b = kids[j]
+                    local bp, bs = b.AbsolutePosition, b.AbsoluteSize
+                    local bx1, by1, bx2, by2 = bp.X, bp.Y, bp.X + bs.X, bp.Y + bs.Y
+                    local ox = math.min(ax2, bx2) - math.max(ax1, bx1)
+                    local oy = math.min(ay2, by2) - math.max(ay1, by1)
+                    if ox > 2 and oy > 2 then
+                        add(b, string.format("sobreposto a '%s' (%s) em %.0fx%.0f px", a.Name, a.ClassName, ox, oy))
+                    end
+                end
+            end
+        end
+
+        local rows, heights, heightList = 0, {}, {}
+        for _, kid in ipairs(kids) do
+            if kid:GetAttribute("_UIKit") == "ListRow" then
+                rows += 1
+                local h = math.floor(kid.AbsoluteSize.Y + 0.5)
+                if not heights[h] then
+                    heights[h] = true
+                    table.insert(heightList, h)
+                end
+            end
+        end
+        if rows > 1 and #heightList > 1 then
+            add(parent, string.format("linhas da mesma lista com alturas diferentes: %s", table.concat(heightList, ", ")))
+        end
+    end
+
+    -- 6. Conteúdo maior que o groupbox sem resize nem scroll
+    for _, inst in ipairs(desc) do
+        if inst:IsA("ScrollingFrame") and inst.Visible and inst.AbsoluteSize.Y > 0.5 then
+            local layout = inst:FindFirstChildOfClass("UIListLayout")
+            if layout then
+                local contentH = layout.AbsoluteContentSize.Y
+                local canvasH = inst.CanvasSize.Y.Offset
+                if contentH > inst.AbsoluteSize.Y + 2 and not inst.ScrollingEnabled and canvasH < contentH - 2 then
+                    add(inst, string.format("conteudo (%.0f) maior que o groupbox (%.0f) sem resize/scroll", contentH, inst.AbsoluteSize.Y))
+                end
+            end
+        end
+    end
+
+    return issues
 end
 
 return UIKit

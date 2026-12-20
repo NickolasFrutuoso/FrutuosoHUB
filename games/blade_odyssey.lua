@@ -1710,8 +1710,7 @@ ui.questsTiles = UI.Tiles(QuestsBox, {
         { Key = "claimed", Label = "Claimed", Value = "0" },
     },
 })
-ui.passRow = UI.Row(QuestsBox, { Label = "Battle Pass", Value = "" })
-ui.passBadge = UI.Badge(QuestsBox, { Text = "manual", Tone = "Neutral" })
+ui.passRow = UI.Row(QuestsBox, { Label = "Battle Pass", Right = "Badge", Value = "manual", Tone = "Neutral", Last = true })
 QuestsBox:AddButton({
     Text = "Claim now",
     Func = function()
@@ -1767,8 +1766,7 @@ end
 local TraitsBox = ProgTab:AddLeftGroupbox("Traits", "bar-chart-3")
 ui.traitCrystalsRow = UI.Row(TraitsBox, { Label = "Crystals", Value = "0" })
 ui.traitGoldRow = UI.Row(TraitsBox, { Label = "Gold", Value = "0", Tone = "Gold" })
-ui.traitPityRow = UI.Row(TraitsBox, { Label = "Pity", Value = "" })
-ui.traitPityChips = UI.Chips(TraitsBox, { Empty = "—" })
+ui.traitPityRow = UI.Row(TraitsBox, { Label = "Pity", Right = "Chips" })
 ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
     Text = "Item",
     Values = { "—" },
@@ -4576,8 +4574,8 @@ local function refreshInfo()
         local pMyth = td.Pity and (td.Pity.Mythic or 0) or 0
         if ui.traitCrystalsRow then ui.traitCrystalsRow:SetValue(fmtNum(td.Crystals or 0)) end
         if ui.traitGoldRow then ui.traitGoldRow:SetValue(fmtNum(td.Gold or 0)) end
-        if ui.traitPityChips then
-            ui.traitPityChips:SetItems({
+        if ui.traitPityRow then
+            ui.traitPityRow:SetChips({
                 { Text = "L", Value = tostring(tonumber(pLegend) or 0), Tone = "Warning" },
                 { Text = "M", Value = tostring(tonumber(pMyth) or 0), Tone = "Danger" },
             })
@@ -4730,9 +4728,9 @@ local function refreshAllLabels()
         ui.questsTiles:Set("weekly", tostring(type(w) == "table" and #w or 0))
         ui.questsTiles:Set("claimed", S.quests.last ~= "" and S.quests.last or tostring(S.quests.goldenClaimed))
     end
-    if ui.passBadge then
+    if ui.passRow then
         local auto = S.quests.auto
-        ui.passBadge:Set(auto and "auto claiming" or "manual", auto and "Success" or "Neutral")
+        ui.passRow:SetValue(auto and "auto claiming" or "manual", auto and "Success" or "Neutral")
     end
     -- Races
     local race = tostring(statValue("Race") or "—")
