@@ -13173,7 +13173,9 @@ function Library:CreateWindow(WindowInfo)
             Position = UDim2.fromOffset(0, 59),
             ScrollBarImageTransparency = 1,
             ScrollBarThickness = 0,
-            Size = UDim2.new(0, InitialLeftWidth, 1, -59),
+            ScrollingEnabled = true,
+            ClipsDescendants = true,
+            Size = UDim2.new(0, InitialLeftWidth, 1, -171), --// 59 topo + 112 rodape (Discord/perfil 106 + 6 folga)
             Parent = MainFrame,
         })
         New("UIListLayout", {
@@ -13488,7 +13490,7 @@ function Library:CreateWindow(WindowInfo)
         TitleHolder.Size = UDim2.new(0, Width, 1, 0)
         RightWrapper.Position = UDim2.new(1, -52, 0.5, 0) --// 1px a mais: gap fixo de 8px até o botão de minimizar \
         RightWrapper.Size = UDim2.new(1, -Width - 30, 1, -16)
-        Tabs.Size = UDim2.new(0, Width, 1, -59)
+        Tabs.Size = UDim2.new(0, Width, 1, -171) --// termina acima do rodape (Discord/perfil)
         Container.Position = UDim2.new(0, Width + 13, 0, 59)
         Container.Size = UDim2.new(1, -Width - 27, 1, -90)
 

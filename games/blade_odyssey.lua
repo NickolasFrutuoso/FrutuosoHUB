@@ -37,7 +37,7 @@ unloadPrevious()
 local LIB_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"
 local librarySource
 do
-    local okGet, fetched = pcall(function() return game:HttpGet(LIB_URL) end)
+    local okGet, fetched = pcall(function() return game:HttpGet(LIB_URL .. "?t=" .. os.time()) end)
     if okGet and type(fetched) == "string" and #fetched > 10000 and not fetched:find("^404") then
         librarySource = fetched
     elseif typeof(readfile) == "function" then
@@ -56,7 +56,7 @@ local Scheme = Library.Scheme
 local UIKIT_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/UIKit.luau"
 local function loadUIKit()
     local source
-    local okGet, fetched = pcall(function() return game:HttpGet(UIKIT_URL) end)
+    local okGet, fetched = pcall(function() return game:HttpGet(UIKIT_URL .. "?t=" .. os.time()) end)
     if okGet and type(fetched) == "string" and #fetched > 1000 and not fetched:find("^404") then
         source = fetched
     elseif typeof(readfile) == "function" then

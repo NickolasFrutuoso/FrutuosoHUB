@@ -30,7 +30,7 @@ end
 
 local function fetch(url, name, chunkName)
     local ok, body = pcall(function()
-        return game:HttpGet(url)
+        return game:HttpGet(url .. "?t=" .. os.time())
     end)
     if ok then
         local chunk = compile(body, chunkName)
