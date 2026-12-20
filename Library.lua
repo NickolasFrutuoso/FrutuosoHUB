@@ -18317,8 +18317,11 @@ local FRUTUOSO_DRAG_THRESHOLD = 6
 local function FrutuosoClampTogglePosition(Pos)
     local Gui = Library.ScreenGui
     local Abs = (Gui and Gui.AbsoluteSize) or Vector2.new(1920, 1080)
-    local X = (Pos and Pos.X) or FRUTUOSO_TOGGLE_MARGIN
-    local Y = (Pos and Pos.Y) or FRUTUOSO_TOGGLE_MARGIN
+    --// sem posição salva (primeira execução): centro horizontal da tela e 1/3 da tela acima do meio (= Abs.Y/6 do topo) \
+    local DefX = (Abs.X - FRUTUOSO_TOGGLE_SIZE) / 2
+    local DefY = Abs.Y / 2 - Abs.Y / 3
+    local X = (Pos and Pos.X) or DefX
+    local Y = (Pos and Pos.Y) or DefY
     X = math.clamp(X, 0, math.max(0, Abs.X - FRUTUOSO_TOGGLE_SIZE))
     Y = math.clamp(Y, 0, math.max(0, Abs.Y - FRUTUOSO_TOGGLE_SIZE))
     return Vector2.new(math.floor(X), math.floor(Y))
@@ -18396,30 +18399,6 @@ local function FrutuosoBuildToggleCircle()
     })
     New("UICorner", { CornerRadius = UDim.new(1, 0), Parent = Logo })
 
-    --// fallback: letra "F" em texto enquanto a imagem não carrega \
-    local Fallback = New("TextLabel", {
-        Name = "Fallback",
-        BackgroundTransparency = 1,
-        Size = UDim2.fromScale(1, 1),
-        Text = "F",
-        TextSize = 22,
-        FontFace = Font.new("rbxasset://fonts/families/PlayfairDisplay.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal), --// mesma serifa do monograma da marca
-        TextColor3 = "AccentColor",
-        TextXAlignment = Enum.TextXAlignment.Center,
-        TextYAlignment = Enum.TextYAlignment.Center,
-        ZIndex = 8002,
-        Parent = Btn,
-    })
-    task.spawn(function()
-        local t0 = os.clock()
-        while Btn.Parent and not Logo.IsLoaded and os.clock() - t0 < 5 do
-            task.wait(0.15)
-        end
-        if Btn.Parent then
-            Fallback.Visible = not Logo.IsLoaded
-        end
-    end)
-
     --// hover: leve aumento de escala \
     local HoverScale = New("UIScale", { Scale = 1, Parent = Btn })
     Btn.MouseEnter:Connect(function()
@@ -18439,7 +18418,6 @@ local function FrutuosoBuildToggleCircle()
     local DragOrigin = Vector2.zero
 
     local LastActivate = 0
-    local LastReleaseWasDrag = false
 
     local function ActivateCircle()
         --// clique (sem arraste): abre a UI e o círculo some
@@ -18456,6 +18434,7 @@ local function FrutuosoBuildToggleCircle()
         FrutuosoSyncToggleCircle()
     end
 
+    --// soltou depois de arrastar: nao abre a UI (a trava e o flag Moved, zerado no InputBegan) \
     local function FinishDrag()
         if not Dragging then
             return
@@ -18464,8 +18443,6 @@ local function FrutuosoBuildToggleCircle()
         TouchObject = nil
         local EndPos = Vector2.new(Btn.Position.X.Offset, Btn.Position.Y.Offset)
         Library.ToggleButtonPosition = UDim2.fromOffset(EndPos.X, EndPos.Y)
-        --// soltou depois de arrastar: registra para o fallback de clique nao abrir a UI \
-        LastReleaseWasDrag = Moved == true
         LastActivate = os.clock()
         if not Moved then
             ActivateCircle()
@@ -18479,7 +18456,6 @@ local function FrutuosoBuildToggleCircle()
         if Input.UserInputType == Enum.UserInputType.MouseButton1 then
             Dragging = true
             Moved = false
-            LastReleaseWasDrag = false
             PointerSpace = "mouse"
             StartPointer = UserInput:GetMouseLocation()
             DragOrigin = Vector2.new(Btn.Position.X.Offset, Btn.Position.Y.Offset)
@@ -18528,9 +18504,10 @@ local function FrutuosoBuildToggleCircle()
     end)
 
     --// mantém o círculo inteiro dentro da tela ao redimensionar a janela \
-    --// fallback de clique (teclado/gamepad): evita duplicar o clique do mouse/toque e o clique apos arraste \
+    --// fallback de clique (teclado/gamepad): o clique do mouse/toque chega ANTES do InputEnded,
+    --// entao a trava tem que ser o Moved (true durante todo o arraste), nao um flag setado no InputEnded \
     Btn.MouseButton1Click:Connect(function()
-        if not LastReleaseWasDrag and os.clock() - LastActivate > 0.2 then
+        if not Moved and os.clock() - LastActivate > 0.2 then
             ActivateCircle()
         end
     end)
@@ -18540,7 +18517,6 @@ local function FrutuosoBuildToggleCircle()
     end)
 
     Library.ToggleButton = Btn
-    Library._ToggleButtonLabel = Fallback
 end
 
 function Library:SetToggleButtonVisible(Visible)
