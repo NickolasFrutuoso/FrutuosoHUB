@@ -13,6 +13,8 @@ Biblioteca de interface em arquivo único (base para todos os nossos scripts), c
 |---|---|
 | `Library.lua` | A biblioteca completa (arquivo único, ~772 KB, 23 mil linhas) |
 | `Example.lua` | Script de exemplo (Home, Automation, Quests, Shop, Teleport, Crafting, Settings, Discord) |
+| `Loader.lua` | Loader + sistema de keys (tela "Frutuoso | Loader", réplica do OUROBOROS Loader) |
+| `keys.json` | Lista remota de keys válidas lida pelo Loader |
 | `LICENSE` | MIT (Obsidian + Frutuoso) |
 
 ## Como carregar
@@ -123,6 +125,26 @@ SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
 SaveManager:BuildConfigSection(UISettings)
 ThemeManager:ApplyToTab(UISettings)
 ```
+
+## Loader / sistema de keys (`Loader.lua`)
+
+Leva o script ao cliente; a pessoa cola a key, clica em `Load script` (ou ENTER) e o Loader valida a key no `keys.json` do GitHub, baixa a `Library.lua`, executa e fecha.
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Loader.lua"))()
+-- local: loadstring(readfile("FrutuosoHUB/Loader.lua"), "=FrutuosoLoader")()
+```
+
+- Abas: Home (key, Discord, sessão), Purchase, Settings (Play Intro / Show Username).
+- Console: tecla **F2** (log da checagem de key e erros).
+- `Get a key` copia o link de `BRAND.KeyLink`; `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
+- Keys válidas ficam em `keys.json`:
+
+```json
+{ "keys": ["FRUTU-TEST-0001", { "key": "FRUTU-YYYY-YYYY", "expires": 1790000000 }] }
+```
+
+- **Textos/links de marca ainda são os do OUROBOROS (placeholders)** — trocar a tabela `BRAND` e `CONFIG` no topo do `Loader.lua` (tudo marcado com `TODO`).
 
 ## Observações
 

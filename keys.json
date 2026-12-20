@@ -1,0 +1,6 @@
+{
+  "_readme": "Lista de keys validas do Frutuoso Loader. Adicione/remova chaves no array 'keys'. Opcional: { \"key\": \"FRUTU-...\", \"expires\": 1790000000 } (epoch em segundos).",
+  "keys": [
+    "FRUTU-TEST-0001"
+  ]
+}

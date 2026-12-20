@@ -1,0 +1,1327 @@
+--[[
+    Frutuoso HUB — Loader / Key System
+    ============================================================================
+    Recriação fiel do "OUROBOROS | Loader" (medido ao vivo em 20/12/2026):
+    janela 880x627 centralizada, overlay 55%, fonte BuilderSans.
+
+    >>> ATENÇÃO: TODOS os textos/links de marca abaixo (BRAND e CONFIG) ainda
+        são os do OUROBOROS como placeholder — estão marcados com TODO e devem
+        ser trocados pelos dados do Frutuoso quando definidos. <<<
+
+    Como funciona:
+      * "Load script" (ou ENTER) valida a key em CONFIG.KeyListUrl (JSON remoto),
+        baixa CONFIG.LibraryUrl (Library.lua do Frutuoso HUB), executa e fecha o Loader.
+      * "Get a key" copia BRAND.KeyLink para a área de transferência.
+      * Lista de keys (keys.json):
+            { "keys": ["FRUTU-XXXX-XXXX-XXXX-XXXX"] }
+        com validade (epoch em segundos):
+            { "keys": [ { "key": "FRUTU-...", "expires": 1790000000 } ] }
+        também aceita array simples ou mapa { "CHAVE": true }.
+      * Console: tecla F2 (log da checagem / erros).
+]]
+
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+
+-- ============================================================================
+-- DADOS DE MARCA — PLACEHOLDERS DO OUROBOROS (TODO: trocar depois pelos nossos)
+-- ============================================================================
+local BRAND = {
+    Title          = "OUROBOROS",                 -- TODO: "FRUTUOSO"
+    Kind           = "Loader",                    -- TODO: subtítulo do header
+    Brand          = "Ouroboros",                 -- TODO: nome curto (card Discord, "Buy X Premium", copyright)
+    HubName        = "Ouroboros Hub",             -- TODO: "Frutuoso HUB"
+    HubUrl         = "getouroboros.xyz",          -- TODO: nosso site/domínio
+    DiscordInvite  = "discord.gg/synapsex",       -- TODO: nosso convite do Discord
+    DiscordLogo    = "rbxassetid://129540701419485", -- TODO: ícone do nosso Discord (id da imagem)
+    DiscordOnline  = "7,268 online",              -- TODO: texto fixo (ou puxar da API do Discord)
+    DiscordMembers = "46,629 members",            -- TODO
+    KeyLink        = "https://getouroboros.xyz",  -- TODO: link que o "Get a key" copia
+    GameTitle      = "[⚔️] BLADE ODYSSEY",         -- TODO: nome do jogo (ou gerar dinâmico)
+    GameIcon       = "rbxthumb://type=GameIcon&id=9996328924&w=150&h=150", -- TODO: ícone (ou gerar dinâmico)
+    PriceMonthly   = "$4",                        -- TODO: preço da aba Purchase
+    PriceLifetime  = "$7",                        -- TODO
+    Copyright      = "© 2026 Ouroboros. All Rights Reserved.", -- TODO
+}
+
+local CONFIG = {
+    -- Lista remota de keys válidas (JSON). Editar no repo: NickolasFrutuoso/FrutuosoHUB → keys.json
+    KeyListUrl              = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/keys.json",
+    -- Script carregado quando a key é aceita
+    LibraryUrl              = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua",
+    -- Key/preferências salvas no workspace do executor
+    KeyCacheFile            = "FrutuosoLoader/key.txt",
+    PrefsFile               = "FrutuosoLoader/prefs.json",
+    ConsoleKey              = Enum.KeyCode.F2,
+    ExecutorVersionFallback = "3.4.3",            -- TODO: versão exibida se identifyexecutor não informar
+}
+
+-- ============================================================================
+-- PALETA / FONTES / HELPERS
+-- ============================================================================
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
+
+local COL = {
+    Window   = rgb(22, 22, 22),     -- #161616
+    Black    = rgb(0, 0, 0),
+    Line     = rgb(28, 28, 28),     -- #1C1C1C
+    Stroke   = rgb(36, 36, 36),     -- #242424
+    Card     = rgb(19, 19, 19),     -- #131313
+    Pill     = rgb(27, 27, 27),     -- #1B1B1B
+    Input    = rgb(15, 15, 15),     -- #0F0F0F
+    Light    = rgb(236, 236, 236),  -- #ECECEC
+    Muted    = rgb(140, 140, 140),  -- #8C8C8C
+    Dim      = rgb(92, 92, 92),     -- #5C5C5C
+    Soft     = rgb(170, 170, 170),  -- #AAAAAA
+    Dark     = rgb(12, 12, 12),     -- #0C0C0C
+    Invisible = rgb(27, 42, 53),    -- #1B2A35 (texto dos botões vazios, igual ao original)
+    Error    = rgb(224, 108, 108),  -- cor de erro (nossa adição)
+}
+local WHITE = Color3.new(1, 1, 1)
+
+local FONT_BOLD = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+local FONT_MED  = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+local FONT_REG  = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+
+local AUTO_XY = Enum.AutomaticSize.XY
+
+local function new(class, props)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do inst[k] = v end
+    return inst
+end
+
+local function round(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = inst
+    return c
+end
+
+local function outline(inst, color, transparency, thickness)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Transparency = transparency or 0
+    s.Thickness = thickness or 1
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = inst
+    return s
+end
+
+local function gradient(inst, rotation, from, to)
+    local g = Instance.new("UIGradient")
+    g.Rotation = rotation
+    g.Color = ColorSequence.new(from, to)
+    g.Parent = inst
+    return g
+end
+
+local function pad(inst, top, right, bottom, left)
+    local p = Instance.new("UIPadding")
+    p.PaddingTop = UDim.new(0, top)
+    p.PaddingRight = UDim.new(0, right)
+    p.PaddingBottom = UDim.new(0, bottom)
+    p.PaddingLeft = UDim.new(0, left)
+    p.Parent = inst
+    return p
+end
+
+local function list(inst, direction, gap, hAlign, vAlign)
+    local l = Instance.new("UIListLayout")
+    l.FillDirection = direction == "Horizontal" and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+    l.Padding = UDim.new(0, gap or 0)
+    l.HorizontalAlignment = Enum.HorizontalAlignment[hAlign or "Left"]
+    l.VerticalAlignment = Enum.VerticalAlignment[vAlign or "Top"]
+    l.SortOrder = Enum.SortOrder.LayoutOrder
+    l.Parent = inst
+    return l
+end
+
+local function frame(props)
+    local f = Instance.new("Frame")
+    f.BackgroundTransparency = 1
+    f.BorderSizePixel = 0
+    for k, v in pairs(props or {}) do f[k] = v end
+    return f
+end
+
+local function label(props)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.BorderSizePixel = 0
+    l.Text = ""
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.TextYAlignment = Enum.TextYAlignment.Center
+    l.FontFace = FONT_REG
+    l.TextColor3 = COL.Light
+    l.TextSize = 13
+    for k, v in pairs(props or {}) do l[k] = v end
+    return l
+end
+
+local function button(props)
+    local b = Instance.new("TextButton")
+    b.BackgroundTransparency = 1
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = false
+    b.Text = ""
+    b.TextSize = 15
+    b.TextColor3 = COL.Light
+    for k, v in pairs(props or {}) do b[k] = v end
+    return b
+end
+
+local function pill(props, text, textColor)
+    local p = label({
+        Size = UDim2.new(0, 0, 0, 0),
+        AutomaticSize = AUTO_XY,
+        BackgroundTransparency = 0,
+        BackgroundColor3 = COL.Pill,
+        Text = text,
+        TextSize = 12,
+        FontFace = FONT_MED,
+        TextColor3 = textColor or COL.Muted,
+    })
+    for k, v in pairs(props or {}) do p[k] = v end
+    round(p, 6)
+    outline(p, COL.Stroke, 0, 1)
+    pad(p, 5, 9, 5, 9)
+    return p
+end
+
+local function card(parent, opts)
+    opts = opts or {}
+    local c = frame({
+        Size = opts.size or UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 0,
+        BackgroundColor3 = COL.Card,
+        LayoutOrder = opts.order or 1,
+    })
+    round(c, 10)
+    outline(c, COL.Stroke, 0, 1)
+    gradient(c, 115, WHITE, rgb(199, 199, 199))
+    pad(c, 16, 16, 16, 16)
+    list(c, "Vertical", opts.gap or 12, "Left", "Top")
+    c.Parent = parent
+    return c
+end
+
+-- ============================================================================
+-- UTILITÁRIOS (key, arquivos, prefs)
+-- ============================================================================
+local function normalizeKey(s)
+    return (tostring(s or ""):gsub("%s+", "")):upper()
+end
+
+local State = {
+    loading = false,
+    masked = false,
+    tab = "Home",
+    playIntro = true,
+    showUsername = true,
+    consoleOpen = false,
+}
+
+local function canUseFiles()
+    return type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
+end
+
+local function loadPrefs()
+    if not canUseFiles() then return end
+    local ok, data = pcall(function()
+        if not isfile(CONFIG.PrefsFile) then return nil end
+        local t = HttpService:JSONDecode(readfile(CONFIG.PrefsFile))
+        if type(t) == "table" then return t end
+    end)
+    if ok and type(data) == "table" then
+        if data.playIntro ~= nil then State.playIntro = data.playIntro ~= false end
+        if data.showUsername ~= nil then State.showUsername = data.showUsername ~= false end
+    end
+end
+
+local function savePrefs()
+    if not canUseFiles() then return end
+    pcall(function()
+        writefile(CONFIG.PrefsFile, HttpService:JSONEncode({
+            playIntro = State.playIntro,
+            showUsername = State.showUsername,
+        }))
+    end)
+end
+
+local function readSavedKey()
+    if not canUseFiles() then return "" end
+    local ok, data = pcall(function()
+        if isfile(CONFIG.KeyCacheFile) then return readfile(CONFIG.KeyCacheFile) end
+    end)
+    if ok and type(data) == "string" then return normalizeKey(data) end
+    return ""
+end
+
+local function saveKey(key)
+    if not canUseFiles() then return end
+    pcall(function() writefile(CONFIG.KeyCacheFile, key) end)
+end
+
+local function clearSavedKey()
+    if not canUseFiles() then return end
+    pcall(function()
+        if type(delfile) == "function" and isfile(CONFIG.KeyCacheFile) then
+            delfile(CONFIG.KeyCacheFile)
+        end
+    end)
+end
+
+loadPrefs()
+
+-- ============================================================================
+-- CICLO DE VIDA (limpeza da instância anterior / ao carregar)
+-- ============================================================================
+local uiParent = gethui() or game:GetService("CoreGui") or LocalPlayer:WaitForChild("PlayerGui")
+
+local CONNECTIONS = {}
+local function conn(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(CONNECTIONS, c)
+    return c
+end
+
+local gui
+local function cleanup()
+    for _, c in ipairs(CONNECTIONS) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(CONNECTIONS)
+    if gui then
+        pcall(function() gui:Destroy() end)
+    end
+    gui = nil
+    if rawget(getgenv(), "__FrutuosoLoaderCleanup") == cleanup then
+        getgenv().__FrutuosoLoaderCleanup = nil
+    end
+end
+
+local prevCleanup = rawget(getgenv(), "__FrutuosoLoaderCleanup")
+if type(prevCleanup) == "function" then pcall(prevCleanup) end
+for _, container in ipairs({ uiParent, game:GetService("CoreGui"), LocalPlayer:FindFirstChild("PlayerGui") }) do
+    if container then
+        for _, c in ipairs(container:GetChildren()) do
+            if c:IsA("ScreenGui") and c.Name == "FrutuosoLoader" then c:Destroy() end
+        end
+    end
+end
+getgenv().__FrutuosoLoaderCleanup = cleanup
+
+-- ============================================================================
+-- INFORMAÇÕES DINÂMICAS
+-- ============================================================================
+local executorName, executorVersion = "Real", nil
+do
+    local okId, idName, idVersion = pcall(identifyexecutor)
+    if okId then
+        if type(idName) == "string" and #idName > 0 then executorName = idName end
+        if type(idVersion) == "string" and #idVersion > 0 then executorVersion = idVersion end
+    end
+end
+local executorText = executorName .. " " .. (executorVersion or CONFIG.ExecutorVersionFallback)
+local containerText = (gethui() and uiParent == gethui()) and "Hidden" or "PlayerGui"
+
+local gameIconUrl = BRAND.GameIcon
+do
+    local ok, body = pcall(function()
+        return game:HttpGet("https://apis.roblox.com/universes/v1/places/" .. tostring(game.PlaceId) .. "/universe")
+    end)
+    if ok and type(body) == "string" then
+        local universeId = body:match('"universeId"%s*:%s*(%d+)')
+        if universeId then
+            gameIconUrl = "rbxthumb://type=GameIcon&id=" .. universeId .. "&w=150&h=150"
+        end
+    end
+end
+
+-- ============================================================================
+-- CONSTRUÇÃO DA UI
+-- ============================================================================
+gui = new("ScreenGui", {
+    Name = "FrutuosoLoader",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 1000,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    Parent = uiParent,
+})
+
+local overlay = frame({
+    Name = "Overlay",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 0.45,
+    BackgroundColor3 = COL.Black,
+    Parent = gui,
+})
+
+local win = new("CanvasGroup", {
+    Name = "Window",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.new(0.5, 0, 0.5, 0),
+    Size = UDim2.fromOffset(880, 627),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Parent = gui,
+})
+round(win, 14)
+local winStroke = outline(win, COL.Stroke, 0, 1)
+local winScale = new("UIScale", { Scale = 1, Parent = win })
+
+local winBg = frame({
+    Name = "Background",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 0,
+    BackgroundColor3 = COL.Window,
+    Parent = win,
+})
+round(winBg, 14)
+gradient(winBg, 90, WHITE, rgb(140, 140, 140))
+
+-- Cabeçalho ------------------------------------------------------------------
+local header = frame({ Name = "Header", Size = UDim2.new(1, 0, 0, 60), Parent = win })
+frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = header })
+
+local titleRow = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(1, -80, 1, 0), Parent = header })
+list(titleRow, "Horizontal", 12, "Left", "Center")
+label({ Text = BRAND.Title, TextSize = 16, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = titleRow })
+frame({ Size = UDim2.new(0, 1, 0, 16), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = titleRow })
+label({ Text = BRAND.Kind, TextSize = 14, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = titleRow })
+
+-- Rodapé da janela -----------------------------------------------------------
+local footer = frame({ Name = "Footer", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 52), Parent = win })
+frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = footer })
+
+local footerLeft = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), Parent = footer })
+list(footerLeft, "Horizontal", 10, "Left", "Center")
+label({ Text = BRAND.HubName, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = footerLeft })
+frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 1, Parent = footerLeft })
+label({ Text = BRAND.HubUrl, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = footerLeft })
+
+local btnFooterDiscord = button({
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -12, 0.5, 0),
+    Size = UDim2.new(0, 0, 0, 32),
+    AutomaticSize = Enum.AutomaticSize.X,
+    BackgroundTransparency = 0,
+    BackgroundColor3 = COL.Pill,
+    Text = BRAND.DiscordInvite,
+    TextSize = 13,
+    FontFace = FONT_MED,
+    TextColor3 = COL.Muted,
+    Parent = footer,
+})
+round(btnFooterDiscord, 8)
+outline(btnFooterDiscord, COL.Stroke, 0, 1)
+pad(btnFooterDiscord, 0, 12, 0, 12)
+new("UIScale", { Scale = 1, Parent = btnFooterDiscord })
+
+-- Barra de abas ----------------------------------------------------------------
+local tabBar = frame({ Name = "TabBar", Position = UDim2.new(0, 0, 0, 60), Size = UDim2.new(1, 0, 0, 46), Parent = win })
+frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = tabBar })
+
+local tabScroll = new("ScrollingFrame", {
+    Position = UDim2.new(0, 20, 0, 0),
+    Size = UDim2.new(1, -40, 1, 0),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    ScrollBarThickness = 0,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.X,
+    Parent = tabBar,
+})
+list(tabScroll, "Horizontal", 24, "Left", "Center")
+
+local Pages = {}
+local TabButtons = {}
+
+local function addTabButton(name, order)
+    local btn = button({
+        Size = UDim2.new(0, 0, 1, 0),
+        AutomaticSize = Enum.AutomaticSize.X,
+        Text = "",
+        TextSize = 8,
+        TextColor3 = COL.Invisible,
+        LayoutOrder = order,
+        Parent = tabScroll,
+    })
+    local inner = frame({ AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(0, 0, 0, 0), AutomaticSize = AUTO_XY, Parent = btn })
+    list(inner, "Horizontal", 8, "Left", "Center")
+    local lbl = label({ Text = name, TextSize = 14, FontFace = FONT_MED, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = inner })
+    local underline = frame({ AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = COL.Light, BackgroundTransparency = 1, Parent = btn })
+    TabButtons[name] = { button = btn, label = lbl, underline = underline }
+    return btn
+end
+
+-- Habilidades de UI (definidas antes do wiring) ------------------------------
+local function pressFx(btn, target)
+    local scale = btn:FindFirstChildOfClass("UIScale")
+    if not scale then
+        scale = new("UIScale", { Scale = 1, Parent = btn })
+    end
+    local down = TweenInfo.new(0.07, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    local up = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    conn(btn.MouseButton1Down, function() TweenService:Create(scale, down, { Scale = target or 0.96 }):Play() end)
+    conn(btn.MouseButton1Up, function() TweenService:Create(scale, up, { Scale = 1 }):Play() end)
+    conn(btn.MouseLeave, function() TweenService:Create(scale, up, { Scale = 1 }):Play() end)
+end
+
+local function hoverBg(btn, normal, hover, stroke)
+    local ti = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    conn(btn.MouseEnter, function()
+        TweenService:Create(btn, ti, { BackgroundColor3 = hover }):Play()
+        if stroke then TweenService:Create(stroke, ti, { Color = rgb(56, 56, 56) }):Play() end
+    end)
+    conn(btn.MouseLeave, function()
+        TweenService:Create(btn, ti, { BackgroundColor3 = normal }):Play()
+        if stroke then TweenService:Create(stroke, ti, { Color = COL.Stroke }):Play() end
+    end)
+end
+
+local function hoverText(btn, normal, hover)
+    local ti = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    conn(btn.MouseEnter, function() TweenService:Create(btn, ti, { TextColor3 = hover }):Play() end)
+    conn(btn.MouseLeave, function() TweenService:Create(btn, ti, { TextColor3 = normal }):Play() end)
+end
+
+-- HOME --------------------------------------------------------------------------
+local homePage = new("ScrollingFrame", {
+    Name = "HomePage",
+    Position = UDim2.new(0, 0, 0, 106),
+    Size = UDim2.new(1, 0, 1, -158),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    ScrollBarThickness = 3,
+    CanvasSize = UDim2.new(0, 0, 0, 469),
+    AutomaticCanvasSize = Enum.AutomaticSize.None,
+    Parent = win,
+})
+pad(homePage, 16, 16, 16, 16)
+list(homePage, "Vertical", 12, "Left", "Top")
+Pages.Home = homePage
+
+local homeRow = frame({ Name = "Columns", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = homePage })
+list(homeRow, "Horizontal", 12, "Left", "Top")
+
+local leftCol = frame({ Name = "Left", Size = UDim2.new(0.6, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = homeRow })
+list(leftCol, "Vertical", 12, "Left", "Top")
+
+local rightCol = frame({ Name = "Right", Size = UDim2.new(0.4, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = homeRow })
+list(rightCol, "Vertical", 12, "Left", "Top")
+
+-- Card do jogo
+local gameCard = card(leftCol, { order = 1, gap = 12 })
+local gameRow = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = gameCard })
+list(gameRow, "Horizontal", 16, "Left", "Center")
+
+local gameIconBox = frame({ Size = UDim2.fromOffset(64, 64), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, ClipsDescendants = true, Parent = gameRow })
+round(gameIconBox, 10)
+new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = gameIconUrl, ImageTransparency = 0, ScaleType = Enum.ScaleType.Crop, Parent = gameIconBox })
+
+local gameInfo = frame({ Size = UDim2.new(1, -120, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameRow })
+list(gameInfo, "Vertical", 8, "Left", "Top")
+label({ Text = BRAND.GameTitle, TextSize = 22, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = gameInfo })
+local gamePills = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameInfo })
+list(gamePills, "Horizontal", 6, "Left", "Top")
+pill({ LayoutOrder = 1, Parent = gamePills }, BRAND.HubName, COL.Muted)
+pill({ LayoutOrder = 2, Parent = gamePills }, BRAND.HubUrl, COL.Muted)
+
+-- Card da key
+local keyCard = card(leftCol, { order = 2, gap = 10 })
+
+local keyHeader = frame({ Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 1, Parent = keyCard })
+label({ Text = "Access key", TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Parent = keyHeader })
+local badge = label({
+    Text = "Key required", TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Muted,
+    AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),
+    BackgroundTransparency = 0, BackgroundColor3 = COL.Pill,
+    AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+    Parent = keyHeader,
+})
+round(badge, 6)
+outline(badge, COL.Stroke, 0, 1)
+pad(badge, 5, 9, 5, 9)
+local badgeScale = new("UIScale", { Scale = 1, Parent = badge })
+
+label({
+    Text = "Paste the complete key exactly as issued. It is checked when the script loads.",
+    TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
+    AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 2, Parent = keyCard,
+})
+
+local inputBox = frame({ Name = "KeyInput", Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 0, BackgroundColor3 = COL.Input, LayoutOrder = 3, Parent = keyCard })
+round(inputBox, 8)
+outline(inputBox, COL.Stroke, 0, 1)
+
+local inputCatcher = button({ Size = UDim2.fromScale(1, 1), TextSize = 8, TextColor3 = COL.Invisible, Parent = inputBox })
+
+local textBox = new("TextBox", {
+    Position = UDim2.new(0, 14, 0, 0),
+    Size = UDim2.new(1, -144, 1, 0),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    ClearTextOnFocus = false,
+    Text = "",
+    PlaceholderText = "Paste your key",
+    PlaceholderColor3 = COL.Dim,
+    TextSize = 15,
+    FontFace = FONT_REG,
+    TextColor3 = COL.Light,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Center,
+    Parent = inputBox,
+})
+local maskLabel = label({
+    Size = UDim2.fromScale(1, 1),
+    ClipsDescendants = true,
+    Text = "",
+    TextSize = 15,
+    FontFace = FONT_REG,
+    TextColor3 = COL.Light,
+    Visible = false,
+    Parent = textBox,
+})
+
+local btnHide = button({ Text = "Hide", TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(56, 30), Parent = inputBox })
+new("UIScale", { Scale = 1, Parent = btnHide })
+local btnDelete = button({ Text = "Delete", TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Soft, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -64, 0.5, 0), Size = UDim2.fromOffset(56, 30), Parent = inputBox })
+new("UIScale", { Scale = 1, Parent = btnDelete })
+
+local keyButtons = frame({ Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 4, Parent = keyCard })
+list(keyButtons, "Horizontal", 8, "Left", "Top")
+
+local btnLoad = button({
+    Text = "Load script", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
+    BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
+    Size = UDim2.new(1, -148, 1, 0), Parent = keyButtons,
+})
+round(btnLoad, 8)
+gradient(btnLoad, 90, WHITE, rgb(204, 204, 204))
+new("UIScale", { Scale = 1, Parent = btnLoad })
+
+local progressTrack = frame({
+    Visible = false, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -6),
+    Size = UDim2.new(1, -28, 0, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke,
+    ClipsDescendants = true, Parent = btnLoad,
+})
+round(progressTrack, 1)
+local progressFill = frame({ Position = UDim2.new(-0.35, 0, 0, 0), Size = UDim2.new(0.35, 0, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, Parent = progressTrack })
+round(progressFill, 1)
+
+local btnGetKey = button({
+    Text = "Get a key", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Light,
+    BackgroundTransparency = 0, BackgroundColor3 = COL.Card,
+    Size = UDim2.new(0, 140, 1, 0), LayoutOrder = 1, Parent = keyButtons,
+})
+round(btnGetKey, 8)
+outline(btnGetKey, COL.Stroke, 0, 1)
+new("UIScale", { Scale = 1, Parent = btnGetKey })
+
+local statusLabel = label({
+    Text = "Key link copied. Open it in your browser.",
+    TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Light,
+    AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 5, Parent = keyCard,
+})
+
+-- Atalho ENTER
+local shortcutRow = frame({ Size = UDim2.new(1, 0, 0, 24), LayoutOrder = 2, Parent = homePage })
+list(shortcutRow, "Horizontal", 8, "Left", "Center")
+local enterPill = label({ Text = "ENTER", TextSize = 11, FontFace = FONT_BOLD, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, LayoutOrder = 2, Parent = shortcutRow })
+round(enterPill, 6)
+outline(enterPill, COL.Stroke, 0, 1)
+pad(enterPill, 4, 9, 4, 9)
+label({ Text = "Load script", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = shortcutRow })
+
+-- Card do Discord
+local discordCard = card(rightCol, { order = 1, gap = 14 })
+local discordHeader = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = discordCard })
+list(discordHeader, "Horizontal", 12, "Left", "Center")
+local discordIconBox = frame({ Size = UDim2.fromOffset(44, 44), ClipsDescendants = true, Parent = discordHeader })
+round(discordIconBox, 22)
+new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = BRAND.DiscordLogo, ScaleType = Enum.ScaleType.Crop, Parent = discordIconBox })
+local discordTexts = frame({ Size = UDim2.new(0, 0, 0, 0), AutomaticSize = AUTO_XY, LayoutOrder = 1, Parent = discordHeader })
+list(discordTexts, "Vertical", 2, "Left", "Top")
+label({ Text = BRAND.Brand, TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = discordTexts })
+label({ Text = BRAND.DiscordInvite, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = discordTexts })
+
+local discordStats = frame({ Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, Parent = discordCard })
+list(discordStats, "Horizontal", 8, "Left", "Center")
+local onlineDot = frame({ Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, Parent = discordStats })
+round(onlineDot, 3)
+label({ Text = BRAND.DiscordOnline, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = discordStats })
+frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = discordStats })
+label({ Text = BRAND.DiscordMembers, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = discordStats })
+
+local btnJoin = button({
+    Text = "Join the Discord", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
+    BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
+    Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 2, Parent = discordCard,
+})
+round(btnJoin, 8)
+gradient(btnJoin, 90, WHITE, rgb(204, 204, 204))
+new("UIScale", { Scale = 1, Parent = btnJoin })
+
+-- Card da sessão
+local sessionCard = card(rightCol, { order = 2, gap = 12 })
+label({ Text = "Session", TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = sessionCard })
+
+local profileRow = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = sessionCard })
+list(profileRow, "Horizontal", 12, "Left", "Center")
+local avatarBox = frame({ Size = UDim2.fromOffset(40, 40), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, ClipsDescendants = true, Parent = profileRow })
+round(avatarBox, 20)
+new("ImageLabel", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+    Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(LocalPlayer.UserId) .. "&w=150&h=150",
+    Parent = avatarBox,
+})
+local profileTexts = frame({ Size = UDim2.new(0, 0, 0, 0), AutomaticSize = AUTO_XY, LayoutOrder = 1, Parent = profileRow })
+list(profileTexts, "Vertical", 2, "Left", "Top")
+local nameLabel = label({ Text = LocalPlayer.DisplayName, TextSize = 14, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = profileTexts })
+local handleLabel = label({ Text = "@" .. LocalPlayer.Name, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = profileTexts })
+
+local function infoRow(parent, order, keyText, valueText)
+    local row = frame({ Size = UDim2.new(1, 0, 0, 30), LayoutOrder = order, Parent = parent })
+    frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, Parent = row })
+    label({ Text = keyText, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 4), Parent = row })
+    local valueLabel = label({ Text = valueText, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 4), TextXAlignment = Enum.TextXAlignment.Right, Parent = row })
+    return valueLabel
+end
+infoRow(sessionCard, 2, "Executor", executorText)
+infoRow(sessionCard, 3, "Container", containerText)
+infoRow(sessionCard, 4, "Place ID", tostring(game.PlaceId))
+
+-- PURCHASE -----------------------------------------------------------------------
+local purchasePage = new("ScrollingFrame", {
+    Name = "PurchasePage",
+    Visible = false,
+    Position = UDim2.new(0, 0, 0, 106),
+    Size = UDim2.new(1, 0, 1, -158),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    ScrollBarThickness = 3,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    Parent = win,
+})
+pad(purchasePage, 16, 16, 16, 16)
+list(purchasePage, "Vertical", 12, "Left", "Top")
+Pages.Purchase = purchasePage
+
+local purchaseTitleWrap = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = purchasePage })
+list(purchaseTitleWrap, "Vertical", 6, "Left", "Top")
+label({ Text = "Buy " .. BRAND.Brand .. " Premium", TextSize = 22, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = purchaseTitleWrap })
+
+local priceRowFrame = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = purchasePage })
+list(priceRowFrame, "Horizontal", 12, "Left", "Top")
+
+local function priceCard(order, title, price, sub, buttonText)
+    local c = card(priceRowFrame, { order = order, gap = 12, size = UDim2.new(0.5, -6, 0, 0) })
+    label({ Text = title, TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = c })
+    local priceRow = frame({ Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 2, Parent = c })
+    list(priceRow, "Horizontal", 8, "Left", "Center")
+    label({ Text = price, TextSize = 34, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = priceRow })
+    label({ Text = sub, TextSize = 14, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = priceRow })
+    local b = button({
+        Text = buttonText, TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
+        Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 3, Parent = c,
+    })
+    round(b, 8)
+    gradient(b, 90, WHITE, rgb(204, 204, 204))
+    new("UIScale", { Scale = 1, Parent = b })
+    return c, b
+end
+local monthlyCard, btnBuyMonthly = priceCard(1, "Monthly", BRAND.PriceMonthly, "/ month", "Buy Monthly")
+local lifetimeCard, btnBuyLifetime = priceCard(2, "Lifetime", BRAND.PriceLifetime, "one-time, keep it forever", "Buy Lifetime")
+
+local payCard = card(purchasePage, { order = 3, gap = 12 })
+label({ Text = "Payment Methods", TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = payCard })
+local payRow = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = payCard })
+list(payRow, "Horizontal", 6, "Left", "Top")
+for i, name in ipairs({ "Stripe", "PayPal", "Bitcoin", "Litecoin" }) do
+    pill({ LayoutOrder = i, Parent = payRow }, name, COL.Light)
+end
+label({ Text = "More methods coming soon.", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = payCard })
+
+local btnTicket = button({
+    Text = "Open a Ticket", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Light,
+    BackgroundTransparency = 0, BackgroundColor3 = COL.Pill,
+    Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 4, Parent = purchasePage,
+})
+round(btnTicket, 8)
+outline(btnTicket, COL.Stroke, 0, 1)
+new("UIScale", { Scale = 1, Parent = btnTicket })
+
+local purchaseNote = label({
+    Text = "", TextSize = 12, FontFace = FONT_REG, TextColor3 = COL.Muted,
+    AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), Visible = false,
+    LayoutOrder = 9, Parent = purchasePage,
+})
+label({ Text = BRAND.Copyright, TextSize = 12, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 10, Parent = purchasePage })
+
+-- SETTINGS -------------------------------------------------------------------------
+local settingsPage = new("ScrollingFrame", {
+    Name = "SettingsPage",
+    Visible = false,
+    Position = UDim2.new(0, 0, 0, 106),
+    Size = UDim2.new(1, 0, 1, -158),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    ScrollBarThickness = 3,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    Parent = win,
+})
+pad(settingsPage, 16, 16, 16, 16)
+list(settingsPage, "Vertical", 8, "Left", "Top")
+Pages.Settings = settingsPage
+
+local function addToggleRow(page, order, text, defaultValue, onChanged)
+    local row = button({
+        Size = UDim2.new(1, 0, 0, 52),
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Card,
+        Text = "", TextSize = 8, TextColor3 = COL.Invisible,
+        LayoutOrder = order, Parent = page,
+    })
+    round(row, 8)
+    outline(row, COL.Stroke, 0, 1)
+    label({ Text = text, TextSize = 14, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 16, 0.5, 0), Parent = row })
+    local track = frame({ AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(40, 22), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, Parent = row })
+    round(track, 11)
+    local knob = frame({ AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 21, 0.5, 0), Size = UDim2.fromOffset(16, 16), BackgroundTransparency = 0, BackgroundColor3 = COL.Window, Parent = track })
+    round(knob, 8)
+
+    local toggle = { value = defaultValue, row = row, track = track, knob = knob }
+
+    function toggle:Apply(animate)
+        local on = self.value == true
+        if animate then
+            local ti = TweenInfo.new(0.14, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+            TweenService:Create(self.knob, ti, { Position = on and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0), BackgroundColor3 = on and COL.Window or COL.Muted }):Play()
+            TweenService:Create(self.track, ti, { BackgroundColor3 = on and COL.Light or COL.Pill }):Play()
+        else
+            self.knob.Position = on and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+            self.knob.BackgroundColor3 = on and COL.Window or COL.Muted
+            self.track.BackgroundColor3 = on and COL.Light or COL.Pill
+        end
+    end
+
+    function toggle:Set(value, animate)
+        self.value = value == true
+        self:Apply(animate)
+        if onChanged then onChanged(self.value) end
+    end
+
+    toggle:Apply(false)
+
+    local ti = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    conn(row.MouseEnter, function() TweenService:Create(row, ti, { BackgroundColor3 = rgb(25, 25, 25) }):Play() end)
+    conn(row.MouseLeave, function() TweenService:Create(row, ti, { BackgroundColor3 = COL.Card }):Play() end)
+    conn(row.MouseButton1Click, function() toggle:Set(not toggle.value, true) end)
+
+    return toggle
+end
+
+-- CONSOLE -------------------------------------------------------------------------
+local console = new("CanvasGroup", {
+    Name = "Console",
+    Visible = false,
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(0.5, -472, 0.5, 0),
+    Size = UDim2.fromOffset(300, 300),
+    ZIndex = 2,
+    BackgroundTransparency = 0,
+    BackgroundColor3 = COL.Window,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    GroupTransparency = 1,
+    Parent = gui,
+})
+round(console, 12)
+local consoleStroke = outline(console, COL.Stroke, 1, 1)
+new("UIScale", { Scale = 1, Parent = console })
+
+local consoleHeader = frame({ Size = UDim2.new(1, 0, 0, 44), Parent = console })
+frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = consoleHeader })
+
+local consoleTitleRow = frame({ Position = UDim2.new(0, 16, 0, 0), Size = UDim2.new(1, -150, 1, 0), Parent = consoleHeader })
+list(consoleTitleRow, "Horizontal", 8, "Left", "Center")
+label({ Text = "Console", TextSize = 14, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = consoleTitleRow })
+local consoleCount = label({ Text = "0", TextSize = 12, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = consoleTitleRow })
+
+local btnConsoleClear = button({ Text = "Clear", TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Muted, BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(56, 26), Parent = consoleHeader })
+round(btnConsoleClear, 6)
+outline(btnConsoleClear, COL.Stroke, 0, 1)
+new("UIScale", { Scale = 1, Parent = btnConsoleClear })
+local btnConsoleCopy = button({ Text = "Copy", TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Muted, BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -72, 0.5, 0), Size = UDim2.fromOffset(56, 26), Parent = consoleHeader })
+round(btnConsoleCopy, 6)
+outline(btnConsoleCopy, COL.Stroke, 0, 1)
+new("UIScale", { Scale = 1, Parent = btnConsoleCopy })
+
+local consoleList = new("ScrollingFrame", {
+    Position = UDim2.new(0, 0, 0, 44),
+    Size = UDim2.new(1, 0, 1, -44),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    ScrollBarThickness = 3,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    Parent = console,
+})
+pad(consoleList, 10, 14, 10, 14)
+list(consoleList, "Vertical", 8, "Left", "Top")
+
+-- ============================================================================
+-- COMPORTAMENTOS
+-- ============================================================================
+local logLines = {}
+
+local function log(message)
+    local line = "[" .. os.date("%H:%M:%S") .. "] " .. tostring(message)
+    table.insert(logLines, line)
+    local lbl = label({
+        Text = line, TextSize = 12, FontFace = FONT_REG, TextColor3 = COL.Muted,
+        AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0),
+        TextWrapped = true, LayoutOrder = #logLines, Parent = consoleList,
+    })
+    if #logLines > 100 then
+        local first = table.remove(logLines, 1)
+        for _, child in ipairs(consoleList:GetChildren()) do
+            if child:IsA("TextLabel") and child.Text == first then
+                child:Destroy()
+                break
+            end
+        end
+    end
+    consoleCount.Text = tostring(#logLines)
+    task.defer(function()
+        pcall(function() consoleList.CanvasPosition = Vector2.new(0, 1000000) end)
+    end)
+end
+
+local function setStatus(text, color)
+    statusLabel.Text = text
+    statusLabel.TextColor3 = color or COL.Light
+end
+
+local function setBadge(text, activeColor)
+    badge.Text = text
+    badge.TextColor3 = activeColor or COL.Muted
+    badgeScale.Scale = 0.94
+    TweenService:Create(badgeScale, TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+end
+
+local function refreshMask()
+    local text = textBox.Text or ""
+    maskLabel.Text = string.rep("•", #text)
+    maskLabel.Visible = State.masked and #text > 0
+    textBox.TextTransparency = State.masked and 1 or 0
+    btnHide.Text = State.masked and "Show" or "Hide"
+end
+
+local function applyUsername()
+    if State.showUsername then
+        nameLabel.Text = LocalPlayer.DisplayName
+        handleLabel.Text = "@" .. LocalPlayer.Name
+    else
+        nameLabel.Text = "Hidden"
+        handleLabel.Text = "@hidden"
+    end
+end
+
+local function selectTab(name)
+    if not Pages[name] then return end
+    State.tab = name
+    for tabName, page in pairs(Pages) do
+        page.Visible = tabName == name
+    end
+    for tabName, data in pairs(TabButtons) do
+        local active = tabName == name
+        data.label.TextColor3 = active and COL.Light or COL.Dim
+        data.underline.BackgroundTransparency = active and 0 or 1
+    end
+end
+
+local loadingAnim -- tween da barrinha indeterminada
+local function startLoadingAnim()
+    progressFill.Position = UDim2.new(-0.35, 0, 0, 0)
+    progressFill.Size = UDim2.new(0.35, 0, 1, 0)
+    progressTrack.Visible = true
+    if loadingAnim then loadingAnim:Cancel() end
+    loadingAnim = TweenService:Create(
+        progressFill,
+        TweenInfo.new(1.15, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut, -1),
+        { Position = UDim2.new(1, 0, 0, 0) }
+    )
+    loadingAnim:Play()
+end
+
+local function stopLoadingAnim()
+    if loadingAnim then loadingAnim:Cancel() loadingAnim = nil end
+    progressTrack.Visible = false
+    progressFill.Position = UDim2.new(-0.35, 0, 0, 0)
+    progressFill.Size = UDim2.new(0.35, 0, 1, 0)
+end
+
+local function copyToClipboard(text)
+    local ok = pcall(function()
+        if type(setclipboard) == "function" then setclipboard(text) end
+    end)
+    return ok
+end
+
+local function copyDiscordInvite()
+    local url = BRAND.DiscordInvite
+    if not url:match("^https?://") then url = "https://" .. url end
+    copyToClipboard(url)
+    setStatus("Discord link copied. Open it in your browser.", COL.Light)
+    log("discord link copied: " .. url)
+end
+
+local purchaseNoteToken = 0
+local function showPurchaseNote(text)
+    purchaseNoteToken = purchaseNoteToken + 1
+    local token = purchaseNoteToken
+    purchaseNote.Text = text
+    purchaseNote.Visible = true
+    task.delay(3, function()
+        if purchaseNoteToken == token then purchaseNote.Visible = false end
+    end)
+end
+
+local function setConsole(open)
+    State.consoleOpen = open
+    if open then
+        console.Visible = true
+        TweenService:Create(console, TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+        TweenService:Create(consoleStroke, TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Transparency = 0 }):Play()
+        task.defer(function()
+            pcall(function() consoleList.CanvasPosition = Vector2.new(0, 1000000) end)
+        end)
+    else
+        TweenService:Create(console, TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
+        TweenService:Create(consoleStroke, TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Transparency = 1 }):Play()
+        task.delay(0.16, function()
+            if not State.consoleOpen then console.Visible = false end
+        end)
+    end
+end
+
+-- Checagem remota de keys ---------------------------------------------------------
+local function parseKeyList(body)
+    local data = HttpService:JSONDecode(body)
+    local set = {}
+
+    local function addEntry(key, entry)
+        if type(key) ~= "string" then return end
+        local nk = normalizeKey(key)
+        if nk == "" then return end
+        if type(entry) == "table" then
+            local exp = tonumber(entry.expires or entry.expiry or entry.exp)
+            if exp and exp > 0 and exp <= os.time() then return end
+            set[nk] = true
+        elseif entry == true then
+            set[nk] = true
+        elseif type(entry) == "number" then
+            if entry == 0 or entry > os.time() then set[nk] = true end
+        end
+    end
+
+    if type(data) == "table" then
+        local list = data.keys
+        if type(list) == "table" then
+            for k, v in pairs(list) do
+                if type(k) == "number" then
+                    if type(v) == "string" then
+                        local nk = normalizeKey(v)
+                        if nk ~= "" then set[nk] = true end
+                    elseif type(v) == "table" then
+                        addEntry(v.key or v.Key, v)
+                    end
+                else
+                    addEntry(k, v)
+                end
+            end
+        else
+            for k, v in pairs(data) do
+                if type(k) == "number" and type(v) == "string" then
+                    local nk = normalizeKey(v)
+                    if nk ~= "" then set[nk] = true end
+                elseif type(k) == "string" then
+                    addEntry(k, v)
+                end
+            end
+        end
+    end
+    return set
+end
+
+local function httpGetRetry(url, tries)
+    local lastErr = "unknown"
+    for i = 1, tries or 1 do
+        local ok, res = pcall(function() return game:HttpGet(url) end)
+        if ok and type(res) == "string" and #res > 0 then
+            return true, res
+        end
+        lastErr = ok and "empty response" or tostring(res)
+        if i < (tries or 1) then task.wait(0.4 * i) end
+    end
+    return false, lastErr
+end
+
+local function shortText(s, limit)
+    s = tostring(s):gsub("%s+", " ")
+    if #s > (limit or 70) then s = s:sub(1, limit or 70) .. "…" end
+    return s
+end
+
+local function startLoad()
+    if State.loading then return end
+    local key = normalizeKey(textBox.Text)
+    if key == "" then
+        setStatus("Paste your key first.", COL.Error)
+        setBadge("Key required", COL.Muted)
+        return
+    end
+    State.loading = true
+    setBadge("Checking…", COL.Muted)
+    setStatus("Checking key…", COL.Light)
+    startLoadingAnim()
+    log("checking key " .. string.format("%.4s…", key))
+
+    task.spawn(function()
+        -- 1) lista remota de keys
+        local okList, keySet = pcall(function()
+            local ok, body = httpGetRetry(CONFIG.KeyListUrl .. "?t=" .. tostring(os.time()), 2)
+            if not ok then error("key list request failed: " .. tostring(body), 0) end
+            return parseKeyList(body)
+        end)
+        if not okList then
+            State.loading = false
+            stopLoadingAnim()
+            log("key check failed: " .. tostring(keySet))
+            setBadge("Key required", COL.Muted)
+            setStatus("Could not reach the key server. Try again.", COL.Error)
+            return
+        end
+        if not keySet[key] then
+            State.loading = false
+            stopLoadingAnim()
+            log("key rejected")
+            setBadge("Invalid key", COL.Error)
+            setStatus("Invalid key. Check the key and try again.", COL.Error)
+            return
+        end
+
+        -- 2) key ok → baixa e executa a Library
+        log("key accepted")
+        setBadge("Key valid", COL.Light)
+        setStatus("Key accepted. Loading script…", COL.Light)
+        saveKey(key)
+
+        local okLib, body = httpGetRetry(CONFIG.LibraryUrl .. "?t=" .. tostring(os.time()), 3)
+        if not okLib then
+            State.loading = false
+            stopLoadingAnim()
+            log("library download failed: " .. tostring(body))
+            setBadge("Invalid key", COL.Error)
+            setStatus("Load failed. Try again.", COL.Error)
+            return
+        end
+
+        local chunk, compileErr = loadstring(body, "=FrutuosoHUB")
+        if not chunk then
+            State.loading = false
+            stopLoadingAnim()
+            log("compile error: " .. shortText(compileErr, 120))
+            setStatus("Load failed. Try again.", COL.Error)
+            return
+        end
+
+        setStatus("Running script…", COL.Light)
+        local okRun, runErr = xpcall(chunk, debug.traceback)
+        if not okRun then
+            State.loading = false
+            stopLoadingAnim()
+            log("runtime error: " .. shortText(runErr, 140))
+            setStatus("Script error: " .. shortText(runErr, 60), COL.Error)
+            return
+        end
+
+        log("Frutuoso HUB loaded")
+        setStatus("Loaded.", COL.Light)
+        State.loading = false
+        task.wait(0.15)
+        cleanup()
+    end)
+end
+
+-- ============================================================================
+-- WIRING
+-- ============================================================================
+addTabButton("Home", 1)
+addTabButton("Purchase", 2)
+addTabButton("Settings", 3)
+
+for name, data in pairs(TabButtons) do
+    conn(data.button.MouseButton1Click, function() selectTab(name) end)
+    conn(data.button.MouseEnter, function()
+        if State.tab ~= name then data.label.TextColor3 = COL.Soft end
+    end)
+    conn(data.button.MouseLeave, function()
+        if State.tab ~= name then data.label.TextColor3 = COL.Dim end
+    end)
+end
+
+conn(inputCatcher.MouseButton1Click, function()
+    textBox:CaptureFocus()
+end)
+
+conn(textBox:GetPropertyChangedSignal("Text"), function()
+    State.key = normalizeKey(textBox.Text)
+    refreshMask()
+    if not State.loading then setBadge("Key required", COL.Muted) end
+end)
+
+conn(textBox.FocusLost, function(enterPressed)
+    if enterPressed then startLoad() end
+end)
+
+conn(btnHide.MouseButton1Click, function()
+    State.masked = not State.masked
+    refreshMask()
+end)
+hoverText(btnHide, COL.Muted, COL.Light)
+pressFx(btnHide, 0.94)
+
+conn(btnDelete.MouseButton1Click, function()
+    textBox.Text = ""
+    State.key = ""
+    clearSavedKey()
+    refreshMask()
+    setBadge("Key required", COL.Muted)
+    setStatus("Key removed.", COL.Muted)
+end)
+hoverText(btnDelete, COL.Soft, COL.Light)
+pressFx(btnDelete, 0.94)
+
+conn(btnGetKey.MouseButton1Click, function()
+    copyToClipboard(BRAND.KeyLink)
+    setStatus("Key link copied. Open it in your browser.", COL.Light)
+    log("key link copied: " .. BRAND.KeyLink)
+end)
+hoverBg(btnGetKey, COL.Card, rgb(27, 27, 27), btnGetKey:FindFirstChildOfClass("UIStroke"))
+pressFx(btnGetKey, 0.97)
+
+conn(btnLoad.MouseButton1Click, startLoad)
+hoverBg(btnLoad, COL.Light, rgb(222, 222, 222))
+pressFx(btnLoad, 0.97)
+
+conn(btnFooterDiscord.MouseButton1Click, copyDiscordInvite)
+hoverBg(btnFooterDiscord, COL.Pill, rgb(35, 35, 35), btnFooterDiscord:FindFirstChildOfClass("UIStroke"))
+hoverText(btnFooterDiscord, COL.Muted, COL.Light)
+pressFx(btnFooterDiscord, 0.96)
+
+conn(btnJoin.MouseButton1Click, copyDiscordInvite)
+hoverBg(btnJoin, COL.Light, rgb(222, 222, 222))
+pressFx(btnJoin, 0.97)
+
+conn(btnBuyMonthly.MouseButton1Click, function()
+    showPurchaseNote("Checkout is not available in this build yet.")
+end)
+hoverBg(btnBuyMonthly, COL.Light, rgb(222, 222, 222))
+pressFx(btnBuyMonthly, 0.97)
+
+conn(btnBuyLifetime.MouseButton1Click, function()
+    showPurchaseNote("Checkout is not available in this build yet.")
+end)
+hoverBg(btnBuyLifetime, COL.Light, rgb(222, 222, 222))
+pressFx(btnBuyLifetime, 0.97)
+
+conn(btnTicket.MouseButton1Click, function()
+    copyDiscordInvite()
+    showPurchaseNote("Discord link copied. Open it in your browser.")
+end)
+hoverBg(btnTicket, COL.Pill, rgb(35, 35, 35), btnTicket:FindFirstChildOfClass("UIStroke"))
+pressFx(btnTicket, 0.97)
+
+conn(btnConsoleCopy.MouseButton1Click, function()
+    copyToClipboard(table.concat(logLines, "\n"))
+    btnConsoleCopy.Text = "Copied"
+    task.delay(1.2, function() btnConsoleCopy.Text = "Copy" end)
+end)
+hoverBg(btnConsoleCopy, COL.Pill, rgb(35, 35, 35), btnConsoleCopy:FindFirstChildOfClass("UIStroke"))
+pressFx(btnConsoleCopy, 0.94)
+
+conn(btnConsoleClear.MouseButton1Click, function()
+    for _, child in ipairs(consoleList:GetChildren()) do
+        if child:IsA("TextLabel") then child:Destroy() end
+    end
+    table.clear(logLines)
+    consoleCount.Text = "0"
+end)
+hoverBg(btnConsoleClear, COL.Pill, rgb(35, 35, 35), btnConsoleClear:FindFirstChildOfClass("UIStroke"))
+pressFx(btnConsoleClear, 0.94)
+
+local togglePlayIntro = addToggleRow(settingsPage, 1, "Play Intro", State.playIntro, function(value)
+    State.playIntro = value
+    savePrefs()
+end)
+local toggleShowUsername = addToggleRow(settingsPage, 2, "Show Username", State.showUsername, function(value)
+    State.showUsername = value
+    applyUsername()
+    savePrefs()
+end)
+
+conn(UserInputService.InputBegan, function(input, gameProcessed)
+    if not gui or not gui.Parent then return end
+    if input.KeyCode == CONFIG.ConsoleKey then
+        setConsole(not State.consoleOpen)
+    elseif input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter then
+        if UserInputService:GetFocusedTextBox() == nil then
+            startLoad()
+        end
+    end
+end)
+
+-- ============================================================================
+-- INICIALIZAÇÃO
+-- ============================================================================
+local savedKey = readSavedKey()
+if savedKey ~= "" then
+    textBox.Text = savedKey
+    State.key = savedKey
+end
+refreshMask()
+applyUsername()
+togglePlayIntro:Apply(false)
+toggleShowUsername:Apply(false)
+selectTab("Home")
+
+-- Intro (Play Intro)
+if State.playIntro then
+    winScale.Scale = 0.965
+    win.GroupTransparency = 1
+    overlay.BackgroundTransparency = 1
+    local ti = TweenInfo.new(0.34, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    TweenService:Create(winScale, ti, { Scale = 1 }):Play()
+    TweenService:Create(win, ti, { GroupTransparency = 0 }):Play()
+    TweenService:Create(overlay, ti, { BackgroundTransparency = 0.45 }):Play()
+end
+
+log("loader ready · " .. executorText)
