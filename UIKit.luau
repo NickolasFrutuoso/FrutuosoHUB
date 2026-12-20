@@ -14,7 +14,7 @@
 
 local UIKit = {}
 
-UIKit.Version = "1.1"
+UIKit.Version = "1.2"
 
 -- tons semânticos (únicas cores fixas do kit)
 UIKit.Colors = {
@@ -1190,21 +1190,16 @@ function UIKit.new(Library)
         }))
         frame:SetAttribute("_UIKit", "Chips")
         comp.Frame = frame
-        create("UIListLayout", {
-            FillDirection = Enum.FillDirection.Horizontal,
-            HorizontalAlignment = Enum.HorizontalAlignment.Left,
-            VerticalAlignment = Enum.VerticalAlignment.Top,
-            Wraps = true,
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 6),
-            Parent = frame,
-        })
-
+        -- layout manual por linhas (evita bug do UIListLayout Wraps+AutomaticSize que
+        -- desalinhava o chip da ultima linha em -10 px e deixava a altura oscilar)
         local entries = {}
         local count = 0
         local lastItems = {}
         local emptyLabel = nil
         local lastW = -1
+        local lastH = -1
+        local EMPTY_H = 18
+        frame.AutomaticSize = Enum.AutomaticSize.None
 
         local function render()
             if not safe(comp) then
@@ -1216,11 +1211,26 @@ function UIKit.new(Library)
             end
             local items = lastItems
             local n = #items
+            local x, y = 0, 0
+            local totalH = 0
             for i = 1, n do
                 if not entries[i] then
                     entries[i] = buildChip(comp, frame, i)
                 end
-                applyChip(entries[i], planChip(items[i], maxW))
+                local plan = planChip(items[i], maxW)
+                local w = math.max(1, plan.width)
+                if x > 0 and (x + w) > maxW + 0.5 then
+                    x = 0
+                    y = y + CHIP_H + CHIP_GAP
+                end
+                local f = entries[i].frame
+                if not f.Visible then
+                    f.Visible = true
+                end
+                applyChip(entries[i], plan)
+                f.Position = UDim2.fromOffset(x, y)
+                x = x + w + CHIP_GAP
+                totalH = y + CHIP_H
             end
             for i = n + 1, count do
                 local entry = entries[i]
@@ -1228,15 +1238,19 @@ function UIKit.new(Library)
                     entry.frame.Visible = false
                 end
             end
-            if count ~= n then
-                count = n
+            count = n
+            local newH = n > 0 and totalH or EMPTY_H
+            if lastH ~= newH then
+                lastH = newH
+                frame.Size = UDim2.new(1, 0, 0, newH)
                 boxResize(groupbox)
             end
             if n == 0 then
                 if not emptyLabel then
                     emptyLabel = track(comp, label(frame, str(opts.Empty or "—"), SIZE_CAPTION, {
                         ThemeColor = "MutedColor",
-                        Size = UDim2.new(1, 0, 0, 18),
+                        Size = UDim2.new(1, 0, 0, EMPTY_H),
+                        Position = UDim2.fromOffset(0, 0),
                         XAlign = Enum.TextXAlignment.Left,
                     }))
                 end
@@ -1634,6 +1648,55 @@ function UIKit.new(Library)
             comp:_baseDestroy()
         end
         return registerComponent(comp, "ButtonRow", groupbox)
+    end
+
+    --// ===================== GROUPBOX PADRÃO (Controles x Status) =====================
+    -- Regra de ouro:
+    --   UI:ControlBox(tab, side, title, icon) -> groupbox de CONTROLES (só nativos + ButtonRow)
+    --   UI:StatusBox(tab, side, title, icon)  -> groupbox de STATUS (só componentes do kit, leitura)
+    -- side: "Left" | "Right" (padrão: Controls = Left, Status = Right)
+    -- title padrão: "Controls" / "Status"; icon padrão: "sliders-horizontal" / "activity"
+    -- O Container recebe o atributo _uiRole ("Controls" | "Status") para auditoria/varredura.
+    local function addRoleBox(tab, side, title, icon, role)
+        assert(
+            type(tab) == "table"
+                and (type(tab.AddLeftGroupbox) == "function" or type(tab.AddRightGroupbox) == "function"),
+            "FrutuosoUIKit: tab inválida (passe a Tab retornada por Window:AddTab)"
+        )
+        local s = tostring(side or (role == "Status" and "Right" or "Left")):lower()
+        local isLeft = (s == "left" or s == "1")
+        local defaultTitle = role == "Status" and "Status" or "Controls"
+        local defaultIcon = role == "Status" and "activity" or "sliders-horizontal"
+        local name = (title ~= nil and tostring(title) ~= "") and tostring(title) or defaultTitle
+        local ico = (icon ~= nil and tostring(icon) ~= "") and tostring(icon) or defaultIcon
+        local box
+        if isLeft then
+            box = tab:AddLeftGroupbox(name, ico)
+        else
+            box = tab:AddRightGroupbox(name, ico)
+        end
+        if box then
+            box._uiRole = role
+            if box.Container then
+                pcall(function()
+                    box.Container:SetAttribute("_uiRole", role)
+                end)
+            end
+            if box.Holder then
+                pcall(function()
+                    box.Holder:SetAttribute("_uiRole", role)
+                end)
+            end
+        end
+        return box
+    end
+
+    function kit:StatusBox(tab, side, title, icon)
+        return addRoleBox(tab, side, title, icon, "Status")
+    end
+
+    function kit:ControlBox(tab, side, title, icon)
+        return addRoleBox(tab, side, title, icon, "Controls")
     end
 
     --// ===================== KIT =====================

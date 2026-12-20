@@ -695,10 +695,23 @@ local function fmtNum(n)
     return tostring(math.floor(n))
 end
 
--- Farm tab has no status box (user request): updateLabels is kept as a no-op hook for the
--- remaining call sites that used to refresh the old Farm labels.
+-- Farm status box (read-only): updated by the farm actions and by refreshAllLabels every tick.
 updateLabels = function()
-    return
+    if ui.farmTiles then
+        local picked = 0
+        for _ in pairs(S.selected or {}) do picked += 1 end
+        ui.farmTiles:Set("kills", tostring(tonumber(S.kills) or 0))
+        ui.farmTiles:Set("goldh", fmtNum(S.tracker and S.tracker.goldPerHour or 0))
+        ui.farmTiles:Set("selected", tostring(picked))
+    end
+    if ui.farmTargetRow then
+        local tgt = S.selectedTarget
+        ui.farmTargetRow:SetValue(tgt ~= nil and tostring(tgt) or "—", tgt and "Neutral" or "Muted")
+    end
+    if ui.farmStateRow then
+        local st = (S.status ~= nil and S.status ~= "") and tostring(S.status) or (S.running and "Running" or "Idle")
+        ui.farmStateRow:SetValue(st, S.running and "Success" or "Neutral")
+    end
 end
 
 local function resetFarmProgress()
@@ -1546,12 +1559,12 @@ end
 
 --// ===================== FARM TAB =====================
 local FarmTab = Window:AddTab("Farm", "crosshair")
-local MobsBox = FarmTab:AddLeftGroupbox("Mobs (multi-select)", "swords")
+local MobsBox = UI:ControlBox(FarmTab, "Left", "Mobs", "swords")
 buildTargetList(MobsBox, MOBS, 188, ROWS)
-local BossBox = FarmTab:AddLeftGroupbox("Bosses (multi-select)", "crown")
+local BossBox = UI:ControlBox(FarmTab, "Left", "Bosses", "crown")
 buildTargetList(BossBox, BOSSES, 188, ROWS)
 
-local FarmBox = FarmTab:AddRightGroupbox("Auto Farm", "crosshair")
+local FarmBox = UI:ControlBox(FarmTab, "Left", "Auto Farm", "crosshair")
 ui.farmToggle = FarmBox:AddToggle("FarmEnabled", {
     Text = "Auto Farm",
     Default = false,
@@ -1589,7 +1602,7 @@ ui.travelToggle = FarmBox:AddToggle("AutoTravel", {
     Callback = function(v) S.autoTravel = v == true end,
 })
 
-local WeaponBox = FarmTab:AddRightGroupbox("Weapons & Skills", "swords")
+local WeaponBox = UI:ControlBox(FarmTab, "Left", "Weapons & Skills", "swords")
 ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
     Text = "Weapon",
     Values = { "—" },
@@ -1637,13 +1650,27 @@ ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
         S.weapon.message = S.weapon.auto and "auto skills" or ""
     end,
 })
-ui.weaponInfoRow = UI.Row(WeaponBox, { Label = "Weapon", Value = "—" })
-ui.weaponSkillsRow = UI.Row(WeaponBox, { Label = "Skills", Value = "0" })
-ui.weaponMsgRow = UI.Row(WeaponBox, { Label = "Status", Value = "—", Last = true })
+
+--// Farm status (somente leitura; atualizado em updateLabels)
+local FarmStatus = UI:StatusBox(FarmTab, "Right", "Status", "activity")
+ui.farmTiles = UI.Tiles(FarmStatus, {
+    Columns = 3,
+    Items = {
+        { Key = "kills", Label = "Kills", Value = "0" },
+        { Key = "goldh", Label = "Gold/h", Value = "—" },
+        { Key = "selected", Label = "Selected", Value = "0" },
+    },
+})
+ui.farmTargetRow = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
+ui.farmStateRow = UI.Row(FarmStatus, { Label = "State", Right = "Badge", Value = "Idle", Tone = "Neutral" })
+ui.farmWeaponCaption = UI.Caption(FarmStatus, "Weapon & Skills")
+ui.weaponInfoRow = UI.Row(FarmStatus, { Label = "Weapon", Value = "—" })
+ui.weaponSkillsRow = UI.Row(FarmStatus, { Label = "Skills", Value = "0" })
+ui.weaponMsgRow = UI.Row(FarmStatus, { Label = "Status", Value = "—", Last = true })
 
 --// ===================== BOUNTIES TAB =====================
 local BountyTab = Window:AddTab("Bounties", "scroll")
-local BountyBox = BountyTab:AddLeftGroupbox("Auto Bounties", "scroll")
+local BountyBox = UI:ControlBox(BountyTab, "Left", "Bounties", "scroll")
 ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
     Text = "Auto Bounties",
     Default = false,
@@ -1675,15 +1702,6 @@ do
     S.bounty.set = all
     pcall(function() ui.bountyDropdown:SetValue(all) end)
 end
-ui.bountyCard = UI.ProgressCard(BountyBox, { Title = "Active", Right = "—", Progress = 0 })
-ui.bountyOffersCaption = UI.Caption(BountyBox, "Offers")
-ui.bountyOffers = UI.ValueList(BountyBox, { Empty = "No offers" })
-ui.bountyFooter = UI.Footer(BountyBox, {
-    Items = {
-        { Icon = "check", Text = "Completed: —" },
-        { Icon = "clock", Text = "New offer in: —" },
-    },
-})
 BountyBox:AddButton({
     Text = "Refresh",
     Func = function()
@@ -1696,21 +1714,12 @@ BountyBox:AddButton({
     end,
 })
 
-local QuestsBox = BountyTab:AddRightGroupbox("Golden Quests & Passes", "scroll")
+local QuestsBox = UI:ControlBox(BountyTab, "Left", "Golden Quests", "scroll")
 ui.questsToggle = QuestsBox:AddToggle("AutoQuests", {
     Text = "Auto Claim",
     Default = false,
     Callback = function(v) S.quests.auto = v == true; S.quests.next = 0 end,
 })
-ui.questsTiles = UI.Tiles(QuestsBox, {
-    Columns = 3,
-    Items = {
-        { Key = "daily", Label = "Daily", Value = "0" },
-        { Key = "weekly", Label = "Weekly", Value = "0" },
-        { Key = "claimed", Label = "Claimed", Value = "0" },
-    },
-})
-ui.passRow = UI.Row(QuestsBox, { Label = "Battle Pass", Right = "Badge", Value = "manual", Tone = "Neutral", Last = true })
 QuestsBox:AddButton({
     Text = "Claim now",
     Func = function()
@@ -1739,6 +1748,27 @@ QuestsBox:AddButton({
     end,
 })
 
+local BountyStatus = UI:StatusBox(BountyTab, "Right", "Status", "activity")
+ui.bountyCard = UI.ProgressCard(BountyStatus, { Title = "Active", Right = "—", Progress = 0 })
+ui.bountyOffersCaption = UI.Caption(BountyStatus, "Offers")
+ui.bountyOffers = UI.ValueList(BountyStatus, { Empty = "No offers" })
+ui.bountyFooter = UI.Footer(BountyStatus, {
+    Items = {
+        { Icon = "check", Text = "Completed: —" },
+        { Icon = "clock", Text = "New offer in: —" },
+    },
+})
+ui.questsCaption = UI.Caption(BountyStatus, "Golden Quests")
+ui.questsTiles = UI.Tiles(BountyStatus, {
+    Columns = 3,
+    Items = {
+        { Key = "daily", Label = "Daily", Value = "0" },
+        { Key = "weekly", Label = "Weekly", Value = "0" },
+        { Key = "claimed", Label = "Claimed", Value = "0" },
+    },
+})
+ui.passRow = UI.Row(BountyStatus, { Label = "Battle Pass", Right = "Badge", Value = "manual", Tone = "Neutral", Last = true })
+
 --// ===================== PROGRESS TAB =====================
 local ProgTab = Window:AddTab("Progress", "bar-chart-3")
 
@@ -1763,10 +1793,7 @@ if #TRAIT_LABELS == 0 then
     for _, l in ipairs(TRAIT_LABELS) do TRAIT_ID_BY_LABEL[l] = l end
 end
 
-local TraitsBox = ProgTab:AddLeftGroupbox("Traits", "bar-chart-3")
-ui.traitCrystalsRow = UI.Row(TraitsBox, { Label = "Crystals", Value = "0" })
-ui.traitGoldRow = UI.Row(TraitsBox, { Label = "Gold", Value = "0", Tone = "Gold" })
-ui.traitPityRow = UI.Row(TraitsBox, { Label = "Pity", Right = "Chips" })
+local TraitsBox = UI:ControlBox(ProgTab, "Left", "Traits", "bar-chart-3")
 ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
     Text = "Item",
     Values = { "—" },
@@ -1805,11 +1832,6 @@ ui.traitAutoToggle = TraitsBox:AddToggle("TraitAuto", {
     Default = false,
     Callback = function(v) S.trait.auto = v == true; S.trait.next = 0; S.trait.lastTp = 0 end,
 })
-ui.traitTile = UI.Tiles(TraitsBox, {
-    Columns = 1,
-    Items = { { Key = "trait", Label = "Trait", Value = "—" } },
-})
-ui.traitStatusRow = UI.Row(TraitsBox, { Label = "Status", Value = "—", Last = true })
 TraitsBox:AddButton({
     Text = "Reroll Once",
     Func = function()
@@ -1840,9 +1862,7 @@ TraitsBox:AddButton({
 })
 
 -- Races
-local RacesBox = ProgTab:AddRightGroupbox("Races", "crown")
-ui.raceRow = UI.Row(RacesBox, { Label = "Race", Value = "—" })
-ui.raceEssencesRow = UI.Row(RacesBox, { Label = "Essences", Value = "0", Last = true })
+local RacesBox = UI:ControlBox(ProgTab, "Left", "Races", "crown")
 ui.raceDropdown = RacesBox:AddDropdown("RaceTarget", {
     Text = "Target Races",
     Values = { "—" },
@@ -1869,7 +1889,6 @@ ui.raceAutoToggle = RacesBox:AddToggle("RaceAuto", {
     Default = false,
     Callback = function(v) S.race.auto = v == true; S.race.next = 0 end,
 })
-ui.raceBadge = UI.Badge(RacesBox, { Text = "idle", Tone = "Neutral" })
 RacesBox:AddButton({
     Text = "Change Race",
     Func = function()
@@ -1879,10 +1898,26 @@ RacesBox:AddButton({
     end,
 })
 
+--// Progress status (somente leitura)
+local ProgStatus = UI:StatusBox(ProgTab, "Right", "Status", "activity")
+ui.traitsCaption = UI.Caption(ProgStatus, "Traits")
+ui.traitCrystalsRow = UI.Row(ProgStatus, { Label = "Crystals", Value = "0" })
+ui.traitGoldRow = UI.Row(ProgStatus, { Label = "Gold", Value = "0", Tone = "Gold" })
+ui.traitPityRow = UI.Row(ProgStatus, { Label = "Pity", Right = "Chips" })
+ui.traitTile = UI.Tiles(ProgStatus, {
+    Columns = 1,
+    Items = { { Key = "trait", Label = "Trait", Value = "—" } },
+})
+ui.traitStatusRow = UI.Row(ProgStatus, { Label = "Status", Value = "—" })
+ui.raceCaption = UI.Caption(ProgStatus, "Race")
+ui.raceRow = UI.Row(ProgStatus, { Label = "Race", Value = "—" })
+ui.raceEssencesRow = UI.Row(ProgStatus, { Label = "Essences", Value = "0" })
+ui.raceBadge = UI.Row(ProgStatus, { Label = "State", Right = "Badge", Value = "idle", Tone = "Neutral", Last = true })
+
 --// ===================== RELICS TAB =====================
 local RelicTab = Window:AddTab("Relics", "skull")
 
-local RelicBox = RelicTab:AddLeftGroupbox("Relic Farm", "skull")
+local RelicBox = UI:ControlBox(RelicTab, "Left", "Relic Farm", "skull")
 ui.relicToggle = RelicBox:AddToggle("RelicFarmAuto", {
     Text = "Auto Relic Farm",
     Default = false,
@@ -1970,17 +2005,9 @@ ui.relicTargetDropdown = RelicBox:AddDropdown("RelicTarget", {
         S.relicFarm.next = 0
     end,
 })
-ui.relicCard = UI.ProgressCard(RelicBox, { Title = "Relic", Right = "—", Progress = 0 })
-ui.relicActiveRow = UI.Row(RelicBox, { Label = "Active", Value = "—" })
-ui.relicOpenedRow = UI.Row(RelicBox, { Label = "Opened", Value = "0" })
-ui.relicStatusRow = UI.Row(RelicBox, { Label = "Status", Value = "—", Last = true })
 
-local DealerBox = RelicTab:AddRightGroupbox("Void Dealer", "skull")
-ui.relicTracesRow = UI.Row(DealerBox, { Label = "Traces", Value = "—", Tone = "Gold", Last = true })
-ui.relicRotationBadge = UI.Badge(DealerBox, { Text = "Rotation —", Tone = "Neutral" })
-ui.relicStockCaption = UI.Caption(DealerBox, "Stock")
-ui.relicStockList = UI.ValueList(DealerBox, { Empty = "No stock" })
-ui.relicButtons = UI.ButtonRow(DealerBox, {
+local RelicDealerCtl = UI:ControlBox(RelicTab, "Left", "Void Dealer", "skull")
+ui.relicButtons = UI.ButtonRow(RelicDealerCtl, {
     {
         Text = "Refresh",
         Func = function()
@@ -2012,6 +2039,19 @@ ui.relicButtons = UI.ButtonRow(DealerBox, {
     },
 })
 
+--// Relics status (somente leitura)
+local RelicStatus = UI:StatusBox(RelicTab, "Right", "Status", "activity")
+ui.relicFarmCaption = UI.Caption(RelicStatus, "Relic Farm")
+ui.relicCard = UI.ProgressCard(RelicStatus, { Title = "Relic", Right = "—", Progress = 0 })
+ui.relicActiveRow = UI.Row(RelicStatus, { Label = "Active", Value = "—" })
+ui.relicOpenedRow = UI.Row(RelicStatus, { Label = "Opened", Value = "0" })
+ui.relicStatusRow = UI.Row(RelicStatus, { Label = "Status", Right = "Badge", Value = "idle", Tone = "Neutral" })
+ui.dealerCaption = UI.Caption(RelicStatus, "Void Dealer")
+ui.relicTracesRow = UI.Row(RelicStatus, { Label = "Traces", Value = "—", Tone = "Gold" })
+ui.relicRotationBadge = UI.Row(RelicStatus, { Label = "Rotation", Right = "Badge", Value = "—", Tone = "Neutral" })
+ui.relicStockCaption = UI.Caption(RelicStatus, "Stock")
+ui.relicStockList = UI.ValueList(RelicStatus, { Empty = "No stock" })
+
 --// ===================== BOSS RUSH TAB =====================
 function RX.merchantInfo(mname)
     local ok, info = inv(Remotes.Merchant.GetMerchantInfo, mname)
@@ -2034,10 +2074,32 @@ function RX.merchantSelectAll(names)
     return all
 end
 
+-- estoque do merchant como chips de status: "Item  preco/owned"
+function RX.merchantStockChips(info)
+    local chips = {}
+    for _, it in ipairs((info and info.Items) or {}) do
+        local nm = tostring(it.Item or it.Name or "")
+        if nm ~= "" then
+            local parts = {}
+            for _, r in ipairs(it.Requirements or {}) do
+                local rn = tostring(r[1] or r.Name or r.Item or "")
+                local need = tonumber(r[2] or r.Amount or r.Count) or 0
+                if rn ~= "" and need > 0 then parts[#parts + 1] = fmtNum(need) .. " " .. rn end
+            end
+            chips[#chips + 1] = {
+                Text = nm,
+                Value = it.Owned and "owned" or (parts[1] or "—"),
+                Tone = it.Owned and "Muted" or "Gold",
+            }
+        end
+    end
+    return chips
+end
+
 do
 local RushTab = Window:AddTab("Rush", "swords")
 
-local RushBox = RushTab:AddLeftGroupbox("Boss Rush", "swords")
+local RushBox = UI:ControlBox(RushTab, "Left", "Boss Rush", "swords")
 ui.rushToggle = RushBox:AddToggle("RushAuto", {
     Text = "Auto Boss Rush",
     Default = false,
@@ -2057,20 +2119,8 @@ ui.rushDiffDropdown = RushBox:AddDropdown("RushDifficulty", {
     Default = 1,
     Callback = function(v) S.rush.difficulty = tostring(v or "Easy") end,
 })
-ui.rushTiles = UI.Tiles(RushBox, {
-    Columns = 4,
-    Items = {
-        { Key = "wave", Label = "Wave", Value = "—" },
-        { Key = "keys", Label = "Keys", Value = "0" },
-        { Key = "coins", Label = "Coins", Value = "0", Tone = "Gold" },
-        { Key = "clears", Label = "Clears", Value = "0" },
-    },
-})
-ui.rushBestRow = UI.Row(RushBox, { Label = "Best", Value = "0" })
-ui.rushStatusRow = UI.Row(RushBox, { Label = "Status", Value = "—" })
-ui.rushLastRow = UI.Row(RushBox, { Label = "Last", Value = "—", Last = true })
 
-local RushUpBox = RushTab:AddRightGroupbox("Rush Upgrades", "swords")
+local RushUpBox = UI:ControlBox(RushTab, "Left", "Upgrades", "swords")
 local rushUpgNames = {}
 for _, u in ipairs(RX.upg) do rushUpgNames[#rushUpgNames + 1] = u.name end
 ui.rushUpSelect = RushUpBox:AddDropdown("RushUpPick", {
@@ -2093,15 +2143,13 @@ ui.rushUpAuto = RushUpBox:AddToggle("RushUpAuto", {
         S.rush.upNext = 0
     end,
 })
-ui.rushUpChips = UI.Chips(RushUpBox, { Empty = "—" })
-ui.rushUpStatusRow = UI.Row(RushUpBox, { Label = "Status", Value = "—", Last = true })
 do
     S.rush.upSel = {}
     for _, u in ipairs(RX.upg) do S.rush.upSel[u.name] = true end
     pcall(function() ui.rushUpSelect:SetValue(S.rush.upSel) end)
 end
 
-local RushMerchBox = RushTab:AddRightGroupbox("Rush Merchant", "scroll")
+local RushMerchBox = UI:ControlBox(RushTab, "Left", "Merchant", "scroll")
 ui.rushMerchToggle = RushMerchBox:AddToggle("RushMerchantAuto", {
     Text = "Auto Buy",
     Default = false,
@@ -2125,12 +2173,33 @@ ui.rushMerchSelect = RushMerchBox:AddDropdown("RushMerchantPick", {
         S.rush.mNext = 0
     end,
 })
-ui.rushMerchChips = UI.Chips(RushMerchBox, { Empty = "—" })
-ui.rushMerchStatusRow = UI.Row(RushMerchBox, { Label = "Status", Value = "—", Last = true })
 do
     S.rush.mSel = RX.merchantSelectAll(rushMerchNames)
     pcall(function() ui.rushMerchSelect:SetValue(S.rush.mSel) end)
 end
+
+--// Rush status (duas caixas: corrida | loja)
+local RushStatus = UI:StatusBox(RushTab, "Right", "Status · Boss Rush", "activity")
+ui.rushTiles = UI.Tiles(RushStatus, {
+    Columns = 4,
+    Items = {
+        { Key = "wave", Label = "Wave", Value = "—" },
+        { Key = "keys", Label = "Keys", Value = "0" },
+        { Key = "coins", Label = "Coins", Value = "0", Tone = "Gold" },
+        { Key = "clears", Label = "Clears", Value = "0" },
+    },
+})
+ui.rushBestRow = UI.Row(RushStatus, { Label = "Best", Value = "0" })
+ui.rushStatusRow = UI.Row(RushStatus, { Label = "Status", Value = "—" })
+ui.rushLastRow = UI.Row(RushStatus, { Label = "Last", Value = "—", Last = true })
+
+local RushStore = UI:StatusBox(RushTab, "Right", "Status · Loja", "activity")
+ui.rushUpCaption = UI.Caption(RushStore, "Upgrades")
+ui.rushUpChips = UI.Chips(RushStore, { Empty = "—" })
+ui.rushUpStatusRow = UI.Row(RushStore, { Label = "Status", Value = "—" })
+ui.rushMerchCaption = UI.Caption(RushStore, "Merchant")
+ui.rushMerchChips = UI.Chips(RushStore, { Empty = "—" })
+ui.rushMerchStatusRow = UI.Row(RushStore, { Label = "Status", Value = "—", Last = true })
 
 end
 
@@ -2138,7 +2207,7 @@ end
 do
 local DungeonTab = Window:AddTab("Dungeon", "crown")
 
-local DungeonBox = DungeonTab:AddLeftGroupbox("Dungeon Tower", "crown")
+local DungeonBox = UI:ControlBox(DungeonTab, "Left", "Dungeon", "crown")
 ui.dungeonToggle = DungeonBox:AddToggle("DungeonAuto", {
     Text = "Auto Dungeon",
     Default = false,
@@ -2152,19 +2221,8 @@ ui.dungeonCraftToggle = DungeonBox:AddToggle("DungeonCraftKey", {
     Default = true,
     Callback = function(v) S.dungeon.craftKey = v == true end,
 })
-ui.dungeonTiles = UI.Tiles(DungeonBox, {
-    Columns = 4,
-    Items = {
-        { Key = "wave", Label = "Wave", Value = "—" },
-        { Key = "keys", Label = "Keys", Value = "0" },
-        { Key = "runs", Label = "Runs", Value = "0" },
-        { Key = "best", Label = "Best", Value = "0" },
-    },
-})
-ui.dungeonStatusRow = UI.Row(DungeonBox, { Label = "Status", Value = "—" })
-ui.dungeonLastRow = UI.Row(DungeonBox, { Label = "Last", Value = "—", Last = true })
 
-local DungeonMerchBox = DungeonTab:AddRightGroupbox("Dungeon Merchant", "scroll")
+local DungeonMerchBox = UI:ControlBox(DungeonTab, "Left", "Dungeon Merchant", "scroll")
 ui.dungeonMerchToggle = DungeonMerchBox:AddToggle("DungeonMerchantAuto", {
     Text = "Auto Buy",
     Default = false,
@@ -2189,18 +2247,33 @@ ui.dungeonMerchSelect = DungeonMerchBox:AddDropdown("DungeonMerchantPick", {
         S.dungeon.mNext = 0
     end,
 })
-ui.dungeonMerchChips = UI.Chips(DungeonMerchBox, { Empty = "—" })
-ui.dungeonMerchStatusRow = UI.Row(DungeonMerchBox, { Label = "Status", Value = "—", Last = true })
 do
     S.dungeon.mSel = RX.merchantSelectAll(dungeonMerchNames)
     pcall(function() ui.dungeonMerchSelect:SetValue(S.dungeon.mSel) end)
 end
 
+local DungeonStatus = UI:StatusBox(DungeonTab, "Right", "Status", "activity")
+ui.dungeonCaption = UI.Caption(DungeonStatus, "Dungeon")
+ui.dungeonTiles = UI.Tiles(DungeonStatus, {
+    Columns = 4,
+    Items = {
+        { Key = "wave", Label = "Wave", Value = "—" },
+        { Key = "keys", Label = "Keys", Value = "0" },
+        { Key = "runs", Label = "Runs", Value = "0" },
+        { Key = "best", Label = "Best", Value = "0" },
+    },
+})
+ui.dungeonStatusRow = UI.Row(DungeonStatus, { Label = "Status", Value = "—" })
+ui.dungeonLastRow = UI.Row(DungeonStatus, { Label = "Last", Value = "—" })
+ui.dungeonMerchCaption = UI.Caption(DungeonStatus, "Merchant")
+ui.dungeonMerchChips = UI.Chips(DungeonStatus, { Empty = "—" })
+ui.dungeonMerchStatusRow = UI.Row(DungeonStatus, { Label = "Status", Value = "—", Last = true })
+
 end
 
 --// ===================== FISHING TAB =====================
 local FishTab = Window:AddTab("Fishing", "fish")
-local FishBox = FishTab:AddLeftGroupbox("Auto Fish", "fish")
+local FishBox = UI:ControlBox(FishTab, "Left", "Fishing", "fish")
 ui.fishAutoToggle = FishBox:AddToggle("FishAuto", {
     Text = "Auto Fish",
     Default = false,
@@ -2245,9 +2318,6 @@ ui.fishLimitSlider = FishBox:AddSlider("FishSellAt", {
     Rounding = 0,
     Callback = function(v) S.fish.limit = tonumber(v) or 100 end,
 })
-ui.fishBagCard = UI.ProgressCard(FishBox, { Title = "Fish in bag", Right = "—", Progress = 0 })
-ui.fishSoldRow = UI.Row(FishBox, { Label = "Sold", Value = "0" })
-ui.fishStatusRow = UI.Row(FishBox, { Label = "Status", Value = "—", Last = true })
 FishBox:AddButton({
     Text = "Sell Now",
     Func = function()
@@ -2258,9 +2328,14 @@ FishBox:AddButton({
     end,
 })
 
+local FishStatus = UI:StatusBox(FishTab, "Right", "Status", "activity")
+ui.fishBagCard = UI.ProgressCard(FishStatus, { Title = "Fish in bag", Right = "—", Progress = 0 })
+ui.fishSoldRow = UI.Row(FishStatus, { Label = "Sold", Value = "0" })
+ui.fishStatusRow = UI.Row(FishStatus, { Label = "Status", Value = "—", Last = true })
+
 --// ===================== TELEPORT TAB =====================
 local TPTab = Window:AddTab("Teleport", "map-pin")
-local IslandsBox = TPTab:AddLeftGroupbox("Islands", "map-pin")
+local IslandsBox = UI:ControlBox(TPTab, "Left", "Islands", "map-pin")
 local islandNames = {}
 for _, p in ipairs(portalList()) do islandNames[#islandNames + 1] = p.name end
 if #islandNames == 0 then islandNames = { "Mushroom Village" } end
@@ -2270,7 +2345,6 @@ ui.islandDropdown = IslandsBox:AddDropdown("IslandSelect", {
     Default = 1,
     Searchable = true,
 })
-ui.tpStatusRow = UI.Row(IslandsBox, { Label = "Status", Value = "—", Last = true })
 IslandsBox:AddButton({
     Text = "Teleport",
     Func = function()
@@ -2284,7 +2358,7 @@ IslandsBox:AddButton({
     end,
 })
 
-local NpcsBox = TPTab:AddRightGroupbox("NPCs & Stations", "map-pin")
+local NpcsBox = UI:ControlBox(TPTab, "Left", "NPCs & Stations", "map-pin")
 local npcNames = {}
 do
     local I = workspace:FindFirstChild("Interactables")
@@ -2316,139 +2390,16 @@ ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
     Default = 1,
     Searchable = true,
 })
-ui.npcStatusRow = UI.Row(NpcsBox, { Label = "Status", Value = "—", Last = true })
 
--- NPC / station lookup: position of the nearest BasePart (nil when the island is not loaded)
-local NPC_ISLAND_FALLBACK = {
-    ["Trait Altar"] = "Red Valley",
-    ["Void Dealer"] = "Neon Oasis",
-    ["Void Artisan"] = "Neon Oasis",
-    ["Blacksmith"] = "Red Valley",
-}
-local function npcPartPos(want)
-    local I = workspace:FindFirstChild("Interactables")
-    local function partOf(model)
-        if not model then return nil end
-        return model:FindFirstChildWhichIsA("BasePart", true)
-    end
-    if want:find(" %(Merchant%)$") then
-        local name = want:gsub(" %(Merchant%)$", "")
-        local mer = I and I:FindFirstChild("Merchants")
-        if mer then
-            for _, m in ipairs(mer:GetChildren()) do
-                if m.Name == name then
-                    local p = partOf(m)
-                    if p then return p.Position end
-                end
-            end
-        end
-        return nil
-    end
-    local m = I and I:FindFirstChild(want)
-    local p = partOf(m)
-    return p and p.Position or nil
-end
-
--- Which island holds this NPC: the island folder that contains a model with its name
-local function islandOfNpc(want)
-    local name = want:gsub(" %(Merchant%)$", ""):gsub(" %(Merchant%)$", "")
-    local E = workspace:FindFirstChild("Environment")
-    if E then
-        for _, isl in ipairs(E:GetChildren()) do
-            if isl:FindFirstChild(name, true) then return isl.Name end
-        end
-    end
-    return NPC_ISLAND_FALLBACK[name]
-end
-
-local function portalNameFor(island)
-    local portals = workspace:FindFirstChild("Portals")
-    local p = portals and portals:FindFirstChild(island)
-    if p then return tostring(p:GetAttribute("PortalName") or p.Name) end
-    return island
-end
-
-local function setNpcStatus(text)
-    if ui.npcStatusRow then ui.npcStatusRow:SetValue(text) end
-end
-
-local function teleportNearPos(pos)
-    local _, _, root = body()
-    if not root then return false end
-    local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
-    if flat.Magnitude < 0.5 then flat = Vector3.new(3, 0, 0) end
-    flat = flat.Unit * 5
-    return simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
-end
-
-local function goToNpc(want)
-    local pos = npcPartPos(want)
-    if pos then
-        teleportNearPos(pos)
-        setNpcStatus("going to " .. want)
-        return
-    end
-    local island = islandOfNpc(want)
-    if island then
-        setNpcStatus("traveling to " .. island .. " (portal) for " .. want)
-        fire(Remotes.RequestTeleport, portalNameFor(island))
-        local t0 = os.clock()
-        while os.clock() - t0 < 12 and S.alive do
-            task.wait(0.3)
-            pos = npcPartPos(want)
-            if pos then
-                teleportNearPos(pos)
-                setNpcStatus("went to " .. want .. " (" .. island .. ")")
-                return
-            end
-        end
-        setNpcStatus(want .. " did not load on " .. island)
-        return
-    end
-    -- unknown island: try the portals until the NPC shows up
-    for _, pl in ipairs(portalList()) do
-        setNpcStatus("searching " .. want .. " on " .. pl.name)
-        fire(Remotes.RequestTeleport, pl.portalName)
-        local t0 = os.clock()
-        while os.clock() - t0 < 2.5 and S.alive do
-            task.wait(0.25)
-            pos = npcPartPos(want)
-            if pos then
-                teleportNearPos(pos)
-                setNpcStatus("went to " .. want .. " (" .. pl.name .. ")")
-                return
-            end
-        end
-    end
-    setNpcStatus(want .. " not found on any unlocked island")
-end
-
-goToNpcFn = goToNpc
-NpcsBox:AddButton({
-    Text = "Go to NPC",
-    Func = function()
-        local want = tostring(dropdownValue(ui.npcDropdown, npcNames[1]) or npcNames[1])
-        task.spawn(function()
-            local ok, err = pcall(goToNpc, want)
-            if not ok then setNpcStatus("failed: " .. tostring(err):sub(1, 60)) end
-        end)
-    end,
-})
+local TpStatus = UI:StatusBox(TPTab, "Right", "Status", "activity")
+ui.tpCaption = UI.Caption(TpStatus, "Islands")
+ui.tpStatusRow = UI.Row(TpStatus, { Label = "Status", Value = "—" })
+ui.npcCaption = UI.Caption(TpStatus, "NPCs")
+ui.npcStatusRow = UI.Row(TpStatus, { Label = "Status", Value = "—", Last = true })
 
 --// ===================== PLAYER TAB =====================
 local PlayerTab = Window:AddTab("Player", "activity")
-local StatsBox2 = PlayerTab:AddLeftGroupbox("Player", "activity")
-ui.pLevelRow = UI.Row(StatsBox2, { Label = "Level", Value = "—" })
-ui.pGoldRow = UI.Row(StatsBox2, { Label = "Gold", Value = "—", Tone = "Gold" })
-ui.pGoldRateRow = UI.Row(StatsBox2, { Label = "Gold/h", Value = "—" })
-ui.pRaceRow = UI.Row(StatsBox2, { Label = "Race", Value = "—" })
-ui.pWeaponRow = UI.Row(StatsBox2, { Label = "Weapon", Value = "—" })
-ui.pFruitRow = UI.Row(StatsBox2, { Label = "Fruit", Value = "—" })
-ui.pPowerRow = UI.Row(StatsBox2, { Label = "Power", Value = "—" })
-ui.pKillRow = UI.Row(StatsBox2, { Label = "Kills", Value = "0" })
-ui.pTimeRow = UI.Row(StatsBox2, { Label = "Session", Value = "0 min", Last = true })
-
-local EspBox = PlayerTab:AddRightGroupbox("ESP & Utilities", "monitor")
+local EspBox = UI:ControlBox(PlayerTab, "Left", "ESP & Utilities", "monitor")
 ui.espMobsToggle = EspBox:AddToggle("EspMobs", {
     Text = "ESP mobs",
     Default = false,
@@ -2465,9 +2416,20 @@ ui.antiAfkToggle = EspBox:AddToggle("AntiAfk", {
     Callback = function(v) S.antiAfk = v == true end,
 })
 
+local StatsBox2 = UI:StatusBox(PlayerTab, "Right", "Status", "activity")
+ui.pLevelRow = UI.Row(StatsBox2, { Label = "Level", Value = "—" })
+ui.pGoldRow = UI.Row(StatsBox2, { Label = "Gold", Value = "—", Tone = "Gold" })
+ui.pGoldRateRow = UI.Row(StatsBox2, { Label = "Gold/h", Value = "—" })
+ui.pRaceRow = UI.Row(StatsBox2, { Label = "Race", Value = "—" })
+ui.pWeaponRow = UI.Row(StatsBox2, { Label = "Weapon", Value = "—" })
+ui.pFruitRow = UI.Row(StatsBox2, { Label = "Fruit", Value = "—" })
+ui.pPowerRow = UI.Row(StatsBox2, { Label = "Power", Value = "—" })
+ui.pKillRow = UI.Row(StatsBox2, { Label = "Kills", Value = "0" })
+ui.pTimeRow = UI.Row(StatsBox2, { Label = "Session", Value = "0 min", Last = true })
+
 --// ===================== CONFIG TAB =====================
 local ConfigTab = Window:AddTab("Config", "settings")
-local MenuBox = ConfigTab:AddLeftGroupbox("Menu", "monitor")
+local MenuBox = UI:ControlBox(ConfigTab, "Left", "Menu", "monitor")
 MenuBox:AddLabel("Toggle UI"):AddKeyPicker("MenuKeybind", {
     Default = "RightControl",
     NoUI = true,
@@ -2488,8 +2450,9 @@ MenuBox:AddButton({
     end,
 })
 
-local InterfaceBox = ConfigTab:AddLeftGroupbox("Interface", "monitor")
-local SizeRow = UI.Row(InterfaceBox, { Label = "Window", Value = "—" })
+local InterfaceBox = UI:ControlBox(ConfigTab, "Left", "Interface", "monitor")
+local ConfigStatus = UI:StatusBox(ConfigTab, "Right", "Status", "activity")
+local SizeRow = UI.Row(ConfigStatus, { Label = "Window", Value = "—", Last = true })
 local function RefreshSizeLabel()
     local Frame = Window.MainFrame
     if not Frame then
@@ -2622,7 +2585,7 @@ InterfaceBox:AddSlider("DimAmount", {
     end,
 })
 
-local ThemingBox = ConfigTab:AddLeftGroupbox("Theming", "paintbrush")
+local ThemingBox = UI:ControlBox(ConfigTab, "Left", "Theming", "paintbrush")
 local function BindThemeColor(LabelText, SchemeKey, PickerIdx)
     local Row = ThemingBox:AddLabel(LabelText)
     Row:AddColorPicker(PickerIdx, {
@@ -4596,7 +4559,7 @@ local function refreshInfo()
     if okV and type(vd) == "table" then
         S.relic.data = vd
         if ui.relicTracesRow then ui.relicTracesRow:SetValue(fmtNum(vd.Traces or 0)) end
-        if ui.relicRotationBadge then ui.relicRotationBadge:Set("Rotation " .. tostring(vd.Rotation or "—"), "Neutral") end
+        if ui.relicRotationBadge then ui.relicRotationBadge:SetValue(tostring(vd.Rotation or "—"), "Neutral") end
         if ui.relicStockList then
             local stockItems = {}
             for _, st in ipairs(vd.Stock or {}) do
@@ -4613,7 +4576,8 @@ local function refreshInfo()
         end
         if ui.relicStatusRow then
             local rmsg = S.relicFarm.message
-            ui.relicStatusRow:SetValue(rmsg ~= "" and rmsg or "—", rmsg ~= "" and "Neutral" or "Muted")
+            local rtone = S.relicFarm.auto and "Success" or (rmsg ~= "" and "Neutral" or "Muted")
+            ui.relicStatusRow:SetValue(rmsg ~= "" and rmsg or "idle", rtone)
         end
     end
     if ui.relicActiveRow then
@@ -4658,11 +4622,16 @@ local function refreshInfo()
     if ui.rushUpStatusRow then
         ui.rushUpStatusRow:SetValue(R.upMsg ~= "" and R.upMsg or "—", R.upMsg ~= "" and "Neutral" or "Muted")
     end
-    if ui.rushMerchChips then
-        local chips = {}
-        for k in pairs(R.mSel or {}) do chips[#chips + 1] = { Text = tostring(k) } end
-        table.sort(chips, function(a, b) return a.Text < b.Text end)
-        ui.rushMerchChips:SetItems(chips)
+    do
+        local minfo = R.mInfo
+        if not minfo or (os.clock() - (R.mInfoAt or 0)) > 5 then
+            minfo = RX.merchantInfo("Rush Merchant")
+            if minfo then
+                R.mInfo = minfo
+                R.mInfoAt = os.clock()
+            end
+        end
+        if ui.rushMerchChips then ui.rushMerchChips:SetItems(RX.merchantStockChips(minfo)) end
     end
     if ui.rushMerchStatusRow then
         ui.rushMerchStatusRow:SetValue(R.mMsg ~= "" and R.mMsg or "—", R.mMsg ~= "" and "Neutral" or "Muted")
@@ -4682,11 +4651,16 @@ local function refreshInfo()
     if ui.dungeonLastRow then
         ui.dungeonLastRow:SetValue(D.lastResult ~= "" and D.lastResult or "—", D.lastResult ~= "" and "Neutral" or "Muted")
     end
-    if ui.dungeonMerchChips then
-        local chips = {}
-        for k in pairs(D.mSel or {}) do chips[#chips + 1] = { Text = tostring(k) } end
-        table.sort(chips, function(a, b) return a.Text < b.Text end)
-        ui.dungeonMerchChips:SetItems(chips)
+    do
+        local minfo = D.mInfo
+        if not minfo or (os.clock() - (D.mInfoAt or 0)) > 5 then
+            minfo = RX.merchantInfo("Dungeon Merchant")
+            if minfo then
+                D.mInfo = minfo
+                D.mInfoAt = os.clock()
+            end
+        end
+        if ui.dungeonMerchChips then ui.dungeonMerchChips:SetItems(RX.merchantStockChips(minfo)) end
     end
     if ui.dungeonMerchStatusRow then
         ui.dungeonMerchStatusRow:SetValue(D.mMsg ~= "" and D.mMsg or "—", D.mMsg ~= "" and "Neutral" or "Muted")
@@ -4739,7 +4713,7 @@ local function refreshAllLabels()
     if ui.raceEssencesRow then ui.raceEssencesRow:SetValue(tostring(ess)) end
     if ui.raceBadge then
         local badgeTone = S.race.auto and "Success" or (S.race.message ~= "" and "Neutral" or "Muted")
-        ui.raceBadge:Set(S.race.message ~= "" and S.race.message or "idle", badgeTone)
+        ui.raceBadge:SetValue(S.race.message ~= "" and S.race.message or "idle", badgeTone)
     end
     -- Fishing
     if ui.fishBagCard then
@@ -4765,6 +4739,18 @@ local function refreshAllLabels()
         ui.pTimeRow:SetValue(tostring(mins) .. " min")
     end
 end
+
+--// read-only debug handle for tests/tools (kit audit, UI state); not used by the script logic
+getgenv().__frutuosoBladeDebug = {
+    kit = UI,
+    ui = ui,
+    state = S,
+    refreshAllLabels = refreshAllLabels,
+    refreshInfo = refreshInfo,
+    refreshSkills = refreshSkills,
+    refreshWeapons = refreshWeapons,
+    updateLabels = updateLabels,
+}
 
 local function trackerTick()
     local now = os.clock()
@@ -4824,6 +4810,9 @@ local function unload()
     table.clear(S.connections)
     if rawget(getgenv(), "__FrutuosoBladeControl") == control then
         getgenv().__FrutuosoBladeControl = nil
+    end
+    if rawget(getgenv(), "__frutuosoBladeDebug") then
+        getgenv().__frutuosoBladeDebug = nil
     end
     if stateGui then pcall(function() stateGui:Destroy() end) end
     pcall(function() Library:Unload() end)

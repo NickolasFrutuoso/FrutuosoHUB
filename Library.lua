@@ -7892,7 +7892,7 @@ do
             Parent = Checkbox,
         })
         local CheckImage = Library:CreateIcon(CheckIcon, {
-            ImageColor3 = "FontColor",
+            ImageColor3 = "MainColor",
             ImageTransparency = 1,
             Position = UDim2.fromOffset(2, 2),
             Size = UDim2.new(1, -4, 1, -4),
@@ -7983,9 +7983,9 @@ do
             end
 
             TweenService:Create(Label, Library.TweenInfo, {
-                TextTransparency = Toggle.Value and 0.45 or 0,
+                TextTransparency = 0,
             }):Play()
-            TweenIcon(CheckImage, { ImageTransparency = 1 })
+            TweenIcon(CheckImage, { ImageTransparency = Toggle.Value and 0 or 1 })
 
             --// Frutuoso: marcado = quadrado claro (halo das camadas de glow); desmarcado = escuro com OutlineColor \--
             Checkbox.BackgroundColor3 = Toggle.Value and Color3.fromRGB(232, 232, 236) or Library.Scheme.MainColor
@@ -18833,7 +18833,7 @@ local function FrutuosoDecorateWindow(W)
             BackgroundTransparency = 1,
             Position = UDim2.fromOffset(63, 18),
             Size = UDim2.new(1, -82, 0, 15),
-            Text = "[⚔️] " .. string.upper(Library.GameName or ((game.Name ~= "" and game.Name) or "Roblox")),
+            Text = string.upper(Library.GameName or ((game.Name ~= "" and game.Name) or "Roblox")),
             TextSize = 11,
             TextColor3 = "MutedColor",
             TextTransparency = 0,
@@ -19462,7 +19462,7 @@ local function FrutuosoDecorateWindow(W)
         Library.GameName = RawGameName
         if N.SidebarProfile and N.SidebarProfile.gameLabel then
             pcall(function()
-                N.SidebarProfile.gameLabel.Text = "[⚔️] " .. string.upper(RawGameName)
+                N.SidebarProfile.gameLabel.Text = string.upper(RawGameName)
             end)
         end
         local GameName = string.upper(RawGameName)
@@ -19905,7 +19905,7 @@ local function FrutuosoDecorateWindow(W)
             FontFace = FontBold,
             Position = UDim2.fromOffset(71, 16),
             Size = UDim2.new(1, -85, 0, 19),
-            Text = "[⚔️] " .. GameName,
+            Text = GameName,
             TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,

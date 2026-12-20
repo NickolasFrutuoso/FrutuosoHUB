@@ -64,6 +64,55 @@ O `kit` (retorno de `UIKit.new(Library)`) registra todos os componentes criados.
 
 ---
 
+## Regra de ouro: Controles x Status
+
+Cada aba tem **duas colunas**: controles à esquerda, status à direita.
+
+- **Groupbox de CONTROLES** -> `UI:ControlBox(tab, side, title, icon)`: só componentes nativos da Library (`AddToggle`, `AddDropdown`, `AddSlider`, `AddButton`, `AddKeyPicker`) e `ButtonRow`. Nenhum `Row`, `Tiles`, `ProgressCard`, `ValueList`, `Chips`, `Badge`, `Caption` ou `Footer`.
+- **Groupbox de STATUS** -> `UI:StatusBox(tab, side, title, icon)`: só componentes do kit (somente leitura). Nenhum `Toggle`, `Dropdown`, `Slider` ou botão.
+- Textos soltos de estado ("Status: ...") vão para o Status como `Row` ou `Badge`; dados do jogo (níveis de upgrade, estoque do merchant, pity) são chips/valores de Status; a seleção do jogador fica no dropdown (Controle).
+- Ordem dentro do Status: (1) números-chave em `Tiles`, (2) `ProgressCard`, (3) `Row`s, (4) `ValueList` ou `Chips`, (5) `Footer`. Sem repetir o mesmo dado em dois componentes.
+- Aba com várias funções independentes: um `Status` com seções separadas por `Caption`; se passar de ~10 elementos, divida em dois groupboxes de Status com título próprio (ex.: `"Status · Boss Rush"`, `"Status · Loja"`).
+- Aba sem informação: **não crie Status vazio**.
+- `UI:StatusBox(tab, side, title, icon)` e `UI:ControlBox(tab, side, title, icon)`:
+  - `tab` = Tab devolvida por `Window:AddTab`;
+  - `side` = `"Left"` (controles) ou `"Right"` (status); padrão: ControlBox = Left, StatusBox = Right;
+  - `title` padrão: `"Controls"` / `"Status"`; `icon` padrão: `"sliders-horizontal"` / `"activity"` (use ícone da aba quando fizer sentido);
+  - o `Container` recebe o atributo `_uiRole = "Controls" | "Status"` (usado por scripts de varredura/teste).
+
+### Exemplo de aba (Bounties)
+
+```lua
+local BountyTab = Window:AddTab("Bounties", "scroll")
+
+-- CONTROLES (esquerda): só nativos + ButtonRow
+local BountyBox = UI:ControlBox(BountyTab, "Left", "Bounties", "scroll")
+ui.bountyToggle = BountyBox:AddToggle("AutoBounty", { Text = "Auto Bounties", Default = false, Callback = ... })
+ui.bountyDropdown = BountyBox:AddDropdown("BountyFarm", { Text = "Bounties to farm", Values = keys, Multi = true, Searchable = true, Callback = ... })
+BountyBox:AddButton({ Text = "Refresh", Func = ... })
+
+local QuestsBox = UI:ControlBox(BountyTab, "Left", "Golden Quests", "scroll")
+ui.questsToggle = QuestsBox:AddToggle("AutoQuests", { Text = "Auto Claim", Default = false, Callback = ... })
+QuestsBox:AddButton({ Text = "Claim now", Func = ... })
+
+-- STATUS (direita): só componentes do kit
+local BountyStatus = UI:StatusBox(BountyTab, "Right", "Status", "activity")
+ui.bountyCard = UI.ProgressCard(BountyStatus, { Title = "Active", Right = "—", Progress = 0 })
+ui.bountyOffersCaption = UI.Caption(BountyStatus, "Offers")
+ui.bountyOffers = UI.ValueList(BountyStatus, { Empty = "No offers" })
+ui.bountyFooter = UI.Footer(BountyStatus, { Items = {
+    { Icon = "check", Text = "Completed: —" },
+    { Icon = "clock", Text = "New offer in: —" },
+} })
+ui.questsCaption = UI.Caption(BountyStatus, "Golden Quests")
+ui.questsTiles = UI.Tiles(BountyStatus, { Columns = 3, Items = {
+    { Key = "daily", Label = "Daily", Value = "0" },
+    { Key = "weekly", Label = "Weekly", Value = "0" },
+    { Key = "claimed", Label = "Claimed", Value = "0" },
+} })
+ui.passRow = UI.Row(BountyStatus, { Label = "Battle Pass", Right = "Badge", Value = "manual", Tone = "Neutral", Last = true })
+```
+
 ## Componentes
 
 Todos os construtores recebem `(groupbox, ...)` e são adicionados ao fim do `groupbox.Container`.
