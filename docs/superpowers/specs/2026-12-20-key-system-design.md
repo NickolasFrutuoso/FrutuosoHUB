@@ -227,6 +227,9 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - **Player**: `Weapon`, `Fruit` e `Power` agora em linhas separadas (`ui.pWeaponLabel/pFruitLabel/pPowerLabel`), no lugar de uma linha só.
 - `Status` expõe também `traitTarget`, `raceTargets`, `raceTarget`, `raceList`.
 
+## Ajustes 23 (2026-12-20): removida a groupbox "Status" da aba Farm
+- A aba Farm ficou só com Auto Farm, Weapons & Skills, Mobs (multi-select) e Bosses (multi-select); a groupbox "Status" (Status/Target/Kills/Gold) foi removida a pedido (o controle headless `Status` e a aba Player continuam com os dados). `ui.statusLabel/targetLabel/killLabel/goldLabel` deixaram de existir; `updateLabels()` já checa `if ui.x then` e virou no-op para esses labels. Verificado: reload sem erro, 0 headers "Status" na aba Farm.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

@@ -1513,12 +1513,6 @@ ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
 })
 ui.weaponInfoLabel = WeaponBox:AddLabel("Weapon: —")
 
-local FarmStatus = FarmTab:AddRightGroupbox("Status", "activity")
-ui.statusLabel = FarmStatus:AddLabel("Status: Idle")
-ui.targetLabel = FarmStatus:AddLabel("Target: none")
-ui.killLabel = FarmStatus:AddLabel("Kills: 0")
-ui.goldLabel = FarmStatus:AddLabel("Gold: —")
-
 --// ===================== BOUNTIES TAB =====================
 local BountyTab = Window:AddTab("Bounties", "scroll")
 local BountyBox = BountyTab:AddLeftGroupbox("Auto Bounties", "scroll")
