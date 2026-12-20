@@ -93,6 +93,13 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - `Request this game` e `Join the Discord` copiam o convite (texto vira "Link copied!" por 1,4s); `Copy` copia o Place ID ("Copied!"); X e Close fecham.
 - Sem linha de online/membros neste card (a referência não tem).
 
+## Ajustes 5 (2026-12-20): tela "Unsupported game" compacta (altura automática)
+- Antes: cards com altura fixa (1,0 no card) e botões/ações presos em `Position y = 405` → sobrava um vazio grande entre `Script status` e os botões.
+- Agora: card esquerdo com `Size (0, 517, 0, 0)` + `AutomaticSize.Y`, `UIPadding` 20/24/20/24 e `UIListLayout` vertical (gap 16, SortOrder LayoutOrder): 1) topo do jogo, 2) caixa de aviso (também auto-altura), 3) bloco de detalhes com divisor + `Place ID` (44) + divisor + `Script status` (22), 4) ações (`Request this game` 341×42 + `Close` 116×42) 16 px abaixo do bloco → 20 px medidos da linha de texto até os botões.
+- Card direito: `UIListLayout` vertical (topo, texto, 3 passos) + espaçador transparente + botão `Join the Discord`; depois do layout o script iguala a altura do card esquerdo (`Size (0, 297, 0, leftH)`), cresce o espaçador para o botão do Discord ficar com a mesma folga de 20 px na base (alinhado ao `Request this game`) e aplica `win.Size = (880, 60 + 21 + leftH + 22 + 52)` — janela deixa de ser 880×627 fixa e fica ~880×508.
+- O ajuste roda em `task.spawn` reaplicando enquanto `leftCard.AbsoluteSize.Y` mudar (~1,2 s): o `AutomaticSize` só fecha depois dos primeiros frames (medição das fontes; ex.: 346 → 353 px).
+- Medições ao vivo: card esquerdo 517×353, direito 297×353, janela 880×508, folga status→botões 20 px, botões→base 20 px, botões de baixo alinhados; Copy/Request/Join/Close testados.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

@@ -420,14 +420,21 @@ local function showNotice(mode)
         descText = "We couldn't load the script for this game right now.\nTry again in a moment or let us know in our Discord."
     end
 
-    -- CARD ESQUERDO: jogo + aviso + infos + ações
-    local leftCard = frame({ Name = "NoticeCard", Size = UDim2.new(0, 517, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content })
+    -- CARD ESQUERDO: jogo + aviso + Place ID + Script status + ações
+    -- Empilhado com UIListLayout vertical + AutomaticSize.Y: o card encolhe até o conteúdo
+    -- (sem espaço vazio entre "Script status" e os botões).
+    local leftCard = frame({
+        Name = "NoticeCard", Size = UDim2.new(0, 517, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content,
+    })
     round(leftCard, 10)
     outline(leftCard, COL.Stroke, 0, 1)
     gradient(leftCard, 115, WHITE, rgb(199, 199, 199))
+    pad(leftCard, 20, 24, 20, 24)
+    list(leftCard, "Vertical", 16, "Left", "Top")
 
-    -- topo: ícone + nome + pills
-    local gameRow = frame({ Position = UDim2.new(0, 26, 0, 26), Size = UDim2.new(1, -52, 0, 80), Parent = leftCard })
+    -- 1) topo: ícone + nome + pills
+    local gameRow = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = leftCard })
     list(gameRow, "Horizontal", 18, "Left", "Center")
     local iconBox = frame({ Size = UDim2.fromOffset(80, 80), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, ClipsDescendants = true, Parent = gameRow })
     round(iconBox, 12)
@@ -454,19 +461,25 @@ local function showNotice(mode)
     label({ Text = badgeText, TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Error, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = statePill })
     pill({ LayoutOrder = 1, Parent = pillsRow }, "Roblox", COL.Soft)
 
-    -- caixa de aviso
-    local noticeBox = frame({ Position = UDim2.new(0, 26, 0, 125), Size = UDim2.new(1, -52, 0, 94), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = leftCard })
+    -- 2) caixa de aviso (altura automática)
+    local noticeBox = frame({
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, LayoutOrder = 2, Parent = leftCard,
+    })
     round(noticeBox, 8)
     outline(noticeBox, COL.Stroke, 0, 1)
-    pad(noticeBox, 15, 18, 14, 18)
-    list(noticeBox, "Vertical", 8, "Left", "Top")
+    pad(noticeBox, 14, 18, 14, 18)
+    list(noticeBox, "Vertical", 6, "Left", "Top")
     label({ Text = headingText, TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = noticeBox })
     label({ Text = descText, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = noticeBox })
 
-    -- divisor + linha Place ID (com botão Copy)
-    frame({ Position = UDim2.new(0, 26, 0, 239), Size = UDim2.new(1, -52, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, Parent = leftCard })
+    -- 3) detalhes: divisor + Place ID + divisor + Script status (bloco único, sem folga entre linhas)
+    local detailsBlock = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = leftCard })
+    list(detailsBlock, "Vertical", 0, "Left", "Top")
 
-    local placeRow = frame({ Position = UDim2.new(0, 26, 0, 240), Size = UDim2.new(1, -52, 0, 47), Parent = leftCard })
+    frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 1, Parent = detailsBlock })
+
+    local placeRow = frame({ Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 2, Parent = detailsBlock })
     label({ Text = "Place ID", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Parent = placeRow })
     label({ Text = tostring(placeId), TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -74, 0.5, 0), TextXAlignment = Enum.TextXAlignment.Right, Parent = placeRow })
 
@@ -498,15 +511,14 @@ local function showNotice(mode)
         end)
     end)
 
-    -- divisor + linha Script status
-    frame({ Position = UDim2.new(0, 26, 0, 287), Size = UDim2.new(1, -52, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, Parent = leftCard })
+    frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 3, Parent = detailsBlock })
 
-    local statusRow = frame({ Position = UDim2.new(0, 26, 0, 288), Size = UDim2.new(1, -52, 0, 60), Parent = leftCard })
+    local statusRow = frame({ Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 4, Parent = detailsBlock })
     label({ Text = "Script status", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Parent = statusRow })
     label({ Text = "Unavailable", TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Error, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), TextXAlignment = Enum.TextXAlignment.Right, Parent = statusRow })
 
-    -- ações (rodapé do card)
-    local actionsRow = frame({ Position = UDim2.new(0, 26, 0, 405), Size = UDim2.new(1, -52, 0, 42), Parent = leftCard })
+    -- 4) ações: logo abaixo de "Script status" (o espaçamento de 16 px vem do UIListLayout do card)
+    local actionsRow = frame({ Size = UDim2.new(1, 0, 0, 42), LayoutOrder = 4, Parent = leftCard })
     list(actionsRow, "Horizontal", 8, "Left", "Top")
 
     local btnRequest = button({
@@ -532,13 +544,18 @@ local function showNotice(mode)
     pressFx(btnCloseNotice, 0.97)
     hoverBg(btnCloseNotice, COL.Pill, rgb(35, 35, 35), btnCloseNotice:FindFirstChildOfClass("UIStroke"))
 
-    -- CARD DIREITO: comunidade / Discord
-    local rightCard = frame({ Name = "CommunityCard", Position = UDim2.new(0, 537, 0, 0), Size = UDim2.new(0, 297, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content })
+    -- CARD DIREITO: comunidade / Discord (empilhado; altura igualada ao card esquerdo no fim)
+    local rightCard = frame({
+        Name = "CommunityCard", Position = UDim2.new(0, 537, 0, 0), Size = UDim2.new(0, 297, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content,
+    })
     round(rightCard, 10)
     outline(rightCard, COL.Stroke, 0, 1)
     gradient(rightCard, 115, WHITE, rgb(199, 199, 199))
+    pad(rightCard, 20, 24, 20, 24)
+    list(rightCard, "Vertical", 16, "Left", "Top")
 
-    local discordHeader = frame({ Position = UDim2.new(0, 25, 0, 25), Size = UDim2.new(1, -50, 0, 44), Parent = rightCard })
+    local discordHeader = frame({ Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 1, Parent = rightCard })
     list(discordHeader, "Horizontal", 12, "Left", "Center")
     local discordIconBox = frame({ Size = UDim2.fromOffset(44, 44), ClipsDescendants = true, Parent = discordHeader })
     round(discordIconBox, 22)
@@ -552,10 +569,10 @@ local function showNotice(mode)
         Text = "Want a script for your game?\nJoin the server and tell us which game\nyou'd like Frutuoso HUB to support.",
         TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
         AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),
-        Position = UDim2.new(0, 25, 0, 85), Parent = rightCard,
+        LayoutOrder = 2, Parent = rightCard,
     })
 
-    local steps = frame({ Position = UDim2.new(0, 25, 0, 148), Size = UDim2.new(1, -50, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = rightCard })
+    local steps = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = rightCard })
     list(steps, "Vertical", 12, "Left", "Top")
     local stepTexts = {
         "Join the Discord server",
@@ -572,10 +589,13 @@ local function showNotice(mode)
         label({ Text = text, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = row })
     end
 
+    -- espaçador invisível: empurra o botão do Discord para a base do card (alinhado ao card esquerdo)
+    local rightSpacer = frame({ Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, LayoutOrder = 4, Parent = rightCard })
+
     local btnJoin = button({
         Text = "Join the Discord", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
         BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
-        Position = UDim2.new(0, 25, 0, 405), Size = UDim2.new(1, -50, 0, 42), Parent = rightCard,
+        Size = UDim2.new(1, 0, 0, 42), LayoutOrder = 5, Parent = rightCard,
     })
     round(btnJoin, 8)
     gradient(btnJoin, 90, WHITE, rgb(204, 204, 204))
@@ -597,6 +617,29 @@ local function showNotice(mode)
     end
     conn(btnJoin.MouseButton1Click, function() copyDiscord(btnJoin, "Join the Discord") end)
     conn(btnRequest.MouseButton1Click, function() copyDiscord(btnRequest, "Request this game") end)
+
+    -- Ajuste pós-layout: card direito com a mesma altura do esquerdo, botão do Discord na base
+    -- e altura da janela adaptada ao conteúdo (header 60 + padding 21/22 + cards + footer 52).
+    -- O AbsoluteSize do AutomaticSize só fecha depois dos primeiros frames (medição das fontes),
+    -- por isso reaplicamos o ajuste enquanto a altura do card esquerdo mudar (~1,2 s).
+    task.spawn(function()
+        local appliedH = -1
+        local deadline = os.clock() + 1.2
+        while win.Parent and os.clock() < deadline do
+            task.wait(0.04)
+            local leftH = leftCard.AbsoluteSize.Y
+            if leftH > 0 and leftH ~= appliedH then
+                appliedH = leftH
+                rightCard.AutomaticSize = Enum.AutomaticSize.None
+                rightCard.Size = UDim2.new(0, 297, 0, leftH)
+                win.Size = UDim2.fromOffset(880, 60 + 21 + leftH + 22 + 52)
+                -- espaçador: empurra o botão do Discord para a base do card (mesma folga de 20 px)
+                local target = rightCard.AbsolutePosition.Y + leftH - 20
+                local newSpacer = math.max(0, rightSpacer.AbsoluteSize.Y + (target - (btnJoin.AbsolutePosition.Y + btnJoin.AbsoluteSize.Y)))
+                rightSpacer.Size = UDim2.new(1, 0, 0, newSpacer)
+            end
+        end
+    end)
 
     -- Intro (fade + escala, igual ao Loader)
     local ti = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
