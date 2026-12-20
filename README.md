@@ -135,7 +135,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/Frut
 -- local: loadstring(readfile("FrutuosoHUB/Loader.lua"), "=FrutuosoLoader")()
 ```
 
-- Abas: Home (key, Discord, sessão), Purchase, Settings (Play Intro / Show Username).
+- Abas ativas: Home (key, Discord, sessão) e Settings (Play Intro / Show Username). A aba de pagamento (**Purchase**) está desativada por enquanto — a linha `addTabButton("Purchase", 2)` está comentada no wiring e a página continua pronta no código para reativar depois.
+- Cabeçalho com a logo do Frutuoso (`rbxassetid://98507253428744`, fallback em texto) e botão **X** que abre um popup de confirmação (`Close loader?` / Cancel / Close) antes de fechar.
 - Console: tecla **F2** (log da checagem de key e erros).
 - `Get a key` copia o link de `BRAND.KeyLink`; `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
 - Keys válidas ficam em `keys.json`:

@@ -30,7 +30,9 @@ local LocalPlayer = Players.LocalPlayer
 -- DADOS DE MARCA — PLACEHOLDERS DO OUROBOROS (TODO: trocar depois pelos nossos)
 -- ============================================================================
 local BRAND = {
-    Title          = "OUROBOROS",                 -- TODO: "FRUTUOSO"
+    Title          = "FRUTUOSO",                  -- texto de fallback do logo (só aparece se a imagem não carregar)
+    Logo           = "rbxassetid://98507253428744", -- wordmark Frutuoso (mesma usada na Library; PNG original em Downloads\Frutuoso-logo.png)
+    LogoSize       = UDim2.fromOffset(102, 34),   -- proporção 3:1 (imagem 1023x341)
     Kind           = "Loader",                    -- TODO: subtítulo do header
     Brand          = "Ouroboros",                 -- TODO: nome curto (card Discord, "Buy X Premium", copyright)
     HubName        = "Ouroboros Hub",             -- TODO: "Frutuoso HUB"
@@ -394,9 +396,47 @@ frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), Backgro
 
 local titleRow = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(1, -80, 1, 0), Parent = header })
 list(titleRow, "Horizontal", 12, "Left", "Center")
-label({ Text = BRAND.Title, TextSize = 16, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = titleRow })
+
+-- Logo do Frutuoso (wordmark) com fallback em texto caso o asset não carregue
+local logoImage = new("ImageLabel", {
+    Name = "Logo",
+    Size = BRAND.LogoSize,
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Image = BRAND.Logo,
+    ScaleType = Enum.ScaleType.Fit,
+    LayoutOrder = 1,
+    Parent = titleRow,
+})
+local logoFallback = label({ Text = BRAND.Title, TextSize = 16, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Visible = false, Parent = titleRow })
+task.spawn(function()
+    local waited = 0
+    while waited < 5 and not logoImage.IsLoaded do
+        task.wait(0.15)
+        waited = waited + 0.15
+    end
+    if not logoImage.IsLoaded then
+        logoImage.Visible = false
+        logoFallback.Visible = true
+    end
+end)
 frame({ Size = UDim2.new(0, 1, 0, 16), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = titleRow })
 label({ Text = BRAND.Kind, TextSize = 14, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = titleRow })
+
+-- Botão de fechar (X) no canto direito do header
+local btnClose = button({
+    Name = "CloseButton",
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -14, 0.5, 0),
+    Size = UDim2.fromOffset(31, 31),
+    BackgroundTransparency = 0,
+    BackgroundColor3 = COL.Pill,
+    Parent = header,
+})
+round(btnClose, 6)
+outline(btnClose, COL.Stroke, 0, 1)
+local closeBar1 = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Muted, Rotation = 45, Parent = btnClose })
+local closeBar2 = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Muted, Rotation = -45, Parent = btnClose })
 
 -- Rodapé da janela -----------------------------------------------------------
 local footer = frame({ Name = "Footer", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 52), Parent = win })
@@ -887,6 +927,92 @@ local consoleList = new("ScrollingFrame", {
 pad(consoleList, 10, 14, 10, 14)
 list(consoleList, "Vertical", 8, "Left", "Top")
 
+-- POPUP DE CONFIRMAÇÃO (fechar o loader) -------------------------------------------
+local confirmBackdrop = button({
+    Name = "ConfirmBackdrop",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    BackgroundColor3 = COL.Black,
+    Visible = false,
+    ZIndex = 3,
+    Parent = gui,
+})
+
+local confirmPopup = frame({
+    Name = "ConfirmPopup",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.new(0.5, 0, 0.5, 0),
+    Size = UDim2.fromOffset(360, 0),
+    AutomaticSize = Enum.AutomaticSize.Y,
+    BackgroundTransparency = 0,
+    BackgroundColor3 = COL.Window,
+    Visible = false,
+    ZIndex = 4,
+    Parent = gui,
+})
+round(confirmPopup, 14)
+outline(confirmPopup, COL.Stroke, 0, 1)
+gradient(confirmPopup, 90, WHITE, rgb(140, 140, 140))
+pad(confirmPopup, 20, 20, 20, 20)
+list(confirmPopup, "Vertical", 8, "Left", "Top")
+local confirmScale = new("UIScale", { Scale = 1, Parent = confirmPopup })
+
+label({ Text = "Close loader?", TextSize = 16, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = confirmPopup })
+label({
+    Text = "Are you sure you want to close the loader?\nYou will need to run the script again to reopen it.",
+    TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
+    AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),
+    LayoutOrder = 2, Parent = confirmPopup,
+})
+
+local confirmButtons = frame({ Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 3, Parent = confirmPopup })
+list(confirmButtons, "Horizontal", 8, "Left", "Top")
+
+local btnCancel = button({
+    Text = "Cancel", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Light,
+    BackgroundTransparency = 0, BackgroundColor3 = COL.Card,
+    Size = UDim2.new(0.5, -4, 1, 0), Parent = confirmButtons,
+})
+round(btnCancel, 8)
+outline(btnCancel, COL.Stroke, 0, 1)
+new("UIScale", { Scale = 1, Parent = btnCancel })
+
+local btnConfirmClose = button({
+    Text = "Close", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
+    BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
+    Size = UDim2.new(0.5, -4, 1, 0), LayoutOrder = 1, Parent = confirmButtons,
+})
+round(btnConfirmClose, 8)
+gradient(btnConfirmClose, 90, WHITE, rgb(204, 204, 204))
+new("UIScale", { Scale = 1, Parent = btnConfirmClose })
+
+local confirmOpen = false
+local function openConfirm()
+    if confirmOpen then return end
+    confirmOpen = true
+    confirmBackdrop.Visible = true
+    confirmBackdrop.BackgroundTransparency = 1
+    confirmPopup.Visible = true
+    confirmScale.Scale = 0.96
+    local ti = TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    TweenService:Create(confirmBackdrop, ti, { BackgroundTransparency = 0.5 }):Play()
+    TweenService:Create(confirmScale, ti, { Scale = 1 }):Play()
+end
+
+local function closeConfirm()
+    if not confirmOpen then return end
+    confirmOpen = false
+    local ti = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    TweenService:Create(confirmBackdrop, ti, { BackgroundTransparency = 1 }):Play()
+    TweenService:Create(confirmScale, ti, { Scale = 0.96 }):Play()
+    task.delay(0.14, function()
+        if not confirmOpen then
+            confirmPopup.Visible = false
+            confirmBackdrop.Visible = false
+        end
+    end)
+end
+
 -- ============================================================================
 -- COMPORTAMENTOS
 -- ============================================================================
@@ -1176,7 +1302,9 @@ end
 -- WIRING
 -- ============================================================================
 addTabButton("Home", 1)
-addTabButton("Purchase", 2)
+-- NÃO USAR POR ENQUANTO: aba de pagamento (Purchase) desativada a pedido do dono.
+-- A página já está construída abaixo (purchasePage); basta descomentar a linha para reativar.
+-- addTabButton("Purchase", 2)
 addTabButton("Settings", 3)
 
 for tabName, data in pairs(TabButtons) do
@@ -1281,6 +1409,36 @@ end)
 hoverBg(btnConsoleClear, COL.Pill, rgb(35, 35, 35), btnConsoleClear:FindFirstChildOfClass("UIStroke"))
 pressFx(btnConsoleClear, 0.94)
 
+-- Fechar (X) + popup de confirmação
+conn(btnClose.MouseButton1Click, openConfirm)
+pressFx(btnClose, 0.94)
+do
+    local ti = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    local closeStroke = btnClose:FindFirstChildOfClass("UIStroke")
+    conn(btnClose.MouseEnter, function()
+        TweenService:Create(btnClose, ti, { BackgroundColor3 = rgb(35, 35, 35) }):Play()
+        TweenService:Create(closeStroke, ti, { Color = rgb(56, 56, 56) }):Play()
+        TweenService:Create(closeBar1, ti, { BackgroundColor3 = COL.Light }):Play()
+        TweenService:Create(closeBar2, ti, { BackgroundColor3 = COL.Light }):Play()
+    end)
+    conn(btnClose.MouseLeave, function()
+        TweenService:Create(btnClose, ti, { BackgroundColor3 = COL.Pill }):Play()
+        TweenService:Create(closeStroke, ti, { Color = COL.Stroke }):Play()
+        TweenService:Create(closeBar1, ti, { BackgroundColor3 = COL.Muted }):Play()
+        TweenService:Create(closeBar2, ti, { BackgroundColor3 = COL.Muted }):Play()
+    end)
+end
+conn(confirmBackdrop.MouseButton1Click, closeConfirm)
+conn(btnCancel.MouseButton1Click, closeConfirm)
+hoverBg(btnCancel, COL.Card, COL.Pill, btnCancel:FindFirstChildOfClass("UIStroke"))
+pressFx(btnCancel, 0.97)
+conn(btnConfirmClose.MouseButton1Click, function()
+    confirmOpen = false
+    cleanup()
+end)
+hoverBg(btnConfirmClose, COL.Light, rgb(222, 222, 222))
+pressFx(btnConfirmClose, 0.97)
+
 local togglePlayIntro = addToggleRow(settingsPage, 1, "Play Intro", State.playIntro, function(value)
     State.playIntro = value
     savePrefs()
@@ -1295,6 +1453,8 @@ conn(UserInputService.InputBegan, function(input, gameProcessed)
     if not gui or not gui.Parent then return end
     if input.KeyCode == CONFIG.ConsoleKey then
         setConsole(not State.consoleOpen)
+    elseif input.KeyCode == Enum.KeyCode.Escape and confirmOpen then
+        closeConfirm()
     elseif input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter then
         if UserInputService:GetFocusedTextBox() == nil then
             startLoad()

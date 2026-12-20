@@ -68,6 +68,11 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Pagamentos reais, abrir navegador (executor não tem API padrão — copiamos o link).
 - Validação no servidor do jogo (tudo é client-side, como no Ouroboros).
 
+## Ajustes após a primeira versão (2026-12-20)
+- Cabeçalho: texto `OUROBOROS` trocado pela logo do Frutuoso (`rbxassetid://98507253428744`, 102×34, fallback em texto `FRUTUOSO`) e botão `X` (31×31, raio 6) no canto direito.
+- Popup de confirmação de fechamento: backdrop (preto 50%) + card 360×altura automática, fundo #161616 raio 14 com UIStroke #242424, texto 13 Regular muted, botões `Cancel` (escuro #131313 + stroke) e `Close` (claro #ECECEC com gradiente), mesmo padrão dos botões da Home. Fecha com Cancel, clique no backdrop, Esc ou Confirmar (confirmar chama cleanup()).
+- Aba `Purchase` desativada (`addTabButton("Purchase", 2)` comentado); página segue construída e oculta.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.
