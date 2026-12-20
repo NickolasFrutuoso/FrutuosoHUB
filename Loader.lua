@@ -42,8 +42,8 @@ local BRAND = {
     DiscordOnline  = "7,268 online",              -- TODO: texto fixo (ou puxar da API do Discord)
     DiscordMembers = "46,629 members",            -- TODO
     KeyLink        = "https://getouroboros.xyz",  -- TODO: link que o "Get a key" copia
-    GameTitle      = "[⚔️] BLADE ODYSSEY",         -- TODO: nome do jogo (ou gerar dinâmico)
-    GameIcon       = "rbxthumb://type=GameIcon&id=9996328924&w=150&h=150", -- TODO: ícone (ou gerar dinâmico)
+    GameTitle      = "[⚔️] BLADE ODYSSEY",         -- só fallback: o nome real é lido do jogo atual (GetProductInfo)
+    GameIcon       = "rbxthumb://type=GameIcon&id=9996328924&w=150&h=150", -- só fallback: o ícone real é lido do jogo atual (universeId)
     PriceMonthly   = "$4",                        -- TODO: preço da aba Purchase
     PriceLifetime  = "$7",                        -- TODO
     Copyright      = "© 2026 Ouroboros. All Rights Reserved.", -- TODO
@@ -333,8 +333,21 @@ end
 local executorText = executorName .. " " .. (executorVersion or CONFIG.ExecutorVersionFallback)
 local containerText = (gethui() and uiParent == gethui()) and "Hidden" or "PlayerGui"
 
-local gameIconUrl = BRAND.GameIcon
+-- Nome e ícone do jogo são lidos em tempo de execução: funciona em qualquer jogo.
+-- Ordem: nome = MarketplaceService:GetProductInfo(PlaceId).Name (igual ao Ouroboros);
+--        ícone = rbxthumb GameIcon com o universeId da API de universos do Roblox.
+local gameTitle = nil -- preenchido abaixo; fallback final é game.Name / BRAND.GameTitle
+local gameIconUrl = BRAND.GameIcon -- fallback (só usado se a API do Roblox falhar)
 do
+    -- 1) nome do jogo (PlaceId atual)
+    local okInfo, info = pcall(function()
+        return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+    end)
+    if okInfo and type(info) == "table" and type(info.Name) == "string" and #info.Name > 0 then
+        gameTitle = info.Name
+    end
+
+    -- 2) universeId → ícone oficial do jogo
     local ok, body = pcall(function()
         return game:HttpGet("https://apis.roblox.com/universes/v1/places/" .. tostring(game.PlaceId) .. "/universe")
     end)
@@ -342,6 +355,28 @@ do
         local universeId = body:match('"universeId"%s*:%s*(%d+)')
         if universeId then
             gameIconUrl = "rbxthumb://type=GameIcon&id=" .. universeId .. "&w=150&h=150"
+            -- se GetProductInfo falhou, tenta o nome pela API de jogos
+            if not gameTitle then
+                local okG, gbody = pcall(function()
+                    return game:HttpGet("https://games.roblox.com/v1/games?universeIds=" .. universeId)
+                end)
+                if okG and type(gbody) == "string" then
+                    local okD, decoded = pcall(function() return HttpService:JSONDecode(gbody) end)
+                    local name = okD and type(decoded) == "table" and decoded.data and decoded.data[1] and decoded.data[1].name
+                    if type(name) == "string" and #name > 0 then
+                        gameTitle = name
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3) fallbacks finais do nome
+    if not gameTitle then
+        if type(game.Name) == "string" and #game.Name > 0 then
+            gameTitle = game.Name
+        else
+            gameTitle = BRAND.GameTitle
         end
     end
 end
@@ -572,7 +607,7 @@ new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Bo
 
 local gameInfo = frame({ Size = UDim2.new(1, -120, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameRow })
 list(gameInfo, "Vertical", 8, "Left", "Top")
-label({ Text = BRAND.GameTitle, TextSize = 22, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = gameInfo })
+label({ Text = gameTitle, TextSize = 22, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = gameInfo })
 local gamePills = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameInfo })
 list(gamePills, "Horizontal", 6, "Left", "Top")
 pill({ LayoutOrder = 1, Parent = gamePills }, BRAND.HubName, COL.Muted)

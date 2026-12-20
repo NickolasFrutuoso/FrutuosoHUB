@@ -135,6 +135,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/Frut
 -- local: loadstring(readfile("FrutuosoHUB/Loader.lua"), "=FrutuosoLoader")()
 ```
 
+- Funciona em qualquer jogo: nome do jogo vem de `MarketplaceService:GetProductInfo(PlaceId).Name` (fallbacks: `games.roblox.com` → `game.Name`), ícone do `universeId` via API de universos → `rbxthumb://type=GameIcon`, Place ID/usuário/avatar/executor também são lidos do cliente na hora (`BRAND.GameTitle`/`BRAND.GameIcon` são só fallback).
 - Abas ativas: Home (key, Discord, sessão) e Settings (Play Intro / Show Username). A aba de pagamento (**Purchase**) está desativada por enquanto — a linha `addTabButton("Purchase", 2)` está comentada no wiring e a página continua pronta no código para reativar depois.
 - Cabeçalho com a logo do Frutuoso (`rbxassetid://98507253428744`, fallback em texto) e botão **X** que abre um popup de confirmação (`Close loader?` / Cancel / Close) antes de fechar.
 - Console: tecla **F2** (log da checagem de key e erros).
