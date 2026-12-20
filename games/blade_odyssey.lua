@@ -146,9 +146,10 @@ local S = {
     -- quests / passes
     quests = { auto = false, next = 0, last = "", goldenClaimed = 0 },
     -- traits
-    trait = { auto = false, next = 0, slot = 1, keep = {}, data = nil, rolled = 0, message = "" },
+    trait = { auto = false, next = 0, target = "", keep = {}, data = nil, rolled = 0, message = "",
+        eqSig = "", silent = false, lastTp = 0 },
     -- races
-    race = { auto = false, next = 0, target = "", message = "", list = {} },
+    race = { auto = false, next = 0, target = "", targets = {}, message = "", list = {} },
     -- relics
     relic = { auto = false, next = 0, data = nil, message = "", lastTp = 0, atDealer = false },
     -- merchant
@@ -170,6 +171,7 @@ local ROWS = {}
 local MOB_NAMES, BOSS_NAMES = {}, {}
 local ui = {}
 local selectTarget, toggleTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog, setBountyAuto
+local traitRerollOnce, traitAtAltar, goToNpcFn
 local getNetWorth -- forward
 
 --// ===================== BODY / MOVEMENT =====================
@@ -1530,18 +1532,27 @@ ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
 })
 local bountyKeys = {}
 for _, b in ipairs(BOUNTIES) do bountyKeys[#bountyKeys + 1] = tostring(b.Key or b.Mob) end
-ui.bountyDropdown = BountyBox:AddDropdown("BountyFiltro", {
-    Text = "Bounties to ignore",
+ui.bountyDropdown = BountyBox:AddDropdown("BountyFarm", {
+    Text = "Bounties to farm",
     Values = bountyKeys,
     Default = 1,
     Multi = true,
     Searchable = true,
     Callback = function(v)
+        S.bounty.set = {}
         if type(v) == "table" then
-            S.bounty.set = v
+            for k in pairs(v) do S.bounty.set[tostring(k)] = true end
         end
+        S.bounty.next = 0
     end,
 })
+-- default: every bounty enabled (the highest gold offer among the checked ones is taken)
+do
+    local all = {}
+    for _, k in ipairs(bountyKeys) do all[tostring(k)] = true end
+    S.bounty.set = all
+    pcall(function() ui.bountyDropdown:SetValue(all) end)
+end
 ui.bountyActiveLabel = BountyBox:AddLabel("Active: —")
 ui.bountyOffersLabel = BountyBox:AddLabel("Offers: —")
 ui.bountyInfoLabel = BountyBox:AddLabel("Completed: —")
@@ -1598,7 +1609,7 @@ local ProgTab = Window:AddTab("Progress", "bar-chart-3")
 
 -- Traits
 local traitConfigOK, TraitConfig = pcall(function() return require(Modules:WaitForChild("TraitConfig")) end)
-local TRAIT_LABELS, TRAIT_ID_BY_LABEL = {}, {}
+local TRAIT_LABELS, TRAIT_ID_BY_LABEL, TRAIT_IDS = {}, {}, {}
 if traitConfigOK and type(TraitConfig) == "table" and type(TraitConfig.TRAITS) == "table" then
     for _, t in ipairs(TraitConfig.TRAITS) do
         local id = t.Id or t.id or t.Name or t.Key
@@ -1607,6 +1618,7 @@ if traitConfigOK and type(TraitConfig) == "table" and type(TraitConfig.TRAITS) =
             if not TRAIT_ID_BY_LABEL[label] then
                 TRAIT_ID_BY_LABEL[label] = tostring(id)
                 TRAIT_LABELS[#TRAIT_LABELS + 1] = label
+                TRAIT_IDS[#TRAIT_IDS + 1] = tostring(id)
             end
         end
     end
@@ -1619,11 +1631,14 @@ end
 local TraitsBox = ProgTab:AddLeftGroupbox("Traits", "bar-chart-3")
 ui.traitInfoLabel = TraitsBox:AddLabel("Crystals: — · Pity: —")
 ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
-    Text = "Weapon (trait slot)",
-    Values = { "1", "2", "3" },
+    Text = "Equipped weapon / power / fruit",
+    Values = { "—" },
     Default = 1,
+    Searchable = true,
     Callback = function(v)
-        S.trait.slot = tonumber(v) or 1
+        if S.trait.silent then return end
+        S.trait.target = tostring(v or "")
+        S.trait.next = 0
     end,
 })
 ui.traitKeepDropdown = TraitsBox:AddDropdown("TraitKeep", {
@@ -1642,19 +1657,44 @@ ui.traitKeepDropdown = TraitsBox:AddDropdown("TraitKeep", {
         end
     end,
 })
+-- no keep filter until the user picks one (empty filter would discard every roll)
+do
+    if ui.traitKeepDropdown then
+        pcall(function() ui.traitKeepDropdown:SetValue({}) end)
+    end
+end
 ui.traitAutoToggle = TraitsBox:AddToggle("TraitAuto", {
-    Text = "Auto reroll (1 crystal or 2500 gold)",
+    Text = "Auto reroll (1 Trait Crystal + 2500 gold, at the Trait Altar)",
     Default = false,
-    Callback = function(v) S.trait.auto = v == true; S.trait.next = 0 end,
+    Callback = function(v) S.trait.auto = v == true; S.trait.next = 0; S.trait.lastTp = 0 end,
 })
-ui.traitStatusLabel = TraitsBox:AddLabel("Current trait: —")
+ui.traitStatusLabel = TraitsBox:AddLabel("Trait: —")
 TraitsBox:AddButton({
-    Text = "Reroll once now",
+    Text = "Reroll once now (goes to the Trait Altar)",
     Func = function()
-        local keepIds = {}
-        for id in pairs(S.trait.keep) do keepIds[#keepIds + 1] = id end
-        inv(Remotes.TraitRequest, "Reroll", S.trait.slot, keepIds)
-        S.trait.next = 0
+        task.spawn(function()
+            if not traitAtAltar(false) then
+                if not workspace:FindFirstChild("Interactables") or not (workspace.Interactables:FindFirstChild("Trait Altar") and workspace.Interactables["Trait Altar"]:FindFirstChildWhichIsA("BasePart", true)) then
+                    fire(Remotes.RequestTeleport, "Red Valley")
+                    S.trait.message = "traveling to Red Valley"
+                    local t0 = os.clock()
+                    while os.clock() - t0 < 10 and S.alive do
+                        task.wait(0.3)
+                        if traitAtAltar(false) then break end
+                    end
+                end
+                local t0 = os.clock()
+                while os.clock() - t0 < 4 and S.alive and not traitAtAltar(false) do
+                    task.wait(0.25)
+                end
+            end
+            if traitAtAltar(false) then
+                traitRerollOnce()
+            else
+                S.trait.message = "could not reach the Trait Altar"
+            end
+            S.trait.next = 0
+        end)
     end,
 })
 
@@ -1662,14 +1702,28 @@ TraitsBox:AddButton({
 local RacesBox = ProgTab:AddRightGroupbox("Races", "crown")
 ui.raceInfoLabel = RacesBox:AddLabel("Race: — · Essences: —")
 ui.raceDropdown = RacesBox:AddDropdown("RaceTarget", {
-    Text = "Target race (random roll)",
+    Text = "Target races (stops when one is reached)",
     Values = { "—" },
     Default = 1,
+    Multi = true,
     Searchable = true,
-    Callback = function(v) S.race.target = tostring(v or "") end,
+    Callback = function(v)
+        S.race.targets = {}
+        S.race.target = ""
+        if type(v) == "table" then
+            for nm in pairs(v) do S.race.targets[tostring(nm)] = true end
+        end
+        for _, nm in ipairs(S.race.list) do
+            if S.race.targets[nm] then
+                S.race.target = nm
+                break
+            end
+        end
+        S.race.next = 0
+    end,
 })
 ui.raceAutoToggle = RacesBox:AddToggle("RaceAuto", {
-    Text = "Auto roll until target race (1 Essence of Rebirth)",
+    Text = "Auto roll until a target race (1 Essence of Rebirth)",
     Default = false,
     Callback = function(v) S.race.auto = v == true; S.race.next = 0 end,
 })
@@ -1782,46 +1836,121 @@ ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
     Searchable = true,
 })
 ui.npcStatusLabel = NpcsBox:AddLabel("Status: —")
+
+-- NPC / station lookup: position of the nearest BasePart (nil when the island is not loaded)
+local NPC_ISLAND_FALLBACK = {
+    ["Trait Altar"] = "Red Valley",
+    ["Void Dealer"] = "Neon Oasis",
+    ["Void Artisan"] = "Neon Oasis",
+    ["Blacksmith"] = "Red Valley",
+}
+local function npcPartPos(want)
+    local I = workspace:FindFirstChild("Interactables")
+    local function partOf(model)
+        if not model then return nil end
+        return model:FindFirstChildWhichIsA("BasePart", true)
+    end
+    if want:find(" %(Merchant%)$") then
+        local name = want:gsub(" %(Merchant%)$", "")
+        local mer = I and I:FindFirstChild("Merchants")
+        if mer then
+            for _, m in ipairs(mer:GetChildren()) do
+                if m.Name == name then
+                    local p = partOf(m)
+                    if p then return p.Position end
+                end
+            end
+        end
+        return nil
+    end
+    local m = I and I:FindFirstChild(want)
+    local p = partOf(m)
+    return p and p.Position or nil
+end
+
+-- Which island holds this NPC: the island folder that contains a model with its name
+local function islandOfNpc(want)
+    local name = want:gsub(" %(Merchant%)$", ""):gsub(" %(Merchant%)$", "")
+    local E = workspace:FindFirstChild("Environment")
+    if E then
+        for _, isl in ipairs(E:GetChildren()) do
+            if isl:FindFirstChild(name, true) then return isl.Name end
+        end
+    end
+    return NPC_ISLAND_FALLBACK[name]
+end
+
+local function portalNameFor(island)
+    local portals = workspace:FindFirstChild("Portals")
+    local p = portals and portals:FindFirstChild(island)
+    if p then return tostring(p:GetAttribute("PortalName") or p.Name) end
+    return island
+end
+
+local function setNpcStatus(text)
+    if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: " .. text) end
+end
+
+local function teleportNearPos(pos)
+    local _, _, root = body()
+    if not root then return false end
+    local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+    if flat.Magnitude < 0.5 then flat = Vector3.new(3, 0, 0) end
+    flat = flat.Unit * 5
+    return simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
+end
+
+local function goToNpc(want)
+    local pos = npcPartPos(want)
+    if pos then
+        teleportNearPos(pos)
+        setNpcStatus("going to " .. want)
+        return
+    end
+    local island = islandOfNpc(want)
+    if island then
+        setNpcStatus("traveling to " .. island .. " (portal) for " .. want)
+        fire(Remotes.RequestTeleport, portalNameFor(island))
+        local t0 = os.clock()
+        while os.clock() - t0 < 12 and S.alive do
+            task.wait(0.3)
+            pos = npcPartPos(want)
+            if pos then
+                teleportNearPos(pos)
+                setNpcStatus("went to " .. want .. " (" .. island .. ")")
+                return
+            end
+        end
+        setNpcStatus(want .. " did not load on " .. island)
+        return
+    end
+    -- unknown island: try the portals until the NPC shows up
+    for _, pl in ipairs(portalList()) do
+        setNpcStatus("searching " .. want .. " on " .. pl.name)
+        fire(Remotes.RequestTeleport, pl.portalName)
+        local t0 = os.clock()
+        while os.clock() - t0 < 2.5 and S.alive do
+            task.wait(0.25)
+            pos = npcPartPos(want)
+            if pos then
+                teleportNearPos(pos)
+                setNpcStatus("went to " .. want .. " (" .. pl.name .. ")")
+                return
+            end
+        end
+    end
+    setNpcStatus(want .. " not found on any unlocked island")
+end
+
+goToNpcFn = goToNpc
 NpcsBox:AddButton({
     Text = "Go to NPC",
     Func = function()
         local want = tostring(dropdownValue(ui.npcDropdown, npcNames[1]) or npcNames[1])
-        local pos, lookAt
-        local I = workspace:FindFirstChild("Interactables")
-        local function partOf(model)
-            if not model then return nil end
-            return model:FindFirstChildWhichIsA("BasePart", true)
-        end
-        if want:find(" %(Merchant%)$") then
-            local name = want:gsub(" %(Merchant%)$", "")
-            local mer = I and I:FindFirstChild("Merchants")
-            if mer then
-                for _, m in ipairs(mer:GetChildren()) do
-                    if m.Name == name then
-                        local p = partOf(m)
-                        if p then pos, lookAt = p.Position, p.Position end
-                        break
-                    end
-                end
-            end
-        else
-            local m = I and I:FindFirstChild(want)
-            local p = partOf(m)
-            if p then pos, lookAt = p.Position, p.Position end
-        end
-        if not pos and want == "Trait Altar" then pos = Vector3.new(940, 12, -893) end
-        if not pos then
-            if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: not loaded (go to the island first)") end
-            return
-        end
-        local _, _, root = body()
-        if not root then return end
-        local stand = pos + Vector3.new(0, 4, 0)
-        local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
-        if flat.Magnitude < 0.5 then flat = Vector3.new(3, 0, 0) end
-        flat = flat.Unit * 5
-        simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
-        if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: going to " .. want) end
+        task.spawn(function()
+            local ok, err = pcall(goToNpc, want)
+            if not ok then setNpcStatus("failed: " .. tostring(err):sub(1, 60)) end
+        end)
     end,
 })
 
@@ -1831,7 +1960,9 @@ local StatsBox2 = PlayerTab:AddLeftGroupbox("Player", "activity")
 ui.pLevelLabel = StatsBox2:AddLabel("Level: —")
 ui.pGoldLabel = StatsBox2:AddLabel("Gold: —")
 ui.pRaceLabel = StatsBox2:AddLabel("Race: —")
-ui.pGearLabel = StatsBox2:AddLabel("Weapon: — · Fruit: — · Power: —")
+ui.pWeaponLabel = StatsBox2:AddLabel("Weapon: —")
+ui.pFruitLabel = StatsBox2:AddLabel("Fruit: —")
+ui.pPowerLabel = StatsBox2:AddLabel("Power: —")
 ui.pKillLabel = StatsBox2:AddLabel("Kills: 0")
 ui.pTimeLabel = StatsBox2:AddLabel("Session: 0 min")
 
@@ -2067,8 +2198,12 @@ local function bountyMobName(key)
 end
 
 local function bountyAllowed(key)
-    -- dropdown "Bounties to ignore": whatever is checked is skipped
-    return not (S.bounty.set[key] == true or S.bounty.set[tostring(key)] == true)
+    -- dropdown "Bounties to farm": only the checked bounties are taken
+    if S.bounty.set[key] == true or S.bounty.set[tostring(key)] == true then return true end
+    local b = BOUNTY_BY_KEY[key]
+    local mob = b and (b.Mob or b.Name)
+    if mob and (S.bounty.set[mob] == true or S.bounty.set[tostring(mob)] == true) then return true end
+    return false
 end
 
 local function selectedMobSet()
@@ -2135,6 +2270,17 @@ local function bountyTick()
             local okc = inv(Remotes.BountyRequest, "Claim", active.QuestId or active.Id)
             if okc then S.bounty.done += 1 end
             S.bounty.next = os.clock() + 1.5
+        elseif not bountyAllowed(activeKey) then
+            -- excluded from "Bounties to farm": abandon it so a wanted offer can be taken
+            local now = os.clock()
+            if S.bounty.skipKey ~= activeKey or now >= (S.bounty.skipUntil or 0) then
+                S.bounty.skipKey = activeKey
+                S.bounty.skipUntil = now + 10
+                local okAb, resAb = inv(Remotes.BountyRequest, "Abandon")
+                local msg = type(resAb) == "string" and resAb or ""
+                S.bounty.lastMsg = #msg > 0 and msg or "abandoned excluded bounty"
+                S.bounty.next = now + 3
+            end
         else
             local mob = bountyMobName(activeKey)
             if ROWS[mob] then
@@ -2245,54 +2391,163 @@ local function questsTick()
     S.quests.last = "claimed " .. claimed
 end
 
-local function traitCurrent(td, slot)
+local function traitEquippedList(td)
+    -- names of the equipped weapon / power / fruit (slot order)
+    local list = {}
     local eq = td and td.Equipped
-    local name = eq and (eq[tostring(slot)] or eq[slot])
-    local cur = nil
+    if type(eq) == "table" then
+        local slots = {}
+        for k in pairs(eq) do slots[#slots + 1] = k end
+        table.sort(slots, function(a, b)
+            local na, nb = tonumber(a), tonumber(b)
+            if na and nb then return na < nb end
+            return tostring(a) < tostring(b)
+        end)
+        for _, k in ipairs(slots) do
+            local nm = eq[k]
+            if nm and tostring(nm) ~= "" then list[#list + 1] = tostring(nm) end
+        end
+    end
+    return list
+end
+
+local function traitCurrent(td, name)
+    local cur
     for _, it in ipairs(td and td.Items or {}) do
         if it.Name == name then cur = it.Trait end
     end
-    return cur, name
+    return cur
+end
+
+local function traitAltarPos()
+    local I = workspace:FindFirstChild("Interactables")
+    local m = I and I:FindFirstChild("Trait Altar")
+    local p = m and m:FindFirstChildWhichIsA("BasePart", true)
+    return p and p.Position
+end
+
+traitAtAltar = function(auto)
+    local _, _, root = body()
+    if not root then return false end
+    local pos = traitAltarPos()
+    if not pos then
+        if auto and os.clock() - (S.trait.lastTp or 0) > 8 then
+            S.trait.lastTp = os.clock()
+            fire(Remotes.RequestTeleport, "Red Valley")
+            S.trait.message = "traveling to Red Valley"
+        end
+        return false
+    end
+    local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+    if flat.Magnitude > 10 then
+        if flat.Magnitude < 0.5 then flat = Vector3.new(4, 0, 0) end
+        flat = flat.Unit * 5
+        simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
+        S.trait.message = "going to the Trait Altar"
+        return false
+    end
+    return true
+end
+
+traitRerollOnce = function()
+    local ok, td = inv(Remotes.TraitRequest, "Get")
+    if not (ok and type(td) == "table") then return false, "NoData" end
+    S.trait.data = td
+    local item = S.trait.target
+    if item == "" or item == "—" then item = traitEquippedList(td)[1] end
+    if not item then
+        S.trait.message = "select an equipped item"
+        return false, "NoItem"
+    end
+    local keepIds = {}
+    for id in pairs(S.trait.keep) do keepIds[#keepIds + 1] = id end
+    if #keepIds == 0 then
+        for _, id in ipairs(TRAIT_IDS) do keepIds[#keepIds + 1] = id end
+    end
+    local okR, a, b = pcall(function() return Remotes.TraitRequest:InvokeServer("Reroll", item, keepIds) end)
+    if not okR then
+        S.trait.message = "failed: " .. tostring(a):sub(1, 40)
+        return false, "Failed"
+    end
+    if a == true and type(b) == "table" then
+        S.trait.rolled += 1
+        local rolled = tostring(b.Rolled or "?")
+        S.trait.message = "rolled: " .. rolled .. (b.Kept == false and " (discarded)" or "")
+        S.trait.next = os.clock() + 1.2
+        return true, rolled
+    end
+    local code = type(b) == "string" and b or tostring(b)
+    local msgs = {
+        NoCrystals = "no Trait Crystal",
+        NoGold = "not enough gold",
+        TooFar = "too far from the Trait Altar",
+        NotOwned = "item not owned",
+        NotEligible = "item cannot roll",
+        NoData = "data still loading",
+        Busy = "busy",
+    }
+    S.trait.message = msgs[code] or ("reroll: " .. code)
+    if code == "Busy" or code == "NoData" then S.trait.next = os.clock() + 1.0 end
+    return false, code
+end
+
+local function traitStopAuto(reason)
+    S.trait.auto = false
+    pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
+    S.trait.message = reason
 end
 
 local function traitTick()
     if not S.trait.auto or os.clock() < S.trait.next then return end
-    S.trait.next = os.clock() + 1.4
+    S.trait.next = os.clock() + 1.6
+    if not traitAtAltar(true) then return end
     local ok, td = inv(Remotes.TraitRequest, "Get")
     if not (ok and type(td) == "table") then return end
     S.trait.data = td
-    local cur = traitCurrent(td, S.trait.slot)
+    local item = S.trait.target
+    if item == "" or item == "—" then item = traitEquippedList(td)[1] end
+    if not item then
+        traitStopAuto("select an equipped item")
+        return
+    end
+    local cur = traitCurrent(td, item)
     if cur and S.trait.keep[cur] then
-        S.trait.auto = false
-        pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
-        S.trait.message = "kept: " .. tostring(cur)
+        traitStopAuto("kept: " .. tostring(cur))
         return
     end
     local crystals = tonumber(td.Crystals) or 0
     local gold = tonumber(td.Gold) or 0
     local cost = tonumber(td.GoldCost) or 2500
-    if crystals <= 0 and gold < cost then
-        S.trait.auto = false
-        pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
-        S.trait.message = "no crystals/gold"
+    if crystals < 1 then
+        traitStopAuto("no Trait Crystal")
         return
     end
-    local keepIds = {}
-    for id in pairs(S.trait.keep) do keepIds[#keepIds + 1] = id end
-    inv(Remotes.TraitRequest, "Reroll", S.trait.slot, keepIds)
-    S.trait.rolled += 1
+    if gold < cost then
+        traitStopAuto("not enough gold")
+        return
+    end
+    local okR, code = traitRerollOnce()
+    if not okR and code ~= "TooFar" and code ~= "Busy" and code ~= "NoData" then
+        if code == "NoCrystals" or code == "NoGold" or code == "NotOwned" or code == "NotEligible" then
+            traitStopAuto(S.trait.message)
+        end
+    end
+end
+
+local function raceHasTargets()
+    for _ in pairs(S.race.targets or {}) do return true end
+    return false
 end
 
 local function raceTick()
     if not S.race.auto or os.clock() < S.race.next then return end
     S.race.next = os.clock() + 2
-    local target = S.race.target
-    if target == "" or target == "—" then
-        S.race.message = "select a target race"
+    if not raceHasTargets() then
+        S.race.message = "select at least one target race"
         return
     end
     local cur = tostring(statValue("Race") or "")
-    if cur == target then
+    if S.race.targets[cur] then
         S.race.auto = false
         pcall(function() if ui.raceAutoToggle then ui.raceAutoToggle:SetValue(false) end end)
         S.race.message = "reached: " .. cur
@@ -2423,7 +2678,24 @@ local function refreshInfo()
     local okT, td = inv(Remotes.TraitRequest, "Get")
     if okT and type(td) == "table" then
         S.trait.data = td
-        local cur = traitCurrent(td, S.trait.slot)
+        local eq = traitEquippedList(td)
+        if #eq == 0 then eq = { "—" } end
+        local eqSig = table.concat(eq, "|")
+        if eqSig ~= (S.trait.eqSig or "") then
+            S.trait.eqSig = eqSig
+            if S.trait.target == "" or not table.find(eq, S.trait.target) then
+                S.trait.target = eq[1]
+            end
+            if ui.traitSlotDropdown then
+                S.trait.silent = true
+                pcall(function()
+                    ui.traitSlotDropdown:SetValues(eq)
+                    ui.traitSlotDropdown:SetValue(S.trait.target)
+                end)
+                S.trait.silent = false
+            end
+        end
+        local cur = traitCurrent(td, S.trait.target)
         local pLegend = td.Pity and (td.Pity.Legendary or 0) or 0
         local pMyth = td.Pity and (td.Pity.Mythic or 0) or 0
         if ui.traitInfoLabel then
@@ -2431,8 +2703,8 @@ local function refreshInfo()
                 fmtNum(td.Crystals or 0), fmtNum(td.Gold or 0), tonumber(pLegend) or 0, tonumber(pMyth) or 0))
         end
         if ui.traitStatusLabel then
-            ui.traitStatusLabel:SetText(string.format("Current trait (slot %d): %s%s", S.trait.slot, tostring(cur or "—"),
-                S.trait.message ~= "" and (" · " .. S.trait.message) or ""))
+            ui.traitStatusLabel:SetText(string.format("Trait (%s): %s%s", tostring(S.trait.target ~= "" and S.trait.target or "—"),
+                tostring(cur or "—"), S.trait.message ~= "" and (" · " .. S.trait.message) or ""))
         end
     end
     -- Relic
@@ -2510,10 +2782,9 @@ local function refreshAllLabels()
     if ui.pLevelLabel then ui.pLevelLabel:SetText("Level: " .. tostring(level)) end
     if ui.pGoldLabel then ui.pGoldLabel:SetText(string.format("Gold: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour))) end
     if ui.pRaceLabel then ui.pRaceLabel:SetText("Race: " .. race) end
-    if ui.pGearLabel then
-        ui.pGearLabel:SetText(string.format("Weapon: %s · Fruit: %s · Power: %s",
-            tostring(statValue("CurrentWeapon") or "—"), tostring(statValue("CurrentFruit") or "—"), tostring(statValue("CurrentPower") or "—")))
-    end
+    if ui.pWeaponLabel then ui.pWeaponLabel:SetText("Weapon: " .. tostring(statValue("CurrentWeapon") or "—")) end
+    if ui.pFruitLabel then ui.pFruitLabel:SetText("Fruit: " .. tostring(statValue("CurrentFruit") or "—")) end
+    if ui.pPowerLabel then ui.pPowerLabel:SetText("Power: " .. tostring(statValue("CurrentPower") or "—")) end
     if ui.pKillLabel then ui.pKillLabel:SetText("Kills: " .. tostring(S.kills)) end
     if ui.pTimeLabel then
         local mins = math.floor((os.clock() - S.tracker.t0) / 60)
@@ -2606,7 +2877,11 @@ local function statusTable()
         bountyActive = S.bounty.activeKey,
         questsAuto = S.quests.auto,
         traitAuto = S.trait.auto,
+        traitTarget = S.trait.target,
         raceAuto = S.race.auto,
+        raceTargets = S.race.targets,
+        raceTarget = S.race.target,
+        raceList = S.race.list,
         relicAuto = S.relic.auto,
         holding = S.holdOn == true,
         motion = S.motion ~= nil,
@@ -2708,6 +2983,13 @@ control.OnInvoke = function(action, data)
             S.autoTravel = data.autoTravel == true
             pcall(function() if ui.travelToggle then ui.travelToggle:SetValue(S.autoTravel) end end)
         end
+        if type(data.bountyFarm) == "table" then
+            local sel = {}
+            for _, k in ipairs(data.bountyFarm) do sel[tostring(k)] = true end
+            S.bounty.set = sel
+            S.bounty.next = 0
+            if ui.bountyDropdown then pcall(function() ui.bountyDropdown:SetValue(sel) end) end
+        end
         if data.bountyAuto ~= nil then
             S.bounty.silent = true
             pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(data.bountyAuto == true) end end)
@@ -2724,9 +3006,25 @@ control.OnInvoke = function(action, data)
             S.trait.next = 0
             pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(S.trait.auto) end end)
         end
-        if data.raceTarget then
-            S.race.target = tostring(data.raceTarget)
-            pcall(function() if ui.raceDropdown then ui.raceDropdown:SetValue(S.race.target) end end)
+        if data.raceTarget or data.raceTargets then
+            local sel = {}
+            if type(data.raceTargets) == "table" then
+                for _, nm in ipairs(data.raceTargets) do sel[tostring(nm)] = true end
+            end
+            if data.raceTarget then sel[tostring(data.raceTarget)] = true end
+            S.race.targets = {}
+            for nm in pairs(sel) do S.race.targets[nm] = true end
+            S.race.target = ""
+            for _, nm in ipairs(S.race.list) do
+                if S.race.targets[nm] then
+                    S.race.target = nm
+                    break
+                end
+            end
+            if ui.raceDropdown then
+                pcall(function() ui.raceDropdown:SetValue(sel) end)
+            end
+            S.race.next = 0
         end
         if data.raceAuto ~= nil then
             S.race.auto = data.raceAuto == true
@@ -2773,6 +3071,11 @@ control.OnInvoke = function(action, data)
             pcall(function() if ui.espBossesToggle then ui.espBossesToggle:SetValue(S.esp.bosses) end end)
         end
         return true
+    elseif action == "GoNpc" then
+        task.spawn(function()
+            if goToNpcFn then pcall(goToNpcFn, tostring(data)) end
+        end)
+        return true
     elseif action == "Refresh" then
         buildCatalog()
         rebuildNameSets()
@@ -2809,9 +3112,13 @@ do
             if type(r) == "table" and r.Name then names[#names + 1] = tostring(r.Name) end
         end
         table.sort(names)
-        if #names > 0 and ui.raceDropdown then
-            pcall(function() ui.raceDropdown:SetValues(names) end)
-            S.race.target = names[1]
+        if #names > 0 then
+            S.race.list = names
+            if ui.raceDropdown then
+                pcall(function() ui.raceDropdown:SetValues(names) end)
+            end
+            S.race.targets = {}
+            S.race.target = ""
         end
     end
 end
