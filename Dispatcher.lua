@@ -97,6 +97,16 @@ local function outline(inst, color, transparency, thickness)
     return s
 end
 
+-- raio padrão do tema (mesmo dos cards / caixas de aviso)
+local RADIUS = 10
+
+-- estilo da imagem do jogo (canto arredondado + contorno do tema)
+local function styleGameImage(imageObject)
+    round(imageObject, RADIUS)
+    outline(imageObject, COL.Stroke, 0, 1)
+    return imageObject
+end
+
 local function gradient(inst, rotation, from, to)
     local g = Instance.new("UIGradient")
     g.Rotation = rotation
@@ -437,9 +447,9 @@ local function showNotice(mode)
     local gameRow = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = leftCard })
     list(gameRow, "Horizontal", 18, "Left", "Center")
     local iconBox = frame({ Size = UDim2.fromOffset(80, 80), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, ClipsDescendants = true, Parent = gameRow })
-    round(iconBox, 12)
+    round(iconBox, RADIUS)
     if gameIconUrl then
-        new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = gameIconUrl, ScaleType = Enum.ScaleType.Crop, Parent = iconBox })
+        styleGameImage(new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = gameIconUrl, ScaleType = Enum.ScaleType.Crop, Parent = iconBox }))
     end
     local gameInfo = frame({ Size = UDim2.new(1, -98, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameRow })
     list(gameInfo, "Vertical", 10, "Left", "Top")

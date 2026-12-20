@@ -100,6 +100,13 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - O ajuste roda em `task.spawn` reaplicando enquanto `leftCard.AbsoluteSize.Y` mudar (~1,2 s): o `AutomaticSize` só fecha depois dos primeiros frames (medição das fontes; ex.: 346 → 353 px).
 - Medições ao vivo: card esquerdo 517×353, direito 297×353, janela 880×508, folga status→botões 20 px, botões→base 20 px, botões de baixo alinhados; Copy/Request/Join/Close testados.
 
+## Ajustes 6 (2026-12-20): imagem do jogo com canto + contorno do tema
+- Novo helper `styleGameImage(imageObject)` (Loader.lua, Dispatcher.lua, noliar_extras.lua → Library.lua): adiciona `UICorner` e `UIStroke` com os valores do tema.
+  - Loader/Dispatcher: `RADIUS = 10` (mesmo raio dos cards), `outline(img, COL.Stroke, 0, 1)` → #242424, 1px, ApplyStrokeMode.Border, transparência 0.
+  - Library/Home: `UICorner` 6 (mesmo raio dos `Card()` da Home) + `UIStroke` PAINT_LINE #242427, 1px, Border.
+- Aplicado em: `gameIconBox`/imagem do card do jogo da Home do Loader (64×64, caixa `round(10)` + `ClipsDescendants = true`), `iconBox`/imagem do card do aviso no Dispatcher (80×80, caixa `round(10)`), `Thumb` do GameCard da Home da Library (46×46, antes raio 4 sem contorno).
+- Conferido no cliente: Loader 64×64 corner 10 + stroke rgb(36,36,36) th 1 Border; Dispatcher 80×80 idem; Library Home 46×46 corner 6 + stroke rgb(36,36,39) th 1 Border.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

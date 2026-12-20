@@ -19444,6 +19444,18 @@ local function FrutuosoDecorateWindow(W)
             return Frame
         end
 
+        local function styleGameImage(imageObject)
+            --// imagem do jogo com o mesmo raio e contorno dos cards (usada na Home e no card do jogo) \--
+            New("UICorner", { CornerRadius = UDim.new(0, 6), Parent = imageObject })
+            New("UIStroke", {
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                Color = PAINT_LINE,
+                Thickness = 1,
+                Parent = imageObject,
+            })
+            return imageObject
+        end
+
         local RawGameName = Options.GameName or (game.Name ~= "" and game.Name) or "BLADE ODYSSEY"
         Library.GameName = RawGameName
         if N.SidebarProfile and N.SidebarProfile.gameLabel then
@@ -19884,7 +19896,7 @@ local function FrutuosoDecorateWindow(W)
             ScaleType = Enum.ScaleType.Crop,
             Parent = GameCard,
         })
-        New("UICorner", { CornerRadius = UDim.new(0, 4), Parent = Thumb })
+        styleGameImage(Thumb)
 
         New("TextLabel", {
             BackgroundTransparency = 1,
