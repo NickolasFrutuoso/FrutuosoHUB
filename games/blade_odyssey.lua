@@ -84,6 +84,10 @@ local S = {
     alive = true,
     -- farm
     running = false,
+    hop = { list = {}, idx = 0, next = 0, island = "", builtAt = 0 },
+    lastHP = nil,
+    stuckAt = 0,
+    waitingSince = nil,
     selectedTarget = nil,
     farmType = "Atrás",
     distance = 6,
@@ -271,7 +275,6 @@ local function ensureTool(h)
         if ok and type(value) == "string" and value ~= "" then
             local tool = P.Backpack:FindFirstChild(value)
             if tool and tool:IsA("Tool") then
-                pcall(function() Hold.setAuto(false) end)
                 pcall(function() h:EquipTool(tool) end)
                 return false
             end
@@ -279,7 +282,6 @@ local function ensureTool(h)
     end
     for _, tool in ipairs(P.Backpack:GetChildren()) do
         if tool:IsA("Tool") then
-            pcall(function() Hold.setAuto(false) end)
             pcall(function() h:EquipTool(tool) end)
             return false
         end
@@ -583,6 +585,10 @@ selectTarget = function(name, silent)
     S.travel = nil
     S.tried = {}
     S.orbitAngle = 0
+    S.hop = { list = {}, idx = 0, next = 0, island = "", builtAt = 0 }
+    S.waitingSince = nil
+    S.lastHP = nil
+    S.stuckAt = os.clock()
     S.status = S.running and "Procurando alvo" or "Pronto"
     S.reason = name
     refreshRows()
@@ -604,6 +610,10 @@ setRunning = function(v)
     if S.running then
         S.tried = {}
         S.travel = nil
+        S.hop = { list = {}, idx = 0, next = 0, island = "", builtAt = 0 }
+    S.waitingSince = nil
+    S.lastHP = nil
+    S.stuckAt = os.clock()
         S.status = "Iniciando"
         S.reason = S.selectedTarget or ""
     else
@@ -618,6 +628,84 @@ setRunning = function(v)
         S.status = "Parado"
         S.reason = ""
     end
+end
+
+-- Ilha em que o personagem está (portal mais próximo) — usada para achar os spawners
+local function currentIslandName()
+    local _, _, root = body()
+    if not root then return nil end
+    local best, bestD
+    for _, p in ipairs(portalList()) do
+        if p.part then
+            local d = (root.Position - p.part.Position).Magnitude
+            if not bestD or d < bestD then best, bestD = p.name, d end
+        end
+    end
+    if bestD and bestD < 4000 then return best end
+    return nil
+end
+
+-- Partes de spawn (Workspace.Spawners.<Ilha> com o nome do mob): é onde o mob nasce
+local function spawnerList(mobName, islandName)
+    local sp = workspace:FindFirstChild("Spawners")
+    if not sp then return {} end
+    local list = {}
+    local function collect(folder)
+        for _, c in ipairs(folder:GetChildren()) do
+            if c:IsA("BasePart") and c.Name == mobName then list[#list + 1] = c end
+        end
+    end
+    local folder = islandName and sp:FindFirstChild(islandName)
+    if folder then collect(folder) end
+    if #list == 0 then
+        for _, f in ipairs(sp:GetChildren()) do collect(f) end
+    end
+    return list
+end
+
+-- Sem mob vivo: pula entre os pontos de spawn do mob (0,55 s cada). Ficar em cima do
+-- spawner tanto "marca presença" para o respawn quanto já deixa o personagem no lugar
+-- certo quando o mob nasce — em vez de esperar parado no cadáver.
+local function hopTick(root)
+    local name = S.selectedTarget
+    local island = S.islandOf[name] or currentIslandName()
+    local now = os.clock()
+    if S.hop.island ~= tostring(island) or #S.hop.list == 0 or now - (S.hop.builtAt or 0) > 3 then
+        S.hop.list = spawnerList(name, island)
+        S.hop.island = tostring(island)
+        S.hop.builtAt = now
+        if S.hop.idx > #S.hop.list then S.hop.idx = 0 end
+    end
+    local list = S.hop.list
+    if #list == 0 then return false end
+    if now < S.hop.next then return true end
+    S.hop.next = now + 0.55
+    S.hop.idx = (S.hop.idx % #list) + 1
+    local part = list[S.hop.idx]
+    if not part or not part.Parent then
+        S.hop.list = {}
+        return false
+    end
+    S.status = "Spawner " .. S.hop.idx .. "/" .. #list
+    S.reason = name
+    local dest = part.Position + Vector3.new(0, 3, 0)
+    local look = Vector3.new(part.Position.X + 1, dest.Y, part.Position.Z)
+    if S.motion and S.motion.root == root then
+        placeCharacter(root, dest, look)
+    else
+        simpleTeleport(dest, look)
+    end
+    return true
+end
+
+-- Detecta alvo morto mesmo quando o Health chega atrasado / o mob está em ragdoll de morte
+local function isTargetDead(model, humanoid)
+    if not model or not model.Parent or not humanoid or not humanoid.Parent then return true end
+    if humanoid.Health <= 0 then return true end
+    if humanoid:GetState() == Enum.HumanoidStateType.Dead then return true end
+    if model:GetAttribute("Dead") or model:GetAttribute("DeadTag") then return true end
+    if model:FindFirstChild("Dead") or model:FindFirstChild("DeadTag") then return true end
+    return false
 end
 
 local function farmStep()
@@ -647,13 +735,15 @@ local function farmStep()
         return
     end
 
-    if S.targetHum and S.targetHum.Parent then
-        if S.targetHum.Health <= 0 then
+    if S.targetModel and S.targetHum and S.targetHum.Parent then
+        if isTargetDead(S.targetModel, S.targetHum) then
             S.kills += 1
-            if S.holdOn then
-                pcall(function() Hold.setAuto(false) end)
-                S.holdOn = false
-            end
+            -- NÃO desliga o Auto M1 no abate: o ataque segue ligado e já pega o
+            -- próximo mob assim que ele aparecer (antes havia 1 s de reativação).
+            S.hop.next = 0
+            S.waitingSince = nil
+            S.lastHP = nil
+            S.stuckAt = os.clock()
             releaseMotion()
             S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
         end
@@ -662,26 +752,69 @@ local function farmStep()
         releaseMotion()
     end
 
+    -- Watchdog: se o HP do alvo não muda por 3 s (HP replicando atrasado ou alvo travado),
+    -- solta o alvo e deixa o loop procurar outro em vez de ficar colado nele.
+    if S.targetModel and S.targetHum and S.targetHum.Parent then
+        local hp = S.targetHum.Health
+        if S.lastHP == nil or hp ~= S.lastHP then
+            S.lastHP = hp
+            S.stuckAt = os.clock()
+        elseif os.clock() - S.stuckAt > 3 then
+            S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+            S.lastHP = nil
+            S.stuckAt = os.clock()
+            S.hop.next = 0
+            releaseMotion()
+            S.status = "Alvo travado"
+            S.reason = name
+            return
+        end
+    end
+
     if not S.targetModel then
         local m, th, tr = findAliveTarget(name, root.Position)
         if m then
             S.targetModel, S.targetHum, S.targetRoot = m, th, tr
             S.travel = nil
             S.tried = {}
+            S.lastHP = nil
+            S.stuckAt = os.clock()
+            S.waitingSince = nil
         else
             releaseMotion()
+            -- Sem mob vivo: primeiro pula entre os spawners da ilha (o mob nasce perto
+            -- de você e o próximo passo já ataca); só depois cai no espera/viajar.
+            if S.autoTravel and hopTick(root) then
+                S.waitingSince = nil
+                return
+            end
             if S.holdOn then
                 pcall(function() Hold.setAuto(false) end)
                 S.holdOn = false
             end
             if findAnyModel(name) then
-                S.status = "Aguardando respawn"
-                S.reason = name
-            elseif S.autoTravel then
-                travelTick(name, root)
+                -- "Aguardando respawn" no máximo 3 s: cadáver na pasta não pode prender o loop
+                S.waitingSince = S.waitingSince or os.clock()
+                if os.clock() - S.waitingSince > 3 then
+                    S.waitingSince = nil
+                    if S.autoTravel then
+                        travelTick(name, root)
+                    else
+                        S.status = "Sem alvo"
+                        S.reason = "Ative viajar ou vá para a ilha"
+                    end
+                else
+                    S.status = "Aguardando respawn"
+                    S.reason = name
+                end
             else
-                S.status = "Sem alvo"
-                S.reason = "Ative viajar ou vá para a ilha"
+                S.waitingSince = nil
+                if S.autoTravel then
+                    travelTick(name, root)
+                else
+                    S.status = "Sem alvo"
+                    S.reason = "Ative viajar ou vá para a ilha"
+                end
             end
             return
         end
@@ -713,7 +846,7 @@ end
 table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     if not S.alive or not S.running then return end
     local m, th, tr = S.targetModel, S.targetHum, S.targetRoot
-    if not (m and m.Parent and th and th.Parent and tr and tr.Parent and th.Health > 0) then return end
+    if not (m and m.Parent and th and th.Parent and tr and tr.Parent) or isTargetDead(m, th) then return end
     local _, h, root = body()
     if not h or not root then return end
     ensureMotion(root)

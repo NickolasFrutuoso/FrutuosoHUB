@@ -167,6 +167,14 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Verificado ao vivo: carrega sem erro de console; 8 abas; catálogo 11 mobs + 11 bosses; farm Redmane com M1 + ouro; bounty auto; `Refresh` traz ofertas/estoque/cristais; reload via `live_reload` ok (um erro interno transitório da Library "attempt to index nil with 'Color'" ao derrubar a instância antiga, sem efeito).
 - Pendências para próxima passada: auto Boss Rush/Dungeon/World Boss/Void Portal, compra em mercadores, auto-skills (sequências por arma), auto-equipar acessórios, Forja.
 
+## Ajustes 16 (2026-12-20): farm — morte rápida, watchdog, respawn limitado, hold preservado
+- `isTargetDead(model, humanoid)` (Health<=0, HumanoidState Dead, atributos/filhos Dead/DeadTag, ou model/humanoid sem pai): usada no bloco de abate do `farmStep` e na validação do `Heartbeat` (no lugar de `th.Health > 0`).
+- Watchdog anti-travamento: `S.lastHP` / `S.stuckAt`; HP do alvo inalterado por > 3 s → alvo solto (nil em targetModel/Hum/Root, `releaseMotion()`, status "Alvo travado") e o loop procura outro; reset (`lastHP=nil`, `stuckAt=os.clock()`) ao adquirir alvo, limpar alvo, `selectTarget` e `setRunning(true)`.
+- "Aguardando respawn" agora limitado a 3 s via `S.waitingSince` (cadáver na pasta não prende mais o loop; ao passar de 3 s vai para `travelTick` se `autoTravel`, senão "Sem alvo"). `waitingSince` é limpo ao achar alvo, ao sumir o modelo e no hop de spawners.
+- `ensureTool`: removidos os dois `pcall(function() Hold.setAuto(false) end)` antes de `EquipTool` — trocar de arma não derruba mais o Auto M1.
+- (Da rodada anterior, mantido) hop entre `Workspace.Spawners.<Ilha>` do mob a cada 0,55 s quando não há alvo vivo; Auto M1 não é mais desligado no abate.
+- Medido ao vivo (Redmane, 45 s): 6 abates, intervalos 5.3 / 5.8 / 9.5 / 5.3 / 9.2 s, +630 gold; o watchdog disparou 1x ("Alvo travado" 6.36 s) e reacertou o alvo em 0.1 s; hold manteve `true` na troca de alvo (antes ficava `false` e rearmava a 1 s). Sem erros no console.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.
