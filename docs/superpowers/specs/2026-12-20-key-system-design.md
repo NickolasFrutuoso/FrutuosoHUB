@@ -150,6 +150,11 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Card direito: removido o `rightSpacer`; `btnJoin` passou a `LayoutOrder = 4`, logo abaixo dos passos (gap 16 do UIListLayout → 20 px medidos do texto do passo 3 até o botão). O loop pós-layout continua igualando `rightCard` à altura de `leftCard` (353), então a sobra (~76 px) fica como padding no pé do card do Discord.
 - Medido: win 880×457; cards 517×353 e 297×353, bases 676/676; folga cards→janela 23 = laterais 23; topo 21; sem `Footer` e sem labels `Connected`. Fluxo local (placeId forçado p/ não suportado) e Dispatcher não tocam na Home do Loader.
 
+## Ajustes 14 (2026-12-20): "Join the Discord" ancorado na base, alinhado aos botões do card esquerdo
+- `rightCard` deixou de ter UIListLayout próprio: o conteúdo (header, texto, passos) agora vive em `rightStack` (`Frame` com `AutomaticSize.Y` + `UIListLayout` gap 16, `LayoutOrder` 1..3) e o `btnJoin` é filho direto de `rightCard` com `AnchorPoint = Vector2.new(0, 1)`, `Position = UDim2.new(0, 0, 1, 0)`, `Size = (1, 0, 0, 42)` — o `UIPadding 20/24/20/24` do card posiciona a base 20 px acima da borda e 24 px das laterais (largura 249), igual aos botões do card esquerdo. `rightCard` sem `AutomaticSize` (altura vem do loop = `leftCard.AbsoluteSize.Y`).
+- Medido: win 880×457; cards 517×353 / 297×353 (bases 676/676); `Request this game`/`Close`/`Join the Discord` todos com base 656 e altura 42; folga até a base do card 20/20; sobra passo 3 → botão 76 px (é o espaço que empurra o botão para a base).
+- Nenhuma linha, texto ou botão novo; lógica de Request this game / Close / Copy / Join the Discord intocada.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

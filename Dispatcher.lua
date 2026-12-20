@@ -531,15 +531,23 @@ local function showNotice(mode)
     -- CARD DIREITO: comunidade / Discord (empilhado; altura igualada ao card esquerdo no fim)
     local rightCard = frame({
         Name = "CommunityCard", Position = UDim2.new(0, 537, 0, 0), Size = UDim2.new(0, 297, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content,
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content,
     })
     round(rightCard, 10)
     outline(rightCard, COL.Stroke, 0, 1)
     gradient(rightCard, 115, WHITE, rgb(199, 199, 199))
     pad(rightCard, 20, 24, 20, 24)
-    list(rightCard, "Vertical", 16, "Left", "Top")
 
-    local discordHeader = frame({ Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 1, Parent = rightCard })
+    -- Pilha do conteúdo (cabeçalho, texto e passos). O botão NÃO entra nessa pilha: fica
+    -- ancorado na base do card (mesmo UIPadding de 20 px embaixo do card esquerdo), para a
+    -- base dos três botões (Request this game / Close / Join the Discord) ficar na mesma linha.
+    local rightStack = frame({
+        Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Parent = rightCard,
+    })
+    list(rightStack, "Vertical", 16, "Left", "Top")
+
+    local discordHeader = frame({ Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 1, Parent = rightStack })
     list(discordHeader, "Horizontal", 12, "Left", "Center")
     local discordIconBox = frame({ Size = UDim2.fromOffset(44, 44), ClipsDescendants = true, Parent = discordHeader })
     round(discordIconBox, 22)
@@ -553,10 +561,10 @@ local function showNotice(mode)
         Text = "Want a script for your game?\nJoin the server and tell us which game\nyou'd like Frutuoso HUB to support.",
         TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
         AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),
-        LayoutOrder = 2, Parent = rightCard,
+        LayoutOrder = 2, Parent = rightStack,
     })
 
-    local steps = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = rightCard })
+    local steps = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = rightStack })
     list(steps, "Vertical", 12, "Left", "Top")
     local stepTexts = {
         "Join the Discord server",
@@ -573,11 +581,13 @@ local function showNotice(mode)
         label({ Text = text, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = row })
     end
 
-    -- botão logo abaixo dos passos (o UIListLayout do card dá o gap de 16 px)
+    -- botão ancorado na base do card: o UIPadding (20/24/20/24) posiciona a base 20 px acima
+    -- da borda inferior, igual aos botões do card esquerdo; 42 px de altura = mesma dos dois
     local btnJoin = button({
         Text = "Join the Discord", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0),
         BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
-        Size = UDim2.new(1, 0, 0, 42), LayoutOrder = 4, Parent = rightCard,
+        Size = UDim2.new(1, 0, 0, 42), Parent = rightCard,
     })
     round(btnJoin, 8)
     gradient(btnJoin, 90, WHITE, rgb(204, 204, 204))
