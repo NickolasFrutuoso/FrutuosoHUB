@@ -15,11 +15,20 @@ DEST="$BASE/FrutuosoHUB"
 
 mkdir -p "$DEST/games"
 
-for f in Loader.lua Dispatcher.lua Library.lua Example.lua; do
+for f in Loader.lua Dispatcher.lua Library.lua Example.lua UIKit.luau; do
     if [ -f "$REPO/$f" ]; then
         cp "$REPO/$f" "$DEST/$f"
     fi
 done
+
+if [ -d "$REPO/examples" ]; then
+    mkdir -p "$DEST/examples"
+    shopt -s nullglob
+    for f in "$REPO"/examples/*.luau; do
+        cp "$f" "$DEST/examples/"
+    done
+    shopt -u nullglob
+fi
 
 if [ -d "$REPO/games" ]; then
     shopt -s nullglob
