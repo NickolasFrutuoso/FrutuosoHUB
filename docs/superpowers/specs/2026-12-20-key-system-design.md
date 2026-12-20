@@ -209,6 +209,15 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Verificado ao vivo: 1x "Auto Attack (M1)" na aba Farm; toggles Display Island/Adaptive Size/Toggle Button refletem `Library.IslandEnabled/AdaptiveSize` ao clicar (true→false→true); checkbox claro = ON (0.91,0.91,0.925) vs escuro = OFF; Config mostra Interface/Theming/Themes/Configuration com todos os botões/dropdowns e sem corte/sobreposição de layout.
 - Observação: a aba Config do jogo usa os mesmos ids de opção do Example (`UIScale`, `AdaptiveSize`, `DisplayIsland`, `ToggleButton`, `WeatherSelect`, `BackgroundDim`, `DimAmount`, `ToggleButtonMode`, `MenuKeybind`), sem colidir com os ids do farm/bounties/progress/relics/teleport/player.
 
+## Ajustes 21 (2026-12-20): Auto Bounties respeita a seleção do farm e desliga de verdade
+- Bugs: (1) o `bountyTick` aceitava a oferta de maior gold (Titan, 4300) e chamava `selectTarget(mob)` mesmo com o jogador farmando Bandit -> trocava o alvo sozinho; (2) ao desmarcar "Auto Bounties" o `bountyTick` parava, mas o farm continuava rodando no mob que o bounty tinha selecionado (e a seleção do usuário já tinha sido sobrescrita).
+- Correções:
+  - `setBountyAuto(v)` (declarado antes da UI; toggle e `Configure{bountyAuto}` passam por ele, `S.bounty.silent` evita dupla chamada no `SetValue`): ao desligar, se `S.bounty.autoSet` (bounties escolheram o alvo), restaura a seleção anterior (`prevSel/prevTarget/prevRunning`), limpa alvo/hop/badTargets, para o farm se ele não estava rodando antes, atualiza as linhas e o Status. Ao desligar também limpa `activeKey`.
+  - `bountyTick`: com seleção manual do usuário (`hasSelection()` e `not autoSet`), **nunca** troca o alvo — só aceita ofertas de mobs selecionados, e só mantém o farm rodando se o mob do bounty ativo estiver entre os selecionados (senão ignora e deixa o bounty ativo expirar). Sem seleção manual, considera ofertas de qualquer mob e, quando há bounty ativo, assume o farm (`autoSet = true`, snapshot `prevSel/prevTarget/prevRunning`) seguindo o mob do bounty.
+  - `toggleTarget` / `Configure{targets}` / `Select{targets}`: clique/definição manual zera `S.bounty.autoSet` (o usuário reassume a seleção).
+  - `Accept` agora lê a resposta: se vier mensagem (ex.: "TooFar"/"Stand next to the board...") guarda em `S.bounty.lastMsg` e espaça para 8 s; `Status` expõe `bountyAutoSet` e `bountyLastMsg`.
+- Medido ao vivo: `{targets={'Bandit'}, bountyAuto=true}` 12–22 s → alvos vistos só `Bandit`, seleção `[Bandit]`, 11–28 abates, bounty ativo (Titan) intacto e ignorado; desligar → seleção continua `[Bandit]`, farm segue. Sem seleção + `bountyAuto=true` → `autoSet=true`, `sel=[Titan]`, farm em Titan; desligar → `sel=[]`, `run=false`, `status=Idle`. (Cliques manuais do usuário no cliente durante os testes apareceram como flips do toggle no trace — não era o script.)
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

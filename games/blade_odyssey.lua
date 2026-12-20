@@ -140,7 +140,9 @@ local S = {
     nextHold = 0,
     nextUI = 0,
     -- bounties
-    bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil },
+    bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil,
+        autoSet = false, prevSel = nil, prevTarget = nil, prevRunning = false, silent = false, lastMsg = "",
+        skipKey = nil, skipUntil = 0 },
     -- quests / passes
     quests = { auto = false, next = 0, last = "", goldenClaimed = 0 },
     -- traits
@@ -167,7 +169,7 @@ local S = {
 local ROWS = {}
 local MOB_NAMES, BOSS_NAMES = {}, {}
 local ui = {}
-local selectTarget, toggleTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog
+local selectTarget, toggleTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog, setBountyAuto
 local getNetWorth -- forward
 
 --// ===================== BODY / MOVEMENT =====================
@@ -652,6 +654,8 @@ end
 -- Multi-select: clicking a mob/boss row toggles it in the selection.
 toggleTarget = function(name)
     if not name or not ROWS[name] then return false end
+    -- user clicked a row: the selection is manual again (Auto Bounties no longer owns it)
+    S.bounty.autoSet = false
     if S.selected[name] then
         S.selected[name] = nil
     else
@@ -1519,7 +1523,10 @@ local BountyBox = BountyTab:AddLeftGroupbox("Auto Bounties", "scroll")
 ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
     Text = "Auto Bounties (accept, farm and claim)",
     Default = false,
-    Callback = function(v) S.bounty.auto = v == true end,
+    Callback = function(v)
+        if S.bounty.silent then return end
+        setBountyAuto(v)
+    end,
 })
 local bountyKeys = {}
 for _, b in ipairs(BOUNTIES) do bountyKeys[#bountyKeys + 1] = tostring(b.Key or b.Mob) end
@@ -2064,6 +2071,54 @@ local function bountyAllowed(key)
     return not (S.bounty.set[key] == true or S.bounty.set[tostring(key)] == true)
 end
 
+local function selectedMobSet()
+    -- mob names currently selected by the user (boss/mob rows)
+    local set = {}
+    for nm in pairs(S.selected) do set[tostring(nm)] = true end
+    return set
+end
+
+local function hasSelection()
+    return next(S.selected) ~= nil
+end
+
+-- Turns Auto Bounties on/off. Turning it off gives the farm selection back to the user
+-- (if the bounties had picked the target, the previous selection/state is restored).
+setBountyAuto = function(v)
+    v = v == true
+    if S.bounty.auto == v then return end
+    S.bounty.auto = v
+    S.bounty.next = 0
+    if not v then
+        S.bounty.activeKey = nil
+        if S.bounty.autoSet then
+            S.bounty.autoSet = false
+            releaseMotion()
+            if S.holdOn then
+                pcall(function() Hold.setAuto(false) end)
+                S.holdOn = false
+            end
+            resetFarmProgress()
+            local prev = {}
+            for nm in pairs(S.bounty.prevSel or {}) do prev[nm] = true end
+            S.selected = prev
+            S.selectedTarget = S.bounty.prevTarget
+            if not S.selectedTarget or not S.selected[S.selectedTarget] then
+                S.selectedTarget = next(S.selected)
+            end
+            refreshRows()
+            if S.bounty.prevRunning == false and S.running then
+                setRunning(false)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+            end
+            S.status = S.running and (hasSelection() and "Searching target" or "Select a target") or "Idle"
+            S.reason = ""
+            pcall(updateLabels)
+        end
+        S.bounty.prevSel, S.bounty.prevTarget, S.bounty.prevRunning = nil, nil, false
+    end
+end
+
 local function bountyTick()
     if not S.bounty.auto or os.clock() < S.bounty.next then return end
     S.bounty.next = os.clock() + 2.5
@@ -2072,7 +2127,8 @@ local function bountyTick()
     S.bounty.data = b
     local active = type(b.Active) == "table" and b.Active or nil
     if active and (active.Key or active.Mob) then
-        S.bounty.activeKey = active.Key or active.Mob
+        local activeKey = active.Key or active.Mob
+        S.bounty.activeKey = activeKey
         local done = active.Complete == true
             or (active.Progress and active.Goal and tonumber(active.Progress) >= tonumber(active.Goal))
         if done then
@@ -2080,30 +2136,74 @@ local function bountyTick()
             if okc then S.bounty.done += 1 end
             S.bounty.next = os.clock() + 1.5
         else
-            local mob = bountyMobName(active.Key or active.Mob)
+            local mob = bountyMobName(activeKey)
             if ROWS[mob] then
-                if S.selectedTarget ~= mob then selectTarget(mob, true) end
-                if not S.running then
-                    setRunning(true)
-                    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+                if S.bounty.autoSet then
+                    -- bounties own the selection: keep following the active bounty mob
+                    if S.selectedTarget ~= mob then
+                        S.selected = { [mob] = true }
+                        S.selectedTarget = mob
+                        releaseMotion()
+                        resetFarmProgress()
+                        S.status = S.running and "Searching target" or "Ready"
+                        S.reason = mob
+                        refreshRows()
+                        pcall(updateLabels)
+                    end
+                    if not S.running then
+                        setRunning(true)
+                        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+                    end
+                elseif not hasSelection() then
+                    -- nothing selected by the user: take over the farm for this bounty
+                    S.bounty.prevSel = {}
+                    S.bounty.prevTarget = nil
+                    S.bounty.prevRunning = S.running
+                    S.bounty.autoSet = true
+                    selectTarget(mob, true)
+                    if not S.running then
+                        setRunning(true)
+                        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+                    end
+                elseif S.selected[mob] then
+                    -- the user already selected this mob: just keep the farm running
+                    if not S.running then
+                        setRunning(true)
+                        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+                    end
                 end
+                -- else: the user selected other mobs -> never hijack the farm target
             end
         end
     else
         S.bounty.activeKey = nil
         local offers = b.Offers or {}
+        local picked = selectedMobSet()
+        local manual = hasSelection() and not S.bounty.autoSet
         local bestIdx, bestGold
         for i, off in ipairs(offers) do
             local key = type(off) == "table" and (off.Key or off.Mob) or off
             local cfg = BOUNTY_BY_KEY[key]
-            local gold = cfg and tonumber(cfg.Gold) or 0
-            if cfg and bountyAllowed(key) and (not bestGold or gold > bestGold) then
-                bestIdx, bestGold = i, gold
+            if cfg and bountyAllowed(key) then
+                local mob = tostring(cfg.Mob or cfg.Name or key)
+                -- with a manual selection only offers for the selected mob(s) are taken
+                if (not manual) or picked[mob] then
+                    local gold = tonumber(cfg.Gold) or 0
+                    if not bestGold or gold > bestGold then
+                        bestIdx, bestGold = i, gold
+                    end
+                end
             end
         end
         if bestIdx then
-            local okA = inv(Remotes.BountyRequest, "Accept", bestIdx)
-            if okA then S.bounty.next = os.clock() + 1.5 end
+            local okA, resA = inv(Remotes.BountyRequest, "Accept", bestIdx)
+            if type(resA) == "string" then
+                S.bounty.lastMsg = resA
+                if resA:lower():find("far") then S.bounty.next = os.clock() + 8 end
+            else
+                S.bounty.lastMsg = ""
+                if okA then S.bounty.next = os.clock() + 1.5 end
+            end
         end
     end
 end
@@ -2501,6 +2601,8 @@ local function statusTable()
         goldPerHour = S.tracker.goldPerHour,
         race = tostring(statValue("Race") or ""),
         bountyAuto = S.bounty.auto,
+        bountyAutoSet = S.bounty.autoSet,
+        bountyLastMsg = S.bounty.lastMsg,
         bountyActive = S.bounty.activeKey,
         questsAuto = S.quests.auto,
         traitAuto = S.trait.auto,
@@ -2534,6 +2636,7 @@ control.OnInvoke = function(action, data)
         return { mobs = MOBS, bosses = BOSSES, bounties = BOUNTIES }
     elseif action == "Select" then
         if type(data) == "table" and data.targets then
+            S.bounty.autoSet = false
             S.selected = {}
             for _, nm in ipairs(data.targets) do
                 if ROWS[nm] then S.selected[nm] = true end
@@ -2566,6 +2669,7 @@ control.OnInvoke = function(action, data)
         return true
     elseif action == "Configure" and type(data) == "table" then
         if type(data.targets) == "table" then
+            S.bounty.autoSet = false
             S.selected = {}
             for _, nm in ipairs(data.targets) do
                 if ROWS[nm] then S.selected[nm] = true end
@@ -2605,8 +2709,10 @@ control.OnInvoke = function(action, data)
             pcall(function() if ui.travelToggle then ui.travelToggle:SetValue(S.autoTravel) end end)
         end
         if data.bountyAuto ~= nil then
-            S.bounty.auto = data.bountyAuto == true
-            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(S.bounty.auto) end end)
+            S.bounty.silent = true
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(data.bountyAuto == true) end end)
+            S.bounty.silent = false
+            setBountyAuto(data.bountyAuto == true)
         end
         if data.questsAuto ~= nil then
             S.quests.auto = data.questsAuto == true
