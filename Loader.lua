@@ -1,7 +1,9 @@
 --[[
     Frutuoso HUB — Loader / Key System
     ============================================================================
-    Tela "Frutuoso | Loader": janela 880x627 centralizada, overlay 55%, BuilderSans.
+    Tela "Frutuoso | Loader": janela 880 px de largura com altura automática (header
+    60 + Home + rodapé 52), centralizada, overlay 55%, BuilderSans. Sem barra de abas:
+    a Home é a única tela.
 
     Tudo que é do jogo/cliente é lido em tempo de execução: nome e ícone do jogo
     (GetProductInfo + universeId), Place ID, usuário/avatar, executor e versão.
@@ -230,7 +232,6 @@ end
 local State = {
     loading = false,
     masked = false,
-    tab = "Home",
     playIntro = true,
     showUsername = true,
     consoleOpen = false,
@@ -503,61 +504,22 @@ label({ Text = BRAND.HubName, TextSize = 13, FontFace = FONT_MED, TextColor3 = C
 frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 1, Parent = footerLeft })
 label({ Text = BRAND.HubUrl, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = footerLeft })
 
-local btnFooterDiscord = button({
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -12, 0.5, 0),
-    Size = UDim2.new(0, 0, 0, 32),
-    AutomaticSize = Enum.AutomaticSize.X,
-    BackgroundTransparency = 0,
-    BackgroundColor3 = COL.Pill,
-    Text = BRAND.DiscordInvite,
+-- Versão no canto direito do rodapé (texto simples, sem fundo/borda/clique)
+label({
+    Name = "VersionLabel",
+    Text = "v0.1",
     TextSize = 13,
-    FontFace = FONT_MED,
-    TextColor3 = COL.Muted,
+    FontFace = FONT_REG,
+    TextColor3 = COL.Dim,
+    AutomaticSize = AUTO_XY,
+    Size = UDim2.new(0, 0, 0, 0),
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -20, 0.5, 0),
+    TextXAlignment = Enum.TextXAlignment.Right,
     Parent = footer,
 })
-round(btnFooterDiscord, 8)
-outline(btnFooterDiscord, COL.Stroke, 0, 1)
-pad(btnFooterDiscord, 0, 12, 0, 12)
-new("UIScale", { Scale = 1, Parent = btnFooterDiscord })
 
--- Barra de abas ----------------------------------------------------------------
-local tabBar = frame({ Name = "TabBar", Position = UDim2.new(0, 0, 0, 60), Size = UDim2.new(1, 0, 0, 46), Parent = win })
-frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = tabBar })
-
-local tabScroll = new("ScrollingFrame", {
-    Position = UDim2.new(0, 20, 0, 0),
-    Size = UDim2.new(1, -40, 1, 0),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ClipsDescendants = true,
-    ScrollBarThickness = 0,
-    CanvasSize = UDim2.fromOffset(0, 0),
-    AutomaticCanvasSize = Enum.AutomaticSize.X,
-    Parent = tabBar,
-})
-list(tabScroll, "Horizontal", 24, "Left", "Center")
-
-local Pages = {}
-local TabButtons = {}
-
-local function addTabButton(name, order)
-    local btn = button({
-        Size = UDim2.new(0, 0, 1, 0),
-        AutomaticSize = Enum.AutomaticSize.X,
-        Text = "",
-        TextSize = 8,
-        TextColor3 = COL.Invisible,
-        LayoutOrder = order,
-        Parent = tabScroll,
-    })
-    local inner = frame({ AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(0, 0, 0, 0), AutomaticSize = AUTO_XY, Parent = btn })
-    list(inner, "Horizontal", 8, "Left", "Center")
-    local lbl = label({ Text = name, TextSize = 14, FontFace = FONT_MED, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = inner })
-    local underline = frame({ AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = COL.Light, BackgroundTransparency = 1, Parent = btn })
-    TabButtons[name] = { button = btn, label = lbl, underline = underline }
-    return btn
-end
+-- HOME --------------------------------------------------------------------------
 
 -- Habilidades de UI (definidas antes do wiring) ------------------------------
 local function pressFx(btn, target)
@@ -590,22 +552,17 @@ local function hoverText(btn, normal, hover)
     conn(btn.MouseLeave, function() TweenService:Create(btn, ti, { TextColor3 = normal }):Play() end)
 end
 
--- HOME --------------------------------------------------------------------------
-local homePage = new("ScrollingFrame", {
+-- HOME (única tela: sem barra de abas, começa logo abaixo do header) -----------------
+local homePage = frame({
     Name = "HomePage",
-    Position = UDim2.new(0, 0, 0, 106),
-    Size = UDim2.new(1, 0, 1, -158),
+    Position = UDim2.new(0, 0, 0, 60),
+    Size = UDim2.new(1, 0, 0, 0),
+    AutomaticSize = Enum.AutomaticSize.Y,
     BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ClipsDescendants = true,
-    ScrollBarThickness = 3,
-    CanvasSize = UDim2.new(0, 0, 0, 469),
-    AutomaticCanvasSize = Enum.AutomaticSize.None,
     Parent = win,
 })
 pad(homePage, 16, 16, 16, 16)
 list(homePage, "Vertical", 12, "Left", "Top")
-Pages.Home = homePage
 
 local homeRow = frame({ Name = "Columns", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = homePage })
 list(homeRow, "Horizontal", 12, "Left", "Top")
@@ -631,7 +588,6 @@ label({ Text = gameTitle, TextSize = 22, FontFace = FONT_BOLD, TextColor3 = COL.
 local gamePills = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameInfo })
 list(gamePills, "Horizontal", 6, "Left", "Top")
 pill({ LayoutOrder = 1, Parent = gamePills }, BRAND.HubName, COL.Muted)
-pill({ LayoutOrder = 2, Parent = gamePills }, BRAND.HubUrl, COL.Muted)
 
 -- Card da key
 local keyCard = card(leftCol, { order = 2, gap = 10 })
@@ -730,6 +686,10 @@ local statusLabel = label({
     TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Light,
     AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 5, Parent = keyCard,
 })
+
+-- Espaçador invisível: alinhado em tempo de execução para o card da key terminar
+-- na mesma altura do card da coluna direita (Session).
+local keySpacer = frame({ Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, LayoutOrder = 6, Parent = keyCard })
 
 -- Atalho ENTER
 local shortcutRow = frame({ Size = UDim2.new(1, 0, 0, 24), LayoutOrder = 2, Parent = homePage })
@@ -841,7 +801,6 @@ local purchasePage = new("ScrollingFrame", {
 })
 pad(purchasePage, 16, 16, 16, 16)
 list(purchasePage, "Vertical", 12, "Left", "Top")
-Pages.Purchase = purchasePage
 
 local purchaseTitleWrap = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = purchasePage })
 list(purchaseTitleWrap, "Vertical", 6, "Left", "Top")
@@ -894,70 +853,6 @@ local purchaseNote = label({
     LayoutOrder = 9, Parent = purchasePage,
 })
 label({ Text = BRAND.Copyright, TextSize = 12, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 10, Parent = purchasePage })
-
--- SETTINGS -------------------------------------------------------------------------
-local settingsPage = new("ScrollingFrame", {
-    Name = "SettingsPage",
-    Visible = false,
-    Position = UDim2.new(0, 0, 0, 106),
-    Size = UDim2.new(1, 0, 1, -158),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ClipsDescendants = true,
-    ScrollBarThickness = 3,
-    CanvasSize = UDim2.fromOffset(0, 0),
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    Parent = win,
-})
-pad(settingsPage, 16, 16, 16, 16)
-list(settingsPage, "Vertical", 8, "Left", "Top")
-Pages.Settings = settingsPage
-
-local function addToggleRow(page, order, text, defaultValue, onChanged)
-    local row = button({
-        Size = UDim2.new(1, 0, 0, 52),
-        BackgroundTransparency = 0, BackgroundColor3 = COL.Card,
-        Text = "", TextSize = 8, TextColor3 = COL.Invisible,
-        LayoutOrder = order, Parent = page,
-    })
-    round(row, 8)
-    outline(row, COL.Stroke, 0, 1)
-    label({ Text = text, TextSize = 14, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 16, 0.5, 0), Parent = row })
-    local track = frame({ AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(40, 22), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, Parent = row })
-    round(track, 11)
-    local knob = frame({ AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 21, 0.5, 0), Size = UDim2.fromOffset(16, 16), BackgroundTransparency = 0, BackgroundColor3 = COL.Window, Parent = track })
-    round(knob, 8)
-
-    local toggle = { value = defaultValue, row = row, track = track, knob = knob }
-
-    function toggle:Apply(animate)
-        local on = self.value == true
-        if animate then
-            local ti = TweenInfo.new(0.14, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-            TweenService:Create(self.knob, ti, { Position = on and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0), BackgroundColor3 = on and COL.Window or COL.Muted }):Play()
-            TweenService:Create(self.track, ti, { BackgroundColor3 = on and COL.Light or COL.Pill }):Play()
-        else
-            self.knob.Position = on and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
-            self.knob.BackgroundColor3 = on and COL.Window or COL.Muted
-            self.track.BackgroundColor3 = on and COL.Light or COL.Pill
-        end
-    end
-
-    function toggle:Set(value, animate)
-        self.value = value == true
-        self:Apply(animate)
-        if onChanged then onChanged(self.value) end
-    end
-
-    toggle:Apply(false)
-
-    local ti = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-    conn(row.MouseEnter, function() TweenService:Create(row, ti, { BackgroundColor3 = rgb(25, 25, 25) }):Play() end)
-    conn(row.MouseLeave, function() TweenService:Create(row, ti, { BackgroundColor3 = COL.Card }):Play() end)
-    conn(row.MouseButton1Click, function() toggle:Set(not toggle.value, true) end)
-
-    return toggle
-end
 
 -- CONSOLE -------------------------------------------------------------------------
 local console = new("CanvasGroup", {
@@ -1155,19 +1050,6 @@ local function applyUsername()
     end
 end
 
-local function selectTab(name)
-    if not Pages[name] then return end
-    State.tab = name
-    for tabName, page in pairs(Pages) do
-        page.Visible = tabName == name
-    end
-    for tabName, data in pairs(TabButtons) do
-        local active = tabName == name
-        data.label.TextColor3 = active and COL.Light or COL.Dim
-        data.underline.BackgroundTransparency = active and 0 or 1
-    end
-end
-
 local loadingAnim -- tween da barrinha indeterminada
 local function startLoadingAnim()
     progressFill.Position = UDim2.new(-0.35, 0, 0, 0)
@@ -1231,6 +1113,117 @@ local function setConsole(open)
             if not State.consoleOpen then console.Visible = false end
         end)
     end
+end
+
+-- INTRO DE CARREGAMENTO (mostrada depois que a key é aceita) -------------------------
+local intro, introSpin, introFill, introFillTween, introStatus
+
+local INTRO_W, INTRO_H = 320, 184
+
+local function destroyIntro()
+    if introSpin then
+        pcall(function() introSpin:Cancel() end)
+        introSpin = nil
+    end
+    if introFillTween then
+        pcall(function() introFillTween:Cancel() end)
+        introFillTween = nil
+    end
+    if intro then
+        pcall(function() intro:Destroy() end)
+        intro = nil
+    end
+    introFill, introStatus = nil, nil
+end
+
+-- monta a intro (card escuro arredondado no centro: anel girando + logo "F" + barra + status)
+local function introOpen()
+    destroyIntro()
+    intro = new("CanvasGroup", {
+        Name = "LoadIntro",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        Size = UDim2.fromOffset(INTRO_W, INTRO_H),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        GroupTransparency = 1,
+        ZIndex = 5,
+        Parent = gui,
+    })
+
+    local bg = frame({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Window, ZIndex = 5, Parent = intro })
+    round(bg, 14)
+    gradient(bg, 90, WHITE, rgb(140, 140, 140))
+    outline(bg, COL.Stroke, 0, 1)
+
+    -- anel fino girando ao redor da logo (arco = UIGradient no UIStroke com transparência nas pontas)
+    local ring = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 26), Size = UDim2.fromOffset(84, 84), BackgroundTransparency = 1, ZIndex = 5, Parent = intro })
+    round(ring, 42)
+    local ringStroke = outline(ring, COL.Light, 0, 2)
+    local ringGradient = new("UIGradient", {
+        Color = ColorSequence.new(COL.Light),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Rotation = 0,
+        Parent = ringStroke,
+    })
+
+    -- logo "F" (a mesma imagem do card do Discord), dentro de um círculo
+    local logoBox = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 42), Size = UDim2.fromOffset(52, 52), ClipsDescendants = true, ZIndex = 5, Parent = intro })
+    round(logoBox, 26)
+    new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = BRAND.DiscordLogo, ScaleType = Enum.ScaleType.Crop, ZIndex = 5, Parent = logoBox })
+
+    -- barra de progresso (200x6): fundo escuro + preenchimento na cor de destaque (COL.Light)
+    local track = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 126), Size = UDim2.fromOffset(200, 6), BackgroundTransparency = 0, BackgroundColor3 = COL.Input, ClipsDescendants = true, ZIndex = 5, Parent = intro })
+    round(track, 3)
+    outline(track, COL.Stroke, 0, 1)
+    introFill = frame({ Size = UDim2.new(0, 0, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, ZIndex = 5, Parent = track })
+    round(introFill, 3)
+
+    introStatus = label({ Text = "Checking key...", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, Size = UDim2.new(1, -40, 0, 16), Position = UDim2.new(0, 20, 0, 144), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5, Parent = intro })
+
+    -- giro contínuo do arco (tween em loop no Rotation do gradiente; cancelado em destroyIntro)
+    introSpin = TweenService:Create(ringGradient, TweenInfo.new(0.9, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 })
+    introSpin:Play()
+
+    -- interface principal some (fade out) e a intro aparece (fade in)
+    TweenService:Create(win, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
+    intro.Visible = true
+    TweenService:Create(intro, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+end
+
+local function introSetStage(text, progress)
+    if not intro or not intro.Parent then return end
+    if text and introStatus then introStatus.Text = text end
+    if progress and introFill then
+        if introFillTween then introFillTween:Cancel() end
+        if progress <= 0 then
+            introFill.Size = UDim2.new(0, 0, 1, 0)
+        else
+            introFillTween = TweenService:Create(introFill, TweenInfo.new(0.3, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = UDim2.new(math.clamp(progress, 0, 1), 0, 1, 0) })
+            introFillTween:Play()
+        end
+    end
+end
+
+local function introClose()
+    if not intro or not intro.Parent then
+        destroyIntro()
+        return
+    end
+    local body = intro
+    TweenService:Create(body, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
+    task.delay(0.24, function()
+        if intro == body then destroyIntro() end
+    end)
+end
+
+local function restoreMainWindow()
+    if not win or not win.Parent then return end
+    TweenService:Create(win, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
 end
 
 -- Checagem remota de keys ---------------------------------------------------------
@@ -1339,37 +1332,56 @@ local function startLoad()
             return
         end
 
-        -- 2) key ok → baixa e executa o Dispatcher (intermediário que escolhe o script pelo PlaceId)
+        -- 2) key ok → intro de carregamento → baixa e executa o Dispatcher (intermediário que escolhe o script pelo PlaceId)
         log("key accepted")
         setBadge("Key valid", COL.Light)
         setStatus("Key accepted. Loading script…", COL.Light)
         saveKey(key)
+        stopLoadingAnim()
 
+        -- intro: a interface principal faz fade out e a intro aparece no centro
+        introOpen()
+        introSetStage("Checking key...", 0.18)
+        task.wait(0.22)
+        introSetStage("Verifying game...", 0.36)
+        task.wait(0.22)
+
+        introSetStage("Fetching script...", 0.55)
         local okLib, body = httpGetRetry(CONFIG.DispatcherUrl .. "?t=" .. tostring(os.time()), 3)
         if not okLib then
             State.loading = false
-            stopLoadingAnim()
             log("dispatcher download failed: " .. tostring(body))
+            introClose()
+            restoreMainWindow()
             setBadge("Invalid key", COL.Error)
             setStatus("Load failed. Try again.", COL.Error)
             return
         end
 
+        introSetStage("Loading script...", 0.82)
+        task.wait(0.18)
         local chunk, compileErr = loadstring(body, "=FrutuosoDispatcher")
         if not chunk then
             State.loading = false
-            stopLoadingAnim()
             log("compile error: " .. shortText(compileErr, 120))
+            introClose()
+            restoreMainWindow()
             setStatus("Load failed. Try again.", COL.Error)
             return
         end
 
-        setStatus("Running script…", COL.Light)
+        -- conclui a intro (fade out + destroy) e só então executa o script do jogo
+        introSetStage("Done", 1)
+        task.wait(0.28)
+        introClose()
+        task.wait(0.24)
+        destroyIntro()
+
         local okRun, runErr = xpcall(chunk, debug.traceback)
         if not okRun then
             State.loading = false
-            stopLoadingAnim()
             log("runtime error: " .. shortText(runErr, 140))
+            restoreMainWindow()
             setStatus("Script error: " .. shortText(runErr, 60), COL.Error)
             return
         end
@@ -1385,23 +1397,7 @@ end
 -- ============================================================================
 -- WIRING
 -- ============================================================================
-addTabButton("Home", 1)
--- NÃO USAR POR ENQUANTO: aba de pagamento (Purchase) desativada a pedido do dono.
--- A página já está construída abaixo (purchasePage); basta descomentar a linha para reativar.
--- addTabButton("Purchase", 2)
-addTabButton("Settings", 3)
-
-for tabName, data in pairs(TabButtons) do
-    local name = tabName
-    local info = data
-    conn(info.button.MouseButton1Click, function() selectTab(name) end)
-    conn(info.button.MouseEnter, function()
-        if State.tab ~= name then info.label.TextColor3 = COL.Soft end
-    end)
-    conn(info.button.MouseLeave, function()
-        if State.tab ~= name then info.label.TextColor3 = COL.Dim end
-    end)
-end
+-- (barra de abas removida: a Home é a única tela do loader)
 
 conn(inputCatcher.MouseButton1Click, function()
     textBox:CaptureFocus()
@@ -1446,11 +1442,6 @@ pressFx(btnGetKey, 0.97)
 conn(btnLoad.MouseButton1Click, startLoad)
 hoverBg(btnLoad, COL.Light, rgb(222, 222, 222))
 pressFx(btnLoad, 0.97)
-
-conn(btnFooterDiscord.MouseButton1Click, copyDiscordInvite)
-hoverBg(btnFooterDiscord, COL.Pill, rgb(35, 35, 35), btnFooterDiscord:FindFirstChildOfClass("UIStroke"))
-hoverText(btnFooterDiscord, COL.Muted, COL.Light)
-pressFx(btnFooterDiscord, 0.96)
 
 conn(btnJoin.MouseButton1Click, copyDiscordInvite)
 hoverBg(btnJoin, COL.Light, rgb(222, 222, 222))
@@ -1523,16 +1514,6 @@ end)
 hoverBg(btnConfirmClose, COL.Light, rgb(222, 222, 222))
 pressFx(btnConfirmClose, 0.97)
 
-local togglePlayIntro = addToggleRow(settingsPage, 1, "Play Intro", State.playIntro, function(value)
-    State.playIntro = value
-    savePrefs()
-end)
-local toggleShowUsername = addToggleRow(settingsPage, 2, "Show Username", State.showUsername, function(value)
-    State.showUsername = value
-    applyUsername()
-    savePrefs()
-end)
-
 conn(UserInputService.InputBegan, function(input, gameProcessed)
     if not gui or not gui.Parent then return end
     if input.KeyCode == CONFIG.ConsoleKey then
@@ -1556,9 +1537,27 @@ if savedKey ~= "" then
 end
 refreshMask()
 applyUsername()
-togglePlayIntro:Apply(false)
-toggleShowUsername:Apply(false)
-selectTab("Home")
+
+-- Ajuste de layout: alinha a base das duas colunas (o card da key cresce até a coluna
+-- direita) e faz a janela terminar logo abaixo da dica "ENTER Load script", com o
+-- rodapé colado nela. O AbsoluteSize só fecha depois dos primeiros frames (medição das
+-- fontes), então reaplicamos enquanto a altura da Home mudar (~1,5 s).
+task.spawn(function()
+    local appliedH = -1
+    local deadline = os.clock() + 1.5
+    while win.Parent and os.clock() < deadline do
+        task.wait(0.04)
+        local diff = rightCol.AbsoluteSize.Y - leftCol.AbsoluteSize.Y
+        if diff > 1 then
+            keySpacer.Size = UDim2.new(1, 0, 0, keySpacer.AbsoluteSize.Y + diff)
+        end
+        local homeH = homePage.AbsoluteSize.Y
+        if homeH > 0 and homeH ~= appliedH then
+            appliedH = homeH
+            win.Size = UDim2.fromOffset(880, 60 + homeH + 52)
+        end
+    end
+end)
 
 -- Intro (Play Intro)
 if State.playIntro then
@@ -1576,7 +1575,6 @@ log("loader ready · " .. executorText)
 -- API para teste/controle externo (getter, nunca uma table com Unload no genv)
 getgenv().FrutuosoLoaderGetAPI = function()
     return {
-        SelectTab = selectTab,
         SetConsole = setConsole,
         StartLoad = startLoad,
     }
