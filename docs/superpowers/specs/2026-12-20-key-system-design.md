@@ -144,6 +144,12 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - `Get a key`: ao clicar copia o link (inalterado) e dispara a animação "Copied Link": texto vira `Copied Link`, `UIScale` pulsa 1.06 → 1 (Quint 0,24 s) e, após 1,4 s, o texto volta para `Get a key` (token `getKeyToken` evita reset de um clique anterior atropelar o mais novo).
 - Testado ao vivo: `ON` verde (126,201,155), sem label de status; `Get a key` → texto `Copied Link` com pulso e volta após 1,6 s; key inválida → botão volta a `Load script`/`Active=true` e badge `Invalid key` mantendo `Key status` `ON`.
 
+## Ajustes 13 (2026-12-20): tela de aviso do Dispatcher sem rodapé, sem selo e botão junto aos passos
+- Removidos do `FrutuosoNotice`: o rodapé inteiro (`footer`, divisória, `footerLeft` + label `Frutuoso HUB`, label `Supported games load automatically`) e o selo do cabeçalho (`connBadge`, `onlineDot`, label `Connected`) — o X ficou sozinho em `Position (1, -22, 0.5, 0)`.
+- `content` virou `Frame` com `AutomaticSize.Y` (Sem `Size (1,0,1,-112)`) e `pad(content, 21, 23, 23, 23)`: 23 px embaixo = mesmo padding das laterais (as laterais dessa tela são 23). A janela agora fecha em `win.Size = (880, 60 + 21 + leftH + 23)` → 880×457 (era 880×508 com rodapé de 52).
+- Card direito: removido o `rightSpacer`; `btnJoin` passou a `LayoutOrder = 4`, logo abaixo dos passos (gap 16 do UIListLayout → 20 px medidos do texto do passo 3 até o botão). O loop pós-layout continua igualando `rightCard` à altura de `leftCard` (353), então a sobra (~76 px) fica como padding no pé do card do Discord.
+- Medido: win 880×457; cards 517×353 e 297×353, bases 676/676; folga cards→janela 23 = laterais 23; topo 21; sem `Footer` e sem labels `Connected`. Fluxo local (placeId forçado p/ não suportado) e Dispatcher não tocam na Home do Loader.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

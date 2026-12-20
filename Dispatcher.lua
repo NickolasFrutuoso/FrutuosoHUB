@@ -361,20 +361,7 @@ local function showNotice(mode)
     frame({ Size = UDim2.new(0, 1, 0, 16), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = titleRow })
     label({ Text = BRAND.Kind, TextSize = 14, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = titleRow })
 
-    -- selo "Connected" (ponto verde = conexão ativa)
-    local connBadge = frame({
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -66, 0.5, 0),
-        Size = UDim2.new(0, 0, 0, 22), AutomaticSize = Enum.AutomaticSize.X,
-        BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = header,
-    })
-    round(connBadge, 11)
-    outline(connBadge, COL.Stroke, 0, 1)
-    pad(connBadge, 4, 10, 4, 8)
-    list(connBadge, "Horizontal", 6, "Left", "Center")
-    local onlineDot = frame({ Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0, BackgroundColor3 = rgb(126, 201, 155), Parent = connBadge })
-    round(onlineDot, 3)
-    label({ Text = "Connected", TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = connBadge })
-
+    -- (selo do cabeçalho removido: o X fica sozinho no canto direito do header)
     local btnClose = button({
         Name = "CloseButton", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -22, 0.5, 0),
         Size = UDim2.fromOffset(31, 31), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = header,
@@ -401,21 +388,11 @@ local function showNotice(mode)
         end)
     end
 
-    -- Rodapé ---------------------------------------------------------------------
-    local footer = frame({ Name = "Footer", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 52), Parent = win })
-    frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = footer })
-    local footerLeft = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), Parent = footer })
-    list(footerLeft, "Horizontal", 10, "Left", "Center")
-    label({ Text = BRAND.HubName, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = footerLeft })
-    label({
-        Text = "Supported games load automatically", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim,
-        AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -22, 0.5, 0), Parent = footer,
-    })
+    -- (rodapé removido: a janela termina logo abaixo dos cards)
 
     -- Conteúdo (cards absolutos, iguais à referência) ---------------------------------
-    local content = frame({ Name = "Content", Position = UDim2.new(0, 0, 0, 60), Size = UDim2.new(1, 0, 1, -112), Parent = win })
-    pad(content, 21, 23, 22, 23)
+    local content = frame({ Name = "Content", Position = UDim2.new(0, 0, 0, 60), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = win })
+    pad(content, 21, 23, 23, 23) -- 23 embaixo = mesmo padding das laterais
 
     local unsupported = mode ~= "unavailable"
     local badgeText = unsupported and "Unsupported game" or "Script unavailable"
@@ -596,13 +573,11 @@ local function showNotice(mode)
         label({ Text = text, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = row })
     end
 
-    -- espaçador invisível: empurra o botão do Discord para a base do card (alinhado ao card esquerdo)
-    local rightSpacer = frame({ Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, LayoutOrder = 4, Parent = rightCard })
-
+    -- botão logo abaixo dos passos (o UIListLayout do card dá o gap de 16 px)
     local btnJoin = button({
         Text = "Join the Discord", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
         BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
-        Size = UDim2.new(1, 0, 0, 42), LayoutOrder = 5, Parent = rightCard,
+        Size = UDim2.new(1, 0, 0, 42), LayoutOrder = 4, Parent = rightCard,
     })
     round(btnJoin, 8)
     gradient(btnJoin, 90, WHITE, rgb(204, 204, 204))
@@ -625,10 +600,11 @@ local function showNotice(mode)
     conn(btnJoin.MouseButton1Click, function() copyDiscord(btnJoin, "Join the Discord") end)
     conn(btnRequest.MouseButton1Click, function() copyDiscord(btnRequest, "Request this game") end)
 
-    -- Ajuste pós-layout: card direito com a mesma altura do esquerdo, botão do Discord na base
-    -- e altura da janela adaptada ao conteúdo (header 60 + padding 21/22 + cards + footer 52).
-    -- O AbsoluteSize do AutomaticSize só fecha depois dos primeiros frames (medição das fontes),
-    -- por isso reaplicamos o ajuste enquanto a altura do card esquerdo mudar (~1,2 s).
+    -- Ajuste pós-layout: o card direito (297 px) assume a mesma altura do esquerdo (o mais
+    -- alto); o botão "Join the Discord" fica logo abaixo dos passos (gap 16 do UIListLayout)
+    -- e a sobra vira padding no pé do card. A janela termina 23 px abaixo dos cards (mesmo
+    -- padding das laterais), sem rodapé. O AbsoluteSize do AutomaticSize só fecha depois dos
+    -- primeiros frames (medição das fontes), por isso reaplicamos (~1,2 s).
     task.spawn(function()
         local appliedH = -1
         local deadline = os.clock() + 1.2
@@ -639,11 +615,7 @@ local function showNotice(mode)
                 appliedH = leftH
                 rightCard.AutomaticSize = Enum.AutomaticSize.None
                 rightCard.Size = UDim2.new(0, 297, 0, leftH)
-                win.Size = UDim2.fromOffset(880, 60 + 21 + leftH + 22 + 52)
-                -- espaçador: empurra o botão do Discord para a base do card (mesma folga de 20 px)
-                local target = rightCard.AbsolutePosition.Y + leftH - 20
-                local newSpacer = math.max(0, rightSpacer.AbsoluteSize.Y + (target - (btnJoin.AbsolutePosition.Y + btnJoin.AbsoluteSize.Y)))
-                rightSpacer.Size = UDim2.new(1, 0, 0, newSpacer)
+                win.Size = UDim2.fromOffset(880, 60 + 21 + leftH + 23)
             end
         end
     end)
