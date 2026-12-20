@@ -88,6 +88,12 @@ local S = {
     lastHP = nil,
     stuckAt = 0,
     waitingSince = nil,
+    badTargets = {},          -- [model] = os.clock() + 15 (alvos travados ignorados pelo findAliveTarget)
+    stuckLogged = false,
+    folderOrder = { "Mobs", "ClientMobs" }, -- prioridade de pasta (definida pelos logs de diagnostico)
+    repositionEps = 0,        -- teste (b) do M1: nao reposiciona o root se ja estiver a < eps do destino
+    reholdOnSwitch = false,   -- teste (c) do M1: Hold.setAuto(false) + true ao trocar de alvo
+    diagLog = {},             -- ultimas linhas de diagnostico (lidas pelo Status do controle)
     selectedTarget = nil,
     farmType = "Atrás",
     distance = 6,
@@ -421,25 +427,43 @@ local function findAnyModel(name)
     return nil
 end
 
+-- Detecta alvo morto mesmo quando o Health chega atrasado / o mob está em ragdoll de morte
+local function isTargetDead(model, humanoid)
+    if not model or not model.Parent or not humanoid or not humanoid.Parent then return true end
+    if humanoid.Health <= 0 then return true end
+    if humanoid:GetState() == Enum.HumanoidStateType.Dead then return true end
+    if model:GetAttribute("Dead") or model:GetAttribute("DeadTag") then return true end
+    if model:FindFirstChild("Dead") or model:FindFirstChild("DeadTag") then return true end
+    return false
+end
+
 local function findAliveTarget(name, origin)
     local best, bestH, bestR, bestD
     local ox, oz = 0, 0
     if origin then ox, oz = origin.X, origin.Z end
-    for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+    local now = os.clock()
+    -- Varre as pastas na ordem de prioridade (S.folderOrder): usa a primeira que tiver
+    -- um alvo vivo de verdade (fora da blacklist de travados).
+    for _, folderName in ipairs(S.folderOrder) do
         local folder = workspace:FindFirstChild(folderName)
         if folder then
+            local found = false
             for _, m in ipairs(folder:GetChildren()) do
                 if m.Name == name then
+                    local bad = S.badTargets[m]
+                    if bad and bad <= now then S.badTargets[m] = nil bad = nil end
                     local root, h = mobModelRoot(m)
-                    if root and h and h.Health > 0 then
+                    if root and h and not isTargetDead(m, h) and not bad then
                         local dx, dz = root.Position.X - ox, root.Position.Z - oz
                         local d = math.sqrt(dx * dx + dz * dz)
                         if not bestD or d < bestD then
                             best, bestH, bestR, bestD = m, h, root, d
+                            found = true
                         end
                     end
                 end
             end
+            if found then break end
         end
     end
     return best, bestH, bestR
@@ -589,6 +613,8 @@ selectTarget = function(name, silent)
     S.waitingSince = nil
     S.lastHP = nil
     S.stuckAt = os.clock()
+    S.stuckLogged = false
+    S.badTargets = {}
     S.status = S.running and "Procurando alvo" or "Pronto"
     S.reason = name
     refreshRows()
@@ -614,6 +640,8 @@ setRunning = function(v)
     S.waitingSince = nil
     S.lastHP = nil
     S.stuckAt = os.clock()
+    S.stuckLogged = false
+    S.badTargets = {}
         S.status = "Iniciando"
         S.reason = S.selectedTarget or ""
     else
@@ -698,14 +726,46 @@ local function hopTick(root)
     return true
 end
 
--- Detecta alvo morto mesmo quando o Health chega atrasado / o mob está em ragdoll de morte
-local function isTargetDead(model, humanoid)
-    if not model or not model.Parent or not humanoid or not humanoid.Parent then return true end
-    if humanoid.Health <= 0 then return true end
-    if humanoid:GetState() == Enum.HumanoidStateType.Dead then return true end
-    if model:GetAttribute("Dead") or model:GetAttribute("DeadTag") then return true end
-    if model:FindFirstChild("Dead") or model:FindFirstChild("DeadTag") then return true end
-    return false
+-- Quantos modelos com esse nome existem em cada pasta e quantos estao vivos
+local function folderStats(name)
+    local parts = {}
+    for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+        local folder = workspace:FindFirstChild(folderName)
+        local total, alive = 0, 0
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                if m.Name == name then
+                    total += 1
+                    local _, h = mobModelRoot(m)
+                    if h and not isTargetDead(m, h) then alive += 1 end
+                end
+            end
+        end
+        parts[#parts + 1] = string.format("%s %d/%d vivos", folderName, alive, total)
+    end
+    return table.concat(parts, " . ")
+end
+
+-- Log de travada: alvo, estado, tool, hold, distancia, pastas. Guarda em S.diagLog e no console.
+local function diagStuck(model, hum, tr, proot)
+    local ch = P.Character
+    local tool = ch and ch:FindFirstChildOfClass("Tool")
+    local parentName = tostring(model.Parent and model.Parent.Name or "?")
+    local dist = (proot and tr) and (proot.Position - tr.Position).Magnitude or -1
+    local okH, isAuto = pcall(function() return Hold.isAuto() end)
+    local line = string.format("[Frutuoso Farm][diag] %s (%s) hp=%s/%s state=%s tool=%s holdOn=%s isAuto=%s dist=%.1f cfgDist=%.0f cfgAltura=%.0f | %s",
+        tostring(model.Name), parentName,
+        tostring(math.floor(hum.Health)), tostring(math.floor(hum.MaxHealth)),
+        tostring(hum:GetState()):gsub("Enum%.HumanoidStateType%.", ""),
+        tool and tool.Name or "NENHUMA", tostring(S.holdOn), tostring(okH and isAuto),
+        dist, S.distance, S.height, folderStats(model.Name))
+    print(line)
+    S.reason = string.format("travado %s[%s] hp=%d tool=%s hold=%s auto=%s d=%.1f",
+        tostring(model.Name), parentName, math.floor(hum.Health), tool and tool.Name or "NENHUMA",
+        tostring(S.holdOn), tostring(okH and isAuto), dist)
+    S.diagLog[#S.diagLog + 1] = string.format("%.2f %s", os.clock(), line)
+    while #S.diagLog > 40 do table.remove(S.diagLog, 1) end
+    return dist
 end
 
 local function farmStep()
@@ -752,22 +812,43 @@ local function farmStep()
         releaseMotion()
     end
 
-    -- Watchdog: se o HP do alvo não muda por 3 s (HP replicando atrasado ou alvo travado),
-    -- solta o alvo e deixa o loop procurar outro em vez de ficar colado nele.
+    -- Watchdog: HP do alvo sem mudar. Em 1,5 s registra o diagnostico e, se estiver
+    -- colado no alvo com o M1 ligado, poe o modelo na blacklist (15 s) e solta;
+    -- em 3 s solta de qualquer forma.
     if S.targetModel and S.targetHum and S.targetHum.Parent then
         local hp = S.targetHum.Health
         if S.lastHP == nil or hp ~= S.lastHP then
             S.lastHP = hp
             S.stuckAt = os.clock()
-        elseif os.clock() - S.stuckAt > 3 then
-            S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
-            S.lastHP = nil
-            S.stuckAt = os.clock()
-            S.hop.next = 0
-            releaseMotion()
-            S.status = "Alvo travado"
-            S.reason = name
-            return
+            S.stuckLogged = false
+        else
+            local stuck = os.clock() - S.stuckAt
+            if stuck > 1.5 and not S.stuckLogged then
+                S.stuckLogged = true
+                local _, _, proot = body()
+                local tr = S.targetRoot
+                local dist = diagStuck(S.targetModel, S.targetHum, tr, proot)
+                if S.holdOn and dist <= S.distance + 3 then
+                    S.badTargets[S.targetModel] = os.clock() + 15
+                    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+                    S.lastHP = nil
+                    S.stuckAt = os.clock()
+                    S.hop.next = 0
+                    releaseMotion()
+                    S.status = "Alvo travado"
+                    return
+                end
+            end
+            if stuck > 3 then
+                S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+                S.lastHP = nil
+                S.stuckAt = os.clock()
+                S.stuckLogged = false
+                S.hop.next = 0
+                releaseMotion()
+                S.status = "Alvo travado"
+                return
+            end
         end
     end
 
@@ -780,6 +861,14 @@ local function farmStep()
             S.lastHP = nil
             S.stuckAt = os.clock()
             S.waitingSince = nil
+            S.stuckLogged = false
+            if S.reholdOnSwitch then
+                -- teste (c): re-arma o hold na troca de alvo
+                pcall(function() Hold.setAuto(false) end)
+                task.wait(0.05)
+                pcall(function() Hold.setAuto(true) end)
+                S.holdOn = true
+            end
         else
             releaseMotion()
             -- Sem mob vivo: primeiro pula entre os spawners da ilha (o mob nasce perto
@@ -873,6 +962,8 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
         dest = base:PointToWorldSpace(Vector3.new(0, 0, S.distance)) + Vector3.new(0, heightCorrection + S.height, 0)
         look = tr.Position
     end
+    -- teste (b): se ja esta colado no destino, nao reescreve o CFrame todo quadro
+    if S.repositionEps > 0 and (root.Position - dest).Magnitude < S.repositionEps then return end
     placeCharacter(root, dest, look)
 end))
 
@@ -1890,6 +1981,13 @@ local function statusTable()
         bountyData = S.bounty.data,
         relicData = S.relic.data,
         traitData = S.trait.data,
+        diagLog = S.diagLog,
+        badTargets = (function()
+            local n = 0
+            local now = os.clock()
+            for _, exp in pairs(S.badTargets) do if exp > now then n += 1 end end
+            return n
+        end)(),
     }
 end
 
@@ -1961,6 +2059,16 @@ control.OnInvoke = function(action, data)
             S.relic.auto = data.relicAuto == true
             S.relic.next = 0
             pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(S.relic.auto) end end)
+        end
+        if data.repositionEps ~= nil then
+            S.repositionEps = tonumber(data.repositionEps) or 0
+        end
+        if type(data.folderOrder) == "table" then
+            S.folderOrder = data.folderOrder
+            S.badTargets = {}
+        end
+        if data.reholdOnSwitch ~= nil then
+            S.reholdOnSwitch = data.reholdOnSwitch == true
         end
         if data.espMobs ~= nil then
             S.esp.mobs = data.espMobs == true

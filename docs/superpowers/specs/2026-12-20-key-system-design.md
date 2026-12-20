@@ -175,6 +175,15 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - (Da rodada anterior, mantido) hop entre `Workspace.Spawners.<Ilha>` do mob a cada 0,55 s quando não há alvo vivo; Auto M1 não é mais desligado no abate.
 - Medido ao vivo (Redmane, 45 s): 6 abates, intervalos 5.3 / 5.8 / 9.5 / 5.3 / 9.2 s, +630 gold; o watchdog disparou 1x ("Alvo travado" 6.36 s) e reacertou o alvo em 0.1 s; hold manteve `true` na troca de alvo (antes ficava `false` e rearmava a 1 s). Sem erros no console.
 
+## Ajustes 17 (2026-12-20): farm — alvo fantasma em ClientMobs (causa raiz), blacklist + diagnóstico
+- CAUSA RAIZ: `Workspace.ClientMobs` são cópias client-side dos mobs (sempre "vivas": 10/10, 13/13) que NÃO perdem HP quando atacadas. Quando todo Redmane real de `Mobs` estava morto, `findAliveTarget` escolhia o fantasma mais próximo de ClientMobs e ficava colado 12-18 s com HP 198000.
+- `S.folderOrder = { "Mobs", "ClientMobs" }`: `findAliveTarget` varre as pastas nessa ordem e usa a primeira que tiver alvo vivo (fora da blacklist); ClientMobs só como fallback. `isTargetDead` movido para antes de `findAliveTarget` e usado lá também.
+- Blacklist: `S.badTargets[model] = os.clock() + 15` quando HP não muda por 1,5 s com `S.holdOn` e dist <= `S.distance + 3`; `findAliveTarget` ignora e limpa expirados; limpa no `selectTarget` e no `setRunning`.
+- Diagnóstico: `diagStuck()` → `print("[Frutuoso Farm][diag] ...")` + `S.reason` + `S.diagLog` (exposto no `Status`), com nome, pasta, Health/MaxHealth, GetState(), tool, S.holdOn, Hold.isAuto(), distância 3D, S.distance/altura, e contagem viva/total por pasta (`folderStats`). Watchdog com `S.stuckLogged` (loga 1x por travada em 1,5 s; solta em 3 s).
+- PROVA (40 s forçado `folderOrder = {ClientMobs, Mobs}`): 0 abates, 21 logs, todos `Redmane (ClientMobs) hp=198000/198000 state=Running tool=Void Hunter holdOn=true isAuto=true dist=6.0 | Mobs 8-13/10-13 vivos . ClientMobs 13/13 vivos`.
+- Padrão (Mobs primeiro): 60 s → 35 abates, +1998 gold, intervalos 0,5-2,2 s (1 log fantasma de fallback); 30 s → 18 abates, +1170 gold, 2 logs fantasma.
+- Testes (a)(b)(c) do M1 (22 s cada, Mobs primeiro): base 18/25 s; dist=3 → 15 abates; repositionEps=0.5 → 13 abates + 2 diags; reholdOnSwitch=true → 15 abates — nada disso mudou o resultado (o M1 já acerta o alvo real a 6 studs com holdOn=true e tool equipada); ficaram como opções (`Configure{repositionEps=, reholdOnSwitch=, folderOrder=}`) com padrão 0/false/{Mobs,ClientMobs}.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.
