@@ -1462,14 +1462,14 @@ ui.m1Toggle = FarmBox:AddToggle("AutoM1", {
     Callback = function(v) setAutoM1(v, "m1") end,
 })
 ui.travelToggle = FarmBox:AddToggle("AutoTravel", {
-    Text = "Travel to target island",
+    Text = "Auto Travel",
     Default = true,
     Callback = function(v) S.autoTravel = v == true end,
 })
 
 local WeaponBox = FarmTab:AddRightGroupbox("Weapons & Skills", "swords")
 ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
-    Text = "Weapon (equip on select)",
+    Text = "Weapon",
     Values = { "—" },
     Default = 1,
     Searchable = true,
@@ -1480,7 +1480,7 @@ ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
     end,
 })
 WeaponBox:AddButton({
-    Text = "Refresh weapons & skills",
+    Text = "Refresh",
     Func = function()
         refreshWeapons()
         S.weapon.message = "refreshed"
@@ -1520,7 +1520,7 @@ ui.weaponInfoLabel = WeaponBox:AddLabel("Weapon: —")
 local BountyTab = Window:AddTab("Bounties", "scroll")
 local BountyBox = BountyTab:AddLeftGroupbox("Auto Bounties", "scroll")
 ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
-    Text = "Auto Bounties (accept, farm and claim)",
+    Text = "Auto Bounties",
     Default = false,
     Callback = function(v)
         if S.bounty.silent then return end
@@ -1554,7 +1554,7 @@ ui.bountyActiveLabel = BountyBox:AddLabel("Active: —")
 ui.bountyOffersLabel = BountyBox:AddLabel("Offers: —")
 ui.bountyInfoLabel = BountyBox:AddLabel("Completed: —")
 BountyBox:AddButton({
-    Text = "Refresh offers",
+    Text = "Refresh",
     Func = function()
         S.bounty.next = 0
         local ok, b = inv(Remotes.BountyRequest, "Get")
@@ -1567,7 +1567,7 @@ BountyBox:AddButton({
 
 local QuestsBox = BountyTab:AddRightGroupbox("Golden Quests & Passes", "scroll")
 ui.questsToggle = QuestsBox:AddToggle("AutoQuests", {
-    Text = "Auto claim (Golden / Battle Pass)",
+    Text = "Auto Claim",
     Default = false,
     Callback = function(v) S.quests.auto = v == true; S.quests.next = 0 end,
 })
@@ -1628,7 +1628,7 @@ end
 local TraitsBox = ProgTab:AddLeftGroupbox("Traits", "bar-chart-3")
 ui.traitInfoLabel = TraitsBox:AddLabel("Crystals: — · Pity: —")
 ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
-    Text = "Equipped weapon / power / fruit",
+    Text = "Item",
     Values = { "—" },
     Default = 1,
     Searchable = true,
@@ -1639,7 +1639,7 @@ ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
     end,
 })
 ui.traitKeepDropdown = TraitsBox:AddDropdown("TraitKeep", {
-    Text = "Stop when rolled (keep)",
+    Text = "Keep Traits",
     Values = TRAIT_LABELS,
     Default = 1,
     Multi = true,
@@ -1661,13 +1661,13 @@ do
     end
 end
 ui.traitAutoToggle = TraitsBox:AddToggle("TraitAuto", {
-    Text = "Auto reroll (1 Trait Crystal + 2500 gold, at the Trait Altar)",
+    Text = "Auto Reroll",
     Default = false,
     Callback = function(v) S.trait.auto = v == true; S.trait.next = 0; S.trait.lastTp = 0 end,
 })
 ui.traitStatusLabel = TraitsBox:AddLabel("Trait: —")
 TraitsBox:AddButton({
-    Text = "Reroll once now (goes to the Trait Altar)",
+    Text = "Reroll Once",
     Func = function()
         task.spawn(function()
             if not traitAtAltar(false) then
@@ -1699,7 +1699,7 @@ TraitsBox:AddButton({
 local RacesBox = ProgTab:AddRightGroupbox("Races", "crown")
 ui.raceInfoLabel = RacesBox:AddLabel("Race: — · Essences: —")
 ui.raceDropdown = RacesBox:AddDropdown("RaceTarget", {
-    Text = "Target races (stops when one is reached)",
+    Text = "Target Races",
     Values = { "—" },
     Default = 1,
     Multi = true,
@@ -1720,13 +1720,13 @@ ui.raceDropdown = RacesBox:AddDropdown("RaceTarget", {
     end,
 })
 ui.raceAutoToggle = RacesBox:AddToggle("RaceAuto", {
-    Text = "Auto roll until a target race (1 Essence of Rebirth)",
+    Text = "Auto Roll",
     Default = false,
     Callback = function(v) S.race.auto = v == true; S.race.next = 0 end,
 })
 ui.raceStatusLabel = RacesBox:AddLabel("Status: —")
 RacesBox:AddButton({
-    Text = "Change directly to target race (game price)",
+    Text = "Change Race",
     Func = function()
         if S.race.target == "" or S.race.target == "—" then return end
         local ok, res, err = inv(Remotes.RequestRaceChange, S.race.target)
@@ -1738,15 +1738,19 @@ RacesBox:AddButton({
 local RelicTab = Window:AddTab("Relics", "skull")
 local RelicBox = RelicTab:AddLeftGroupbox("Void Dealer", "skull")
 ui.relicToggle = RelicBox:AddToggle("RelicAuto", {
-    Text = "Auto buy relics (go to dealer, Buy offers)",
+    Text = "Auto Buy Relics",
     Default = false,
     Callback = function(v) S.relic.auto = v == true; S.relic.next = 0; S.relic.lastTp = 0 end,
 })
 ui.relicInfoLabel = RelicBox:AddLabel("Traces: — · Rotation: —")
 ui.relicStatusLabel = RelicBox:AddLabel("Status: —")
 ui.relicStockLabel = RelicBox:AddLabel("Stock: —")
+ui.relicStockLines = {}
+for _ = 1, 5 do
+    ui.relicStockLines[#ui.relicStockLines + 1] = RelicBox:AddLabel("")
+end
 RelicBox:AddButton({
-    Text = "Refresh stock",
+    Text = "Refresh",
     Func = function()
         local ok, d = inv(Remotes.VoidDealerRequest, "Get")
         if ok and type(d) == "table" then
@@ -1756,7 +1760,7 @@ RelicBox:AddButton({
     end,
 })
 RelicBox:AddButton({
-    Text = "Open ready relics",
+    Text = "Open Relics",
     Func = function()
         local ok, d = inv(Remotes.VoidDealerRequest, "Get")
         if not (ok and type(d) == "table") then return end
@@ -1778,7 +1782,7 @@ RelicBox:AddButton({
 local FishTab = Window:AddTab("Fishing", "fish")
 local FishBox = FishTab:AddLeftGroupbox("Auto Fish", "fish")
 ui.fishAutoToggle = FishBox:AddToggle("FishAuto", {
-    Text = "Auto Fish (instant E at the Fish Pond, Floating Village)",
+    Text = "Auto Fish",
     Default = false,
     Callback = function(v)
         if S.fish.silent then return end
@@ -1797,12 +1801,12 @@ ui.fishAutoToggle = FishBox:AddToggle("FishAuto", {
     end,
 })
 ui.fishSellToggle = FishBox:AddToggle("FishAutoSell", {
-    Text = "Auto sell all fish at the Fisherman",
+    Text = "Auto Sell Fish",
     Default = true,
     Callback = function(v) S.fish.sell = v == true end,
 })
 ui.fishLimitSlider = FishBox:AddSlider("FishSellAt", {
-    Text = "Sell when bag reaches",
+    Text = "Sell At",
     Default = 100,
     Min = 10,
     Max = 200,
@@ -1812,7 +1816,7 @@ ui.fishLimitSlider = FishBox:AddSlider("FishSellAt", {
 ui.fishBagLabel = FishBox:AddLabel("Fish in bag: —")
 ui.fishStatusLabel = FishBox:AddLabel("Status: —")
 FishBox:AddButton({
-    Text = "Sell all fish now (goes to the Fisherman)",
+    Text = "Sell Now",
     Func = function()
         task.spawn(function()
             local ok, err = pcall(fishSellNowFn)
@@ -1835,7 +1839,7 @@ ui.islandDropdown = IslandsBox:AddDropdown("IslandSelect", {
 })
 ui.tpStatusLabel = IslandsBox:AddLabel("Status: —")
 IslandsBox:AddButton({
-    Text = "Teleport to island",
+    Text = "Teleport",
     Func = function()
         local name = tostring(dropdownValue(ui.islandDropdown, islandNames[1]) or islandNames[1])
         local portals = workspace:FindFirstChild("Portals")
@@ -1874,7 +1878,7 @@ do
     if #npcNames == 0 then npcNames = { "Trait Altar" } end
 end
 ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
-    Text = "NPC / station",
+    Text = "NPC",
     Values = npcNames,
     Default = 1,
     Searchable = true,
@@ -2930,7 +2934,18 @@ local function refreshInfo()
             stockParts[#stockParts + 1] = string.format("%s (%d Traces)%s", tostring(st.Item), tonumber(st.Price) or 0, st.Bought and " [bought]" or "")
         end
         if ui.relicStockLabel then
-            ui.relicStockLabel:SetText("Stock: " .. (#stockParts > 0 and table.concat(stockParts, " · ") or "—"))
+            ui.relicStockLabel:SetText(#stockParts > 0 and "Stock:" or "Stock: —")
+        end
+        if ui.relicStockLines then
+            for i, lbl in ipairs(ui.relicStockLines) do
+                local line = stockParts[i]
+                if line then
+                    lbl:SetText(line)
+                    if not lbl.Visible then lbl:SetVisible(true) end
+                elseif lbl.Visible then
+                    lbl:SetVisible(false)
+                end
+            end
         end
         if ui.relicStatusLabel then
             ui.relicStatusLabel:SetText("Status: " .. (S.relic.message ~= "" and S.relic.message or "—"))
