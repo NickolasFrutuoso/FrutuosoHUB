@@ -5,6 +5,13 @@
     + Home; a janela termina 16 px abaixo dos cards), centralizada, overlay 55%,
     BuilderSans. Sem barra de abas e sem rodapé: a Home é a única tela.
 
+    Fluxo: ao executar o loader roda a intro de abertura (anel girando + barra +
+    etapas: Initializing / Detecting executor / Identifying game / Loading session /
+    Building interface). A Home é montada durante a última etapa (invisível) e
+    aparece com fade in quando a intro termina (runIntro(onFinished)). "Load script"
+    (ou ENTER) só valida a key e carrega o script — sem intro nesse momento; o
+    próprio botão mostra "Checking..." e fica desabilitado até terminar.
+
     Tudo que é do jogo/cliente é lido em tempo de execução: nome e ícone do jogo
     (GetProductInfo + universeId), Place ID, usuário/avatar, executor e versão.
     Os dados fixos de marca (logo, links, Discord) ficam na tabela BRAND abaixo.
@@ -236,6 +243,7 @@ local State = {
     playIntro = true,
     showUsername = true,
     consoleOpen = false,
+    homeReady = false, -- true quando a intro de abertura termina e a Home aparece
 }
 
 local function canUseFiles()
@@ -302,8 +310,14 @@ local function conn(signal, fn)
     return c
 end
 
+-- Controle da intro de abertura: cancelada se o loader for fechado no meio dela
+local introCancelled = false
+local destroyIntro -- atribuída no módulo da intro (logo abaixo)
+
 local gui
 local function cleanup()
+    introCancelled = true
+    if destroyIntro then pcall(destroyIntro) end
     for _, c in ipairs(CONNECTIONS) do
         pcall(function() c:Disconnect() end)
     end
@@ -335,7 +349,15 @@ getgenv().__FrutuosoLoaderCleanup = cleanup
 -- Executor e versão: lidos do próprio executor em tempo de execução
 -- (identifyexecutor() devolve nome e versão; getexecutorversion()/getexecutorname() são fallback)
 local executorName, executorVersion = nil, nil
-do
+local executorText = "Unknown"
+local containerText = (gethui() and uiParent == gethui()) and "Hidden" or "PlayerGui"
+local gameTitle = BRAND.GameTitle
+local gameIconUrl = BRAND.GameIcon
+
+-- Etapa "Detecting executor...": lê executor/versão do próprio executor
+-- (identifyexecutor() devolve nome e versão; getexecutorversion()/getexecutorname() são fallback)
+local function detectExecutor()
+    executorName, executorVersion = nil, nil
     local okId, idName, idVersion = pcall(identifyexecutor)
     if okId then
         if type(idName) == "string" and #idName > 0 then executorName = idName end
@@ -349,17 +371,16 @@ do
         local okN, n = pcall(getexecutorname)
         if okN and type(n) == "string" and #n > 0 then executorName = n end
     end
+    if not executorName then executorName = "Unknown" end
+    executorText = executorVersion and (executorName .. " " .. executorVersion) or executorName
 end
-if not executorName then executorName = "Unknown" end
-local executorText = executorVersion and (executorName .. " " .. executorVersion) or executorName
-local containerText = (gethui() and uiParent == gethui()) and "Hidden" or "PlayerGui"
 
--- Nome e ícone do jogo são lidos em tempo de execução: funciona em qualquer jogo.
--- Ordem: nome = MarketplaceService:GetProductInfo(PlaceId).Name (mesma fonte do Loader original);
+-- Etapa "Identifying game...": nome e ícone do jogo, lidos em tempo de execução.
+-- Ordem: nome = MarketplaceService:GetProductInfo(PlaceId).Name;
 --        ícone = rbxthumb GameIcon com o universeId da API de universos do Roblox.
-local gameTitle = nil -- preenchido abaixo; fallback final é game.Name / BRAND.GameTitle
-local gameIconUrl = BRAND.GameIcon -- fallback (só usado se a API do Roblox falhar)
-do
+local function detectGame()
+    gameTitle = nil
+    gameIconUrl = BRAND.GameIcon
     -- 1) nome do jogo (PlaceId atual)
     local okInfo, info = pcall(function()
         return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
@@ -402,6 +423,11 @@ do
     end
 end
 
+-- Etapa "Loading session...": container (Hidden/PlayerGui) e dados da sessão
+local function loadSession()
+    containerText = (gethui() and uiParent == gethui()) and "Hidden" or "PlayerGui"
+end
+
 -- ============================================================================
 -- CONSTRUÇÃO DA UI
 -- ============================================================================
@@ -424,6 +450,155 @@ local overlay = frame({
     Parent = gui,
 })
 
+local buildHome           -- definida mais abaixo (etapa "Building interface..." da intro)
+local homeWin, homeScale  -- janela Home + UIScale, usadas no revealHome
+
+-- ============================================================================
+-- INTRO DE ABERTURA (roda assim que o loader é executado; a Home é montada no fim)
+-- ============================================================================
+local intro, introSpin, introFill, introFillTween, introStatus
+local INTRO_W, INTRO_H = 320, 184
+
+destroyIntro = function()
+    if introSpin then
+        pcall(function() introSpin:Cancel() end)
+        introSpin = nil
+    end
+    if introFillTween then
+        pcall(function() introFillTween:Cancel() end)
+        introFillTween = nil
+    end
+    if intro then
+        pcall(function() intro:Destroy() end)
+        intro = nil
+    end
+    introFill, introStatus = nil, nil
+end
+
+-- card escuro central: anel girando + logo "F" + barra + status + botão X
+local function introBuild()
+    intro = new("CanvasGroup", {
+        Name = "LoadIntro",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        Size = UDim2.fromOffset(INTRO_W, INTRO_H),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        GroupTransparency = 1,
+        ZIndex = 5,
+        Parent = gui,
+    })
+
+    local bg = frame({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Window, ZIndex = 5, Parent = intro })
+    round(bg, 14)
+    gradient(bg, 90, WHITE, rgb(140, 140, 140))
+    outline(bg, COL.Stroke, 0, 1)
+
+    -- anel fino girando ao redor da logo (arco = UIGradient no UIStroke com transparência nas pontas)
+    local ring = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 26), Size = UDim2.fromOffset(84, 84), BackgroundTransparency = 1, ZIndex = 5, Parent = intro })
+    round(ring, 42)
+    local ringStroke = outline(ring, COL.Light, 0, 2)
+    local ringGradient = new("UIGradient", {
+        Color = ColorSequence.new(COL.Light),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Rotation = 0,
+        Parent = ringStroke,
+    })
+
+    -- logo "F" (a mesma imagem do card do Discord), dentro de um círculo
+    local logoBox = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 42), Size = UDim2.fromOffset(52, 52), ClipsDescendants = true, ZIndex = 5, Parent = intro })
+    round(logoBox, 26)
+    new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = BRAND.DiscordLogo, ScaleType = Enum.ScaleType.Crop, ZIndex = 5, Parent = logoBox })
+
+    -- barra de progresso (200x6): fundo escuro + preenchimento na cor de destaque (COL.Light)
+    local track = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 126), Size = UDim2.fromOffset(200, 6), BackgroundTransparency = 0, BackgroundColor3 = COL.Input, ClipsDescendants = true, ZIndex = 5, Parent = intro })
+    round(track, 3)
+    outline(track, COL.Stroke, 0, 1)
+    introFill = frame({ Size = UDim2.new(0, 0, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, ZIndex = 5, Parent = track })
+    round(introFill, 3)
+
+    introStatus = label({ Text = "Initializing...", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, Size = UDim2.new(1, -40, 0, 16), Position = UDim2.new(0, 20, 0, 144), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5, Parent = intro })
+
+    -- botão X também durante a intro: fecha tudo e limpa as conexões
+    local introX = button({ Name = "IntroCloseButton", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10), Size = UDim2.fromOffset(26, 26), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, ZIndex = 5, Parent = intro })
+    round(introX, 6)
+    outline(introX, COL.Stroke, 0, 1)
+    frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(10, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Muted, Rotation = 45, ZIndex = 5, Parent = introX })
+    frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(10, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Muted, Rotation = -45, ZIndex = 5, Parent = introX })
+    conn(introX.MouseButton1Click, function() cleanup() end)
+
+    -- giro contínuo do arco (tween em loop no Rotation do gradiente; cancelado em destroyIntro)
+    introSpin = TweenService:Create(ringGradient, TweenInfo.new(0.9, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 })
+    introSpin:Play()
+end
+
+local function introSetStage(text, progress, duration)
+    if not intro or not intro.Parent then return end
+    if text and introStatus then introStatus.Text = text end
+    if progress and introFill then
+        if introFillTween then introFillTween:Cancel() end
+        introFillTween = TweenService:Create(introFill, TweenInfo.new(duration or 0.42, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = UDim2.new(math.clamp(progress, 0, 1), 0, 1, 0) })
+        introFillTween:Play()
+    end
+end
+
+-- Etapas da intro, cada uma com o trabalho real correspondente (protegido por pcall no runIntro)
+local INTRO_STEPS = {
+    { text = "Initializing...",       to = 0.20, work = function() end },
+    { text = "Detecting executor...", to = 0.40, work = detectExecutor },
+    { text = "Identifying game...",   to = 0.65, work = detectGame },
+    { text = "Loading session...",    to = 0.85, work = loadSession },
+    { text = "Building interface...", to = 1.00, work = function() buildHome() end },
+}
+
+-- Roda a intro; ao terminar chama onFinished (revela a Home). Só ela aparece até lá.
+local function runIntro(onFinished)
+    if not intro then return end
+    introCancelled = false
+    local tiIn = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    TweenService:Create(intro, tiIn, { GroupTransparency = 0 }):Play()
+    overlay.BackgroundTransparency = 1
+    TweenService:Create(overlay, tiIn, { BackgroundTransparency = 0.45 }):Play()
+
+    task.spawn(function()
+        local started = os.clock()
+        for _, step in ipairs(INTRO_STEPS) do
+            if introCancelled then return end
+            introSetStage(step.text, step.to, 0.42)
+            local t0 = os.clock()
+            local okWork, workErr = pcall(step.work) -- se uma etapa falhar (erro ao pegar info), só segue
+            if not okWork then warn("[Frutuoso Loader] etapa '" .. tostring(step.text) .. "' falhou: " .. tostring(workErr)) end
+            local remain = 0.40 - (os.clock() - t0)
+            if remain > 0 then task.wait(remain) end
+            if introCancelled then return end
+        end
+        -- duração mínima de 2 s no total (o trabalho real pode esticar um pouco, sem enrolar)
+        local elapsed = os.clock() - started
+        if elapsed < 2.0 then task.wait(2.0 - elapsed) end
+        if introCancelled then return end
+
+        -- fade out → destroy → revela a Home
+        local body = intro
+        if body and body.Parent then
+            TweenService:Create(body, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
+            task.wait(0.24)
+        end
+        if introCancelled then return end
+        destroyIntro()
+        if onFinished then pcall(onFinished) end
+    end)
+end
+
+introBuild()
+
+-- ============================================================================
+-- HOME (montada na etapa "Building interface..." da intro, invisível até o fim)
+-- ============================================================================
+buildHome = function()
 local win = new("CanvasGroup", {
     Name = "Window",
     AnchorPoint = Vector2.new(0.5, 0.5),
@@ -432,11 +607,15 @@ local win = new("CanvasGroup", {
     BackgroundTransparency = 1,
     BorderSizePixel = 0,
     ClipsDescendants = true,
+    Visible = false,          -- só aparece quando a intro termina (revealHome)
+    GroupTransparency = 1,
     Parent = gui,
 })
+homeWin = win
 round(win, 14)
 local winStroke = outline(win, COL.Stroke, 0, 1)
 local winScale = new("UIScale", { Scale = 1, Parent = win })
+homeScale = winScale
 
 local winBg = frame({
     Name = "Background",
@@ -650,15 +829,6 @@ local btnLoad = button({
 round(btnLoad, 8)
 gradient(btnLoad, 90, WHITE, rgb(204, 204, 204))
 new("UIScale", { Scale = 1, Parent = btnLoad })
-
-local progressTrack = frame({
-    Visible = false, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -6),
-    Size = UDim2.new(1, -28, 0, 2), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke,
-    ClipsDescendants = true, Parent = btnLoad,
-})
-round(progressTrack, 1)
-local progressFill = frame({ Position = UDim2.new(-0.35, 0, 0, 0), Size = UDim2.new(0.35, 0, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, Parent = progressTrack })
-round(progressFill, 1)
 
 local btnGetKey = button({
     Text = "Get a key", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Light,
@@ -1041,25 +1211,10 @@ local function applyUsername()
     end
 end
 
-local loadingAnim -- tween da barrinha indeterminada
-local function startLoadingAnim()
-    progressFill.Position = UDim2.new(-0.35, 0, 0, 0)
-    progressFill.Size = UDim2.new(0.35, 0, 1, 0)
-    progressTrack.Visible = true
-    if loadingAnim then loadingAnim:Cancel() end
-    loadingAnim = TweenService:Create(
-        progressFill,
-        TweenInfo.new(1.15, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut, -1),
-        { Position = UDim2.new(1, 0, 0, 0) }
-    )
-    loadingAnim:Play()
-end
-
-local function stopLoadingAnim()
-    if loadingAnim then loadingAnim:Cancel() loadingAnim = nil end
-    progressTrack.Visible = false
-    progressFill.Position = UDim2.new(-0.35, 0, 0, 0)
-    progressFill.Size = UDim2.new(0.35, 0, 1, 0)
+-- Feedback do "Load script": só o próprio botão (texto "Checking..." e desabilitado até terminar)
+local function setLoadButton(busy, text)
+    btnLoad.Active = not busy
+    btnLoad.Text = busy and (text or "Checking...") or "Load script"
 end
 
 local function copyToClipboard(text)
@@ -1104,117 +1259,6 @@ local function setConsole(open)
             if not State.consoleOpen then console.Visible = false end
         end)
     end
-end
-
--- INTRO DE CARREGAMENTO (mostrada depois que a key é aceita) -------------------------
-local intro, introSpin, introFill, introFillTween, introStatus
-
-local INTRO_W, INTRO_H = 320, 184
-
-local function destroyIntro()
-    if introSpin then
-        pcall(function() introSpin:Cancel() end)
-        introSpin = nil
-    end
-    if introFillTween then
-        pcall(function() introFillTween:Cancel() end)
-        introFillTween = nil
-    end
-    if intro then
-        pcall(function() intro:Destroy() end)
-        intro = nil
-    end
-    introFill, introStatus = nil, nil
-end
-
--- monta a intro (card escuro arredondado no centro: anel girando + logo "F" + barra + status)
-local function introOpen()
-    destroyIntro()
-    intro = new("CanvasGroup", {
-        Name = "LoadIntro",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.fromOffset(INTRO_W, INTRO_H),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        GroupTransparency = 1,
-        ZIndex = 5,
-        Parent = gui,
-    })
-
-    local bg = frame({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Window, ZIndex = 5, Parent = intro })
-    round(bg, 14)
-    gradient(bg, 90, WHITE, rgb(140, 140, 140))
-    outline(bg, COL.Stroke, 0, 1)
-
-    -- anel fino girando ao redor da logo (arco = UIGradient no UIStroke com transparência nas pontas)
-    local ring = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 26), Size = UDim2.fromOffset(84, 84), BackgroundTransparency = 1, ZIndex = 5, Parent = intro })
-    round(ring, 42)
-    local ringStroke = outline(ring, COL.Light, 0, 2)
-    local ringGradient = new("UIGradient", {
-        Color = ColorSequence.new(COL.Light),
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.5, 0),
-            NumberSequenceKeypoint.new(1, 1),
-        }),
-        Rotation = 0,
-        Parent = ringStroke,
-    })
-
-    -- logo "F" (a mesma imagem do card do Discord), dentro de um círculo
-    local logoBox = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 42), Size = UDim2.fromOffset(52, 52), ClipsDescendants = true, ZIndex = 5, Parent = intro })
-    round(logoBox, 26)
-    new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = BRAND.DiscordLogo, ScaleType = Enum.ScaleType.Crop, ZIndex = 5, Parent = logoBox })
-
-    -- barra de progresso (200x6): fundo escuro + preenchimento na cor de destaque (COL.Light)
-    local track = frame({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 126), Size = UDim2.fromOffset(200, 6), BackgroundTransparency = 0, BackgroundColor3 = COL.Input, ClipsDescendants = true, ZIndex = 5, Parent = intro })
-    round(track, 3)
-    outline(track, COL.Stroke, 0, 1)
-    introFill = frame({ Size = UDim2.new(0, 0, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, ZIndex = 5, Parent = track })
-    round(introFill, 3)
-
-    introStatus = label({ Text = "Checking key...", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, Size = UDim2.new(1, -40, 0, 16), Position = UDim2.new(0, 20, 0, 144), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5, Parent = intro })
-
-    -- giro contínuo do arco (tween em loop no Rotation do gradiente; cancelado em destroyIntro)
-    introSpin = TweenService:Create(ringGradient, TweenInfo.new(0.9, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 })
-    introSpin:Play()
-
-    -- interface principal some (fade out) e a intro aparece (fade in)
-    TweenService:Create(win, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
-    intro.Visible = true
-    TweenService:Create(intro, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
-end
-
-local function introSetStage(text, progress)
-    if not intro or not intro.Parent then return end
-    if text and introStatus then introStatus.Text = text end
-    if progress and introFill then
-        if introFillTween then introFillTween:Cancel() end
-        if progress <= 0 then
-            introFill.Size = UDim2.new(0, 0, 1, 0)
-        else
-            introFillTween = TweenService:Create(introFill, TweenInfo.new(0.3, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = UDim2.new(math.clamp(progress, 0, 1), 0, 1, 0) })
-            introFillTween:Play()
-        end
-    end
-end
-
-local function introClose()
-    if not intro or not intro.Parent then
-        destroyIntro()
-        return
-    end
-    local body = intro
-    TweenService:Create(body, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
-    task.delay(0.24, function()
-        if intro == body then destroyIntro() end
-    end)
-end
-
-local function restoreMainWindow()
-    if not win or not win.Parent then return end
-    TweenService:Create(win, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
 end
 
 -- Checagem remota de keys ---------------------------------------------------------
@@ -1286,7 +1330,7 @@ local function shortText(s, limit)
 end
 
 local function startLoad()
-    if State.loading then return end
+    if State.loading or not State.homeReady then return end
     local key = normalizeKey(textBox.Text)
     if key == "" then
         setStatus("Paste your key first.", COL.Error)
@@ -1294,9 +1338,7 @@ local function startLoad()
         return
     end
     State.loading = true
-    setBadge("Checking…", COL.Muted)
-    setStatus("Checking key…", COL.Light)
-    startLoadingAnim()
+    setLoadButton(true, "Checking...")
     log("checking key " .. string.format("%.4s…", key))
 
     task.spawn(function()
@@ -1308,7 +1350,7 @@ local function startLoad()
         end)
         if not okList then
             State.loading = false
-            stopLoadingAnim()
+            setLoadButton(false)
             log("key check failed: " .. tostring(keySet))
             setBadge("Key required", COL.Muted)
             setKeyStatus("Not checked", COL.Muted)
@@ -1317,7 +1359,7 @@ local function startLoad()
         end
         if not keySet[key] then
             State.loading = false
-            stopLoadingAnim()
+            setLoadButton(false)
             log("key rejected")
             setBadge("Invalid key", COL.Error)
             setKeyStatus("Invalid", COL.Error)
@@ -1325,62 +1367,41 @@ local function startLoad()
             return
         end
 
-        -- 2) key ok → intro de carregamento (a janela principal some) → baixa e executa o script do jogo
+        -- 2) key ok → baixa e executa o script do jogo (sem intro aqui)
         log("key accepted")
         setBadge("Key valid", COL.Light)
         setKeyStatus("Valid", COL.Success)
         setStatus("Key accepted. Loading script…", COL.Light)
+        setLoadButton(true, "Loading...")
         saveKey(key)
-        stopLoadingAnim()
 
-        -- intro: a interface principal faz fade out e a intro aparece no centro
-        introOpen()
-        introSetStage("Checking key...", 0.18)
-        task.wait(0.32)
-        introSetStage("Verifying game...", 0.36)
-        task.wait(0.32)
-
-        introSetStage("Fetching script...", 0.55)
         local okLib, body = httpGetRetry(CONFIG.DispatcherUrl .. "?t=" .. tostring(os.time()), 3)
         if not okLib then
             State.loading = false
+            setLoadButton(false)
             log("dispatcher download failed: " .. tostring(body))
-            introClose()
-            restoreMainWindow()
             setBadge("Invalid key", COL.Error)
             setStatus("Load failed. Try again.", COL.Error)
             return
         end
 
-        introSetStage("Loading script...", 0.82)
-        task.wait(0.25)
         local chunk, compileErr = loadstring(body, "=FrutuosoDispatcher")
         if not chunk then
             State.loading = false
+            setLoadButton(false)
             log("compile error: " .. shortText(compileErr, 120))
-            introClose()
-            restoreMainWindow()
             setStatus("Load failed. Try again.", COL.Error)
             return
         end
 
-        -- executa o script do jogo (Dispatcher → script do PlaceId) com a intro ainda na tela
         local okRun, runErr = xpcall(chunk, debug.traceback)
         if not okRun then
             State.loading = false
+            setLoadButton(false)
             log("runtime error: " .. shortText(runErr, 140))
-            introClose()
-            restoreMainWindow()
             setStatus("Script error: " .. shortText(runErr, 60), COL.Error)
             return
         end
-
-        -- conclui a intro (Done → fade out → destroy) e fecha o loader
-        introSetStage("Done", 1)
-        task.wait(0.35)
-        introClose()
-        task.wait(0.24)
-        destroyIntro()
 
         log("dispatcher loaded")
         setStatus("Loaded.", COL.Light)
@@ -1555,17 +1576,6 @@ task.spawn(function()
     end
 end)
 
--- Intro (Play Intro)
-if State.playIntro then
-    winScale.Scale = 0.965
-    win.GroupTransparency = 1
-    overlay.BackgroundTransparency = 1
-    local ti = TweenInfo.new(0.34, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-    TweenService:Create(winScale, ti, { Scale = 1 }):Play()
-    TweenService:Create(win, ti, { GroupTransparency = 0 }):Play()
-    TweenService:Create(overlay, ti, { BackgroundTransparency = 0.45 }):Play()
-end
-
 log("loader ready · " .. executorText)
 
 -- API para teste/controle externo (getter, nunca uma table com Unload no genv)
@@ -1575,3 +1585,19 @@ getgenv().FrutuosoLoaderGetAPI = function()
         StartLoad = startLoad,
     }
 end
+end -- buildHome
+
+-- Revela a Home com fade in (chamado pelo runIntro quando a intro termina)
+local function revealHome()
+    if not homeWin or not homeWin.Parent then return end
+    State.homeReady = true
+    homeWin.GroupTransparency = 1
+    homeWin.Visible = true
+    if homeScale then homeScale.Scale = 0.965 end
+    local ti = TweenInfo.new(0.30, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    TweenService:Create(homeWin, ti, { GroupTransparency = 0 }):Play()
+    if homeScale then TweenService:Create(homeScale, ti, { Scale = 1 }):Play() end
+end
+
+-- Fluxo de abertura: mostra a intro e, ao terminar, revela a Home
+runIntro(revealHome)
