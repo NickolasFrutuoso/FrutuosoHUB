@@ -171,6 +171,35 @@ O BLADE ODYSSEY já está mapeado para `games/blade_odyssey.lua` (basta subir o 
 - Círculo flutuante: arraste com mouse/toque (limite de 6px entre clique e arraste) mantém o círculo dentro da tela e salva a posição em `Library.ToggleButtonPosition`.
 - O arquivo é um só: biblioteca + extras + ThemeManager + SaveManager.
 
+## BLADE ODYSSEY (`games/blade_odyssey.lua`)
+
+Script do Frutuoso HUB para o BLADE ODYSSEY (PlaceId 136167497667219): abas Home, Farm,
+Bounties, Progress (Traits/Races/Quests), Relics, Fishing, Teleport, Player e Config.
+Controle headless: `ScreenGui FrutuosoBladeState > BindableFunction FrutuosoBladeControl`
+(`Status · Catalog · Select · Start · Pause · Configure · Refresh · GoNpc · Unload`).
+
+**Aba Relics — Auto Relic Farm** (replaces o antigo "Auto Buy Relics"):
+
+- `Relics` (multi): todas as 13 relíquias do `VoidRelicConfig` (Abyss, Ash, Dusk, Eclipse,
+  Entropy, Gloom, Murk, Nihil, Oblivion, Rift, Shade, Singularity, Wraith).
+- `Farm Target`: `Bounties` ou um mob/boss do catálogo; `Upgrade to III` (padrão ligado).
+- Ciclo por relíquia selecionada (em rodízio, em loop): se já tem no inventário usa/equipa;
+  senão compra no Void Dealer (slot da rotação atual, 8 min) → melhora até Tier III (se o toggle
+  estiver ligado) → equipa (tira outra relíquia equipada; se não houver, desequipa o último
+  acessório e guarda para restaurar no fim) → farma o alvo escolhido até `VoidRelicProgress`
+  completar (`VoidRelicReady`) → abre (`VoidDealerRequest "Open"`, registra os drops) → próxima
+  relíquia selecionada. Sem cópia e sem oferta na loja (ou sem Traces): avisa no `Status`
+  (`Waiting for <Relic> in shop` / `Not enough traces for <Relic>`) e farma Bounties até a
+  rotação trazer a relíquia de novo; aí compra e o loop continua.
+- Ao ligar, guarda o estado do farm (seleção/alvo/Auto Bounties) e o restaura ao desligar;
+  ao desligar também devolve o acessório deslocado. Auto Fish desliga o Relic Farm.
+- `Configure` aceita `{ relicFarm = { relics = {"Ash","Murk"}, target = "Redmane" | "Bounties",
+  upgrade = true, enabled = true } }`; `Status.relicFarm` devolve fase, item ativo, progresso,
+  mensagem, `opened`, `bought`, `selected`, `displaced` etc.
+- Comandos da loja (Void Dealer): comprar/melhorar exigem estar a ~9 studs do NPC (o script
+  pausa o farm e viaja até Neon Oasis); `Open` funciona de qualquer lugar. Equipar/desequipar
+  usa `Remotes.Accessories.RequestEquipAccessory/RequestUnequipAccessory`.
+
 ## Subir para o Git
 
 ```bash

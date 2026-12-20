@@ -77,6 +77,20 @@ local function fire(remote, ...)
     return pcall(function() remote:FireServer(table.unpack(args, 1, n)) end)
 end
 
+-- Void relic definitions (all 13 relics, rarities, prices, upgrade costs, open points)
+local RC
+do
+    local ok, mod = pcall(function() return require(Modules:WaitForChild("VoidRelicConfig")) end)
+    if ok and type(mod) == "table" and type(mod.RELICS) == "table" and type(mod.byId) == "table" then
+        RC = mod
+    end
+end
+local RELIC_IDS = {}
+if RC then
+    for _, def in ipairs(RC.RELICS) do RELIC_IDS[#RELIC_IDS + 1] = tostring(def.Id) end
+    table.sort(RELIC_IDS)
+end
+
 local VU = game:GetService("VirtualUser")
 
 -- Max height (studs) the root may rise above the ground floor (limits giant mobs)
@@ -155,6 +169,14 @@ local S = {
         phase = "idle", message = "", lastTp = 0, lastSell = 0, sellStarted = 0, silent = false },
     -- relics
     relic = { auto = false, next = 0, data = nil, message = "", lastTp = 0, atDealer = false },
+    -- relic farm cycle: buy -> upgrade -> equip -> farm -> open -> next (loop)
+    relicFarm = {
+        auto = false, next = 0, upgrade = true, target = "Bounties",
+        selected = {}, cursor = 0, activeId = nil, activeItem = nil,
+        mode = "", phase = "idle", message = "",
+        opened = 0, bought = 0, progress = 0, required = 0, traces = 0,
+        equippedByUs = nil, displaced = nil, snapshot = nil, silent = false,
+    },
     -- merchant
     merchant = { name = "", info = nil, message = "" },
     -- esp
@@ -1760,31 +1782,85 @@ RacesBox:AddButton({
 
 --// ===================== RELICS TAB =====================
 local RelicTab = Window:AddTab("Relics", "skull")
-local RelicBox = RelicTab:AddLeftGroupbox("Void Dealer", "skull")
-ui.relicToggle = RelicBox:AddToggle("RelicAuto", {
-    Text = "Auto Buy Relics",
+
+local RelicBox = RelicTab:AddLeftGroupbox("Relic Farm", "skull")
+ui.relicToggle = RelicBox:AddToggle("RelicFarmAuto", {
+    Text = "Auto Relic Farm",
     Default = false,
-    Callback = function(v) S.relic.auto = v == true; S.relic.next = 0; S.relic.lastTp = 0 end,
+    Callback = function(v)
+        if S.relicFarm.silent then return end
+        if setRelicFarm then setRelicFarm(v == true) end
+    end,
 })
-ui.relicInfoLabel = RelicBox:AddLabel("Traces: —")
-ui.relicRotationLabel = RelicBox:AddLabel("Rotation: —")
+ui.relicUpgradeToggle = RelicBox:AddToggle("RelicUpgrade3", {
+    Text = "Upgrade to III",
+    Default = true,
+    Callback = function(v) S.relicFarm.upgrade = v == true end,
+})
+local relicChoices = {}
+if #RELIC_IDS > 0 then
+    for _, id in ipairs(RELIC_IDS) do relicChoices[#relicChoices + 1] = id end
+end
+if #relicChoices == 0 then relicChoices = { "—" } end
+ui.relicSelect = RelicBox:AddDropdown("RelicPick", {
+    Text = "Relics",
+    Values = relicChoices,
+    Multi = true,
+    Searchable = true,
+    Callback = function(v)
+        S.relicFarm.selected = {}
+        if type(v) == "table" then
+            for k in pairs(v) do S.relicFarm.selected[tostring(k)] = true end
+        end
+        S.relicFarm.cursor = 0
+        S.relicFarm.next = 0
+    end,
+})
+local relicTargets = { "Bounties" }
+do
+    local seen = { Bounties = true }
+    for _, m in ipairs(MOBS or {}) do
+        if not seen[m.name] then seen[m.name] = true; relicTargets[#relicTargets + 1] = m.name end
+    end
+    for _, b in ipairs(BOSSES or {}) do
+        if not seen[b.name] then seen[b.name] = true; relicTargets[#relicTargets + 1] = b.name end
+    end
+end
+ui.relicTargetDropdown = RelicBox:AddDropdown("RelicTarget", {
+    Text = "Farm Target",
+    Values = relicTargets,
+    Default = 1,
+    Searchable = true,
+    Callback = function(v)
+        S.relicFarm.target = tostring(v or "Bounties")
+        S.relicFarm.next = 0
+    end,
+})
+ui.relicActiveLabel = RelicBox:AddLabel("Active: —")
+ui.relicProgressLabel = RelicBox:AddLabel("Progress: —")
 ui.relicStatusLabel = RelicBox:AddLabel("Status: —")
-ui.relicStockLabel = RelicBox:AddLabel("Stock: —")
+ui.relicOpenedLabel = RelicBox:AddLabel("Opened: 0")
+
+local DealerBox = RelicTab:AddRightGroupbox("Void Dealer", "skull")
+ui.relicInfoLabel = DealerBox:AddLabel("Traces: —")
+ui.relicRotationLabel = DealerBox:AddLabel("Rotation: —")
+ui.relicStockLabel = DealerBox:AddLabel("Stock: —")
 ui.relicStockLines = {}
 for _ = 1, 5 do
-    ui.relicStockLines[#ui.relicStockLines + 1] = RelicBox:AddLabel("")
+    ui.relicStockLines[#ui.relicStockLines + 1] = DealerBox:AddLabel("")
 end
-RelicBox:AddButton({
+DealerBox:AddButton({
     Text = "Refresh",
     Func = function()
         local ok, d = inv(Remotes.VoidDealerRequest, "Get")
         if ok and type(d) == "table" then
             S.relic.data = d
             S.relic.next = 0
+            S.relicFarm.next = 0
         end
     end,
 })
-RelicBox:AddButton({
+DealerBox:AddButton({
     Text = "Open Relics",
     Func = function()
         local ok, d = inv(Remotes.VoidDealerRequest, "Get")
@@ -1818,6 +1894,10 @@ ui.fishAutoToggle = FishBox:AddToggle("FishAuto", {
         S.fish.message = ""
         if S.fish.auto then
             -- fishing teleports the character away: stop the mob farm so both do not fight
+            if S.relicFarm.auto and setRelicFarm then
+                setRelicFarm(false)
+                pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(false) end end)
+            end
             if S.running then
                 setRunning(false)
                 pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
@@ -2818,43 +2898,527 @@ local function dealerPos()
     return p and p.Position
 end
 
-local function relicTick()
-    if not S.relic.auto or os.clock() < S.relic.next then return end
-    S.relic.next = os.clock() + 2
+--// ===================== RELIC FARM (buy -> upgrade -> equip -> farm -> open -> loop) =====================
+local function accessories()
+    local list = {}
+    local ok, val = pcall(function() return P.Stats.CurrentAccessory.Value end)
+    if not ok or type(val) ~= "string" then return list end
+    for item in string.gmatch(val, "[^,]+") do
+        item = item:match("^%s*(.-)%s*$")
+        if item ~= "" and item ~= "None" then list[#list + 1] = item end
+    end
+    return list
+end
+
+local function wearing(item)
+    return table.find(accessories(), item) ~= nil
+end
+
+local function accessorySlotCount()
+    local n = tonumber(statValue("AccessorySlots"))
+    if n and n > 0 then return n end
+    return #accessories()
+end
+
+local function relicReady(list, id)
+    for entry in string.gmatch(tostring(list or ""), "[^,]+") do
+        entry = entry:match("^%s*(.-)%s*$")
+        if entry == id then return true end
+    end
+    return false
+end
+
+local function relicIsReady(id)
+    return relicReady(P:GetAttribute("VoidRelicReady"), id)
+end
+
+local function relicConfirmed(item)
+    return item ~= nil and invCount(item) > 0 and wearing(item) and P:GetAttribute("VoidRelicItem") == item
+end
+
+local function bestOwnedRelic(id)
+    if not RC then return nil end
+    local maxTier = RC.MAX_TIER or 3
+    for tier = maxTier, 1, -1 do
+        local name = RC.itemName(id, tier)
+        local count = invCount(name)
+        if count > 0 then return name, tier, count end
+    end
+    return nil
+end
+
+local function relicInventorySnapshot()
+    local snap = {}
+    local inv = P:FindFirstChild("Inventory")
+    if inv then
+        for _, c in ipairs(inv:GetChildren()) do
+            local ok, v = pcall(function() return c.Value end)
+            snap[c.Name] = ok and (tonumber(v) or 1) or 1
+        end
+    end
+    return snap
+end
+
+local function inventoryDrops(before, after)
+    local drops = {}
+    for name, n in pairs(after) do
+        local prev = before[name] or 0
+        if n > prev then drops[#drops + 1] = name .. " +" .. tostring(n - prev) end
+    end
+    table.sort(drops)
+    return drops
+end
+
+local function relicStockOffer(d, id)
+    for _, st in ipairs((d and d.Stock) or {}) do
+        if not st.Bought and tostring(st.Id) == id then return st end
+    end
+    return nil
+end
+
+local function relicGoDealer()
     local _, _, root = body()
-    if not root then return end
+    if not root then return false end
     local pos = dealerPos()
     if not pos then
-        if os.clock() - S.relic.lastTp > 8 then
+        if os.clock() - (S.relic.lastTp or 0) > 8 then
             S.relic.lastTp = os.clock()
             fire(Remotes.RequestTeleport, "Neon Oasis")
-            S.relic.message = "traveling to Neon Oasis"
+            S.relicFarm.message = "traveling to Neon Oasis"
         end
-        return
+        return false
     end
     local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
-    if flat.Magnitude > 10 then
-        if flat.Magnitude < 0.5 then flat = Vector3.new(4, 0, 0) end
+    if flat.Magnitude > 9 then
+        if flat.Magnitude < 0.5 then flat = Vector3.new(1, 0, 0) end
         flat = flat.Unit * 5
         simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
-        S.relic.message = "going to the Void Dealer"
-        return
+        S.relicFarm.message = "going to the Void Dealer"
+        return false
     end
-    local ok, d = inv(Remotes.VoidDealerRequest, "Get")
-    if not (ok and type(d) == "table") then return end
-    S.relic.data = d
-    local traces = tonumber(d.Traces) or 0
-    local bought = 0
-    for _, st in ipairs(d.Stock or {}) do
-        if not st.Bought and (tonumber(st.Price) or math.huge) <= traces then
-            local okB = inv(Remotes.VoidDealerRequest, "Buy", st.Slot)
-            if okB then
-                bought += 1
-                traces = math.max(0, traces - (tonumber(st.Price) or 0))
+    return true
+end
+
+local function copySet(set)
+    local out = {}
+    for k, v in pairs(set or {}) do out[k] = v end
+    return out
+end
+
+-- Pauses the farm/bounties while the character has to stand at the Void Dealer
+-- (otherwise the farm's auto-travel would teleport the character back to the mob).
+local function relicSuspendFarm()
+    if S.bounty.auto then S.bounty.auto = false end
+    if S.running then
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    end
+end
+
+local function selectedRelicList()
+    local list = {}
+    for id in pairs(S.relicFarm.selected or {}) do
+        if RC and RC.byId[id] then list[#list + 1] = id end
+    end
+    table.sort(list, function(a, b)
+        local ia = (RC.byId[a] and RC.byId[a].Index) or 0
+        local ib = (RC.byId[b] and RC.byId[b].Index) or 0
+        if ia ~= ib then return ia < ib end
+        return a < b
+    end)
+    return list
+end
+
+function relicFarmRestore(restoreAccessory)
+    local snap = S.relicFarm.snapshot
+    if S.bounty.autoSet then setBountyAuto(false) end
+    if snap then
+        local wantBounty = snap.bountyAuto == true
+        if wantBounty and not S.bounty.auto then
+            setBountyAuto(true)
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(true) end end)
+        elseif not wantBounty and S.bounty.auto then
+            setBountyAuto(false)
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(false) end end)
+        end
+        S.selected = copySet(snap.selected)
+        S.selectedTarget = snap.target
+        if S.selectedTarget and not S.selected[S.selectedTarget] then
+            S.selectedTarget = next(S.selected)
+        end
+        resetFarmProgress()
+        refreshRows()
+        if snap.running and next(S.selected) ~= nil then
+            setRunning(true)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        else
+            setRunning(false)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end
+        pcall(updateLabels)
+    end
+    if restoreAccessory ~= false then
+        local ours = S.relicFarm.equippedByUs
+        if ours and wearing(ours) then
+            pcall(function() Remotes.Accessories.RequestUnequipAccessory:FireServer(ours) end)
+            task.wait(0.15)
+        end
+        local saved = S.relicFarm.displaced
+        if saved and not wearing(saved) and #accessories() < accessorySlotCount() then
+            pcall(function() Remotes.Accessories.RequestEquipAccessory:FireServer(saved) end)
+        end
+    end
+    S.relicFarm.equippedByUs = nil
+    S.relicFarm.displaced = nil
+end
+
+function setRelicFarm(v)
+    v = v == true
+    if S.relicFarm.auto == v then return end
+    if v then
+        if not RC then
+            S.relicFarm.message = "VoidRelicConfig missing"
+            pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(false) end end)
+            return
+        end
+        if next(S.relicFarm.selected) == nil then
+            S.relicFarm.message = "Select a relic"
+            pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(false) end end)
+            return
+        end
+        if S.fish.auto then
+            S.fish.auto = false
+            pcall(function() if ui.fishAutoToggle then ui.fishAutoToggle:SetValue(false) end end)
+        end
+        S.relicFarm.snapshot = {
+            running = S.running,
+            selected = copySet(S.selected),
+            target = S.selectedTarget,
+            bountyAuto = S.bounty.auto,
+        }
+        S.relicFarm.auto = true
+        S.relicFarm.phase = "pick"
+        S.relicFarm.mode = ""
+        S.relicFarm.cursor = 0
+        S.relicFarm.activeId = nil
+        S.relicFarm.activeItem = nil
+        S.relicFarm.opened = 0
+        S.relicFarm.bought = 0
+        S.relicFarm.progress = 0
+        S.relicFarm.required = 0
+        S.relicFarm.message = "starting"
+        S.relicFarm.next = 0
+    else
+        S.relicFarm.auto = false
+        S.relicFarm.phase = "idle"
+        S.relicFarm.activeId = nil
+        S.relicFarm.activeItem = nil
+        S.relicFarm.mode = ""
+        S.relicFarm.message = "stopped"
+        relicFarmRestore(true)
+    end
+end
+
+local function relicApplyTarget()
+    local mode = S.relicFarm.mode
+    local tgt = S.relicFarm.target
+    local wantBounties = mode == "wait" or tgt == "Bounties" or tgt == "" or tgt == "—"
+    if wantBounties then
+        if not S.bounty.auto then
+            setBountyAuto(true)
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(true) end end)
+        end
+        if not S.bounty.autoSet and (hasSelection() or S.running) then
+            -- hand the farm to the bounty automation (it takes over and what it saved is restored later)
+            releaseMotion()
+            if S.holdOn then
+                pcall(function() Hold.setAuto(false) end)
+                S.holdOn = false
+            end
+            S.selected = {}
+            S.selectedTarget = nil
+            resetFarmProgress()
+            if S.running then setRunning(false) end
+            refreshRows()
+            pcall(updateLabels)
+        end
+    else
+        if S.bounty.autoSet then setBountyAuto(false) end
+        if S.bounty.auto then
+            setBountyAuto(false)
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(false) end end)
+        end
+        if ROWS[tgt] then
+            if not S.selected[tgt] or next(S.selected) ~= tgt or S.selectedTarget ~= tgt then
+                selectTarget(tgt, true)
+            end
+            if not S.running then
+                setRunning(true)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
             end
         end
     end
-    S.relic.message = bought > 0 and ("bought " .. bought .. " relic(s)") or "nothing to buy"
+end
+
+local function relicEquip(item)
+    if relicConfirmed(item) then return true end
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    for _, old in ipairs(accessories()) do
+        if old ~= item and RC.isRelic(old) then
+            pcall(function() Remotes.Accessories.RequestUnequipAccessory:FireServer(old) end)
+            local dl = os.clock() + 1.2
+            repeat task.wait(0.05) until not wearing(old) or os.clock() > dl
+        end
+    end
+    if not wearing(item) and #accessories() >= accessorySlotCount() then
+        local worn = accessories()
+        local remove = worn[#worn]
+        if remove and remove ~= item then
+            if not S.relicFarm.displaced and not RC.isRelic(remove) then
+                S.relicFarm.displaced = remove
+            end
+            pcall(function() Remotes.Accessories.RequestUnequipAccessory:FireServer(remove) end)
+            local dl = os.clock() + 1.2
+            repeat task.wait(0.05) until not wearing(remove) or os.clock() > dl
+        end
+    end
+    if not body() then return false end
+    if not wearing(item) then
+        pcall(function() Remotes.Accessories.RequestEquipAccessory:FireServer(item) end)
+        S.relicFarm.equippedByUs = item
+    end
+    local dl = os.clock() + 1.8
+    repeat
+        if relicConfirmed(item) then
+            S.relicFarm.message = "equipped " .. item
+            return true
+        end
+        task.wait(0.05)
+    until os.clock() > dl
+    S.relicFarm.message = "equip not confirmed: " .. item
+    return false
+end
+
+local function relicPickActive(d, traces)
+    local list = selectedRelicList()
+    if #list == 0 then return nil, "Select a relic", nil, "need" end
+    local n = #list
+    local start = ((S.relicFarm.cursor or 0) % n) + 1
+    local buyable, waiting
+    for step = 0, n - 1 do
+        local idx = ((start - 1 + step) % n) + 1
+        local id = list[idx]
+        if bestOwnedRelic(id) then
+            return id, nil, idx
+        end
+        local offer = relicStockOffer(d, id)
+        if offer then
+            local price = tonumber(offer.Price) or math.huge
+            if price <= traces then
+                if not buyable then buyable = { id = id, idx = idx, offer = offer } end
+            elseif not waiting then
+                waiting = { id = id, idx = idx, offer = offer, short = true }
+            end
+        elseif not waiting then
+            waiting = { id = id, idx = idx }
+        end
+    end
+    if buyable then return buyable.id, nil, buyable.idx end
+    if waiting then
+        local msg
+        if waiting.short then
+            msg = "Not enough traces for " .. waiting.id .. " (need " .. tostring(waiting.offer.Price) .. ", have " .. tostring(traces) .. ")"
+        else
+            msg = "Waiting for " .. waiting.id .. " in shop"
+        end
+        return nil, msg, waiting.idx, "wait"
+    end
+    return nil, "Waiting for shop", nil, "wait"
+end
+
+local function relicTick()
+    if not S.relicFarm.auto or os.clock() < S.relicFarm.next then return end
+    S.relicFarm.next = os.clock() + 0.5
+    local _, h, root = body()
+    if not h or not root then
+        S.relicFarm.message = "no character"
+        return
+    end
+    if h.Health <= 0 then
+        S.relicFarm.message = "dead, waiting respawn"
+        return
+    end
+
+    local okG, d = inv(Remotes.VoidDealerRequest, "Get")
+    if okG and type(d) == "table" then S.relic.data = d end
+    d = S.relic.data
+    if not (d and type(d.Stock) == "table") then
+        S.relicFarm.message = "Void Dealer data unavailable"
+        return
+    end
+    local traces = invCount("Void Trace")
+    S.relicFarm.traces = traces
+
+    local id = S.relicFarm.activeId
+    if not id or not S.relicFarm.selected[id] then
+        local picked, msg, idx, why = relicPickActive(d, traces)
+        if not picked then
+            S.relicFarm.activeId = nil
+            S.relicFarm.activeItem = nil
+            S.relicFarm.mode = "wait"
+            S.relicFarm.phase = "wait"
+            S.relicFarm.message = msg or "Waiting for shop"
+            if why == "wait" and idx then S.relicFarm.cursor = idx - 1 end
+            relicApplyTarget()
+            return
+        end
+        S.relicFarm.activeId = picked
+        S.relicFarm.activeItem = nil
+        S.relicFarm.cursor = idx or 1
+        S.relicFarm.progress, S.relicFarm.required = 0, 0
+        id = picked
+    end
+
+    local def = RC.byId[id]
+    local item, tier = bestOwnedRelic(id)
+    local upgradeOn = S.relicFarm.upgrade == true
+
+    -- 1) ready copy -> open it
+    if item and relicIsReady(id) then
+        S.relicFarm.phase = "open"
+        S.relicFarm.mode = "farm"
+        relicApplyTarget()
+        local before = invCount(item)
+        local snap = relicInventorySnapshot()
+        local okO = inv(Remotes.VoidDealerRequest, "Open", item)
+        local dl = os.clock() + 2.5
+        local opened = false
+        repeat
+            if invCount(item) < before then opened = true; break end
+            task.wait(0.08)
+        until os.clock() > dl
+        if opened then
+            local drops = inventoryDrops(snap, relicInventorySnapshot())
+            S.relicFarm.opened += 1
+            S.relicFarm.lastResult = "opened " .. item .. (#drops > 0 and (" — " .. table.concat(drops, ", ")) or "")
+            S.relicFarm.message = S.relicFarm.lastResult
+            S.relicFarm.activeId = nil
+            S.relicFarm.activeItem = nil
+            S.relicFarm.progress, S.relicFarm.required = 0, 0
+        elseif okO then
+            S.relicFarm.message = "open not confirmed: " .. item
+        else
+            S.relicFarm.message = "open failed: " .. item
+        end
+        S.relicFarm.next = os.clock() + 0.6
+        return
+    end
+
+    -- 2) no copy -> buy from the current shop stock
+    if not item then
+        local offer = relicStockOffer(d, id)
+        if not offer then
+            S.relicFarm.mode = "wait"
+            S.relicFarm.phase = "wait"
+            S.relicFarm.message = "Waiting for " .. id .. " in shop"
+            relicApplyTarget()
+            return
+        end
+        local price = tonumber(offer.Price) or math.huge
+        if traces < price then
+            S.relicFarm.mode = "wait"
+            S.relicFarm.phase = "wait"
+            S.relicFarm.message = "Not enough traces for " .. id .. " (need " .. tostring(price) .. ", have " .. tostring(traces) .. ")"
+            relicApplyTarget()
+            return
+        end
+        S.relicFarm.mode = "farm"
+        S.relicFarm.phase = "buy"
+        relicSuspendFarm()
+        if not relicGoDealer() then return end
+        local itemName = tostring(offer.Item or RC.itemName(id, 1))
+        local beforeQ = invCount(itemName)
+        S.relicFarm.message = "buying " .. itemName
+        local okB = inv(Remotes.VoidDealerRequest, "Buy", offer.Slot)
+        local dl = os.clock() + 2.5
+        local bought = false
+        repeat
+            if invCount(itemName) > beforeQ then bought = true; break end
+            task.wait(0.08)
+        until os.clock() > dl
+        if bought then
+            S.relicFarm.bought += 1
+            S.relicFarm.message = "bought " .. itemName
+        elseif okB then
+            S.relicFarm.message = "buy not confirmed: " .. itemName
+        else
+            S.relicFarm.message = "buy failed: " .. itemName
+        end
+        S.relicFarm.next = os.clock() + 0.5
+        return
+    end
+
+    -- 3) owned below III and upgrade toggle on -> upgrade one tier
+    if upgradeOn and tier and tier < (RC.MAX_TIER or 3) and def then
+        local nextTier = tier + 1
+        local okC, cost = pcall(function() return RC.upgradeCost(def, nextTier) end)
+        cost = tonumber(cost) or 0
+        if traces < cost then
+            S.relicFarm.mode = "wait"
+            S.relicFarm.phase = "wait"
+            S.relicFarm.message = "Not enough traces to upgrade " .. item .. " (need " .. tostring(cost) .. ")"
+            relicApplyTarget()
+            return
+        end
+        S.relicFarm.mode = "farm"
+        S.relicFarm.phase = "upgrade"
+        relicSuspendFarm()
+        if not relicGoDealer() then return end
+        local nextName = RC.itemName(id, nextTier)
+        local beforeQ, beforeN = invCount(item), invCount(nextName)
+        S.relicFarm.message = "upgrading " .. item
+        local okU = inv(Remotes.VoidDealerRequest, "Upgrade", item)
+        local dl = os.clock() + 2.5
+        local upgraded = false
+        repeat
+            if invCount(item) < beforeQ and invCount(nextName) > beforeN then upgraded = true; break end
+            task.wait(0.08)
+        until os.clock() > dl
+        if upgraded then
+            S.relicFarm.message = "upgraded to " .. nextName
+        elseif okU then
+            S.relicFarm.message = "upgrade not confirmed: " .. item
+        else
+            S.relicFarm.message = "upgrade failed: " .. item
+        end
+        S.relicFarm.next = os.clock() + 0.5
+        return
+    end
+
+    -- 4) equip the best owned copy
+    S.relicFarm.mode = "farm"
+    S.relicFarm.phase = "equip"
+    S.relicFarm.activeItem = item
+    if not relicConfirmed(item) then
+        relicEquip(item)
+        S.relicFarm.next = os.clock() + 0.4
+        return
+    end
+
+    -- 5) farming: make sure the farm is running on the chosen target and track charge
+    S.relicFarm.phase = "farm"
+    relicApplyTarget()
+    local prog = tonumber(P:GetAttribute("VoidRelicProgress")) or 0
+    local need = tonumber(P:GetAttribute("VoidRelicRequired"))
+    if not need or need <= 0 then
+        need = (def and RC.RARITIES and RC.RARITIES[def.Rarity] and RC.RARITIES[def.Rarity].OpenPoints) or 0
+    end
+    S.relicFarm.progress, S.relicFarm.required = prog, need
+    S.relicFarm.message = "farming " .. item .. " (" .. tostring(prog) .. "/" .. tostring(need) .. ")"
 end
 
 --// ===================== ESP =====================
@@ -2973,8 +3537,21 @@ local function refreshInfo()
             end
         end
         if ui.relicStatusLabel then
-            ui.relicStatusLabel:SetText("Status: " .. (S.relic.message ~= "" and S.relic.message or "—"))
+            ui.relicStatusLabel:SetText("Status: " .. (S.relicFarm.message ~= "" and S.relicFarm.message or "—"))
         end
+    end
+    if ui.relicActiveLabel then
+        ui.relicActiveLabel:SetText("Active: " .. tostring(S.relicFarm.activeItem or S.relicFarm.activeId or "—"))
+    end
+    if ui.relicProgressLabel then
+        if S.relicFarm.auto and (tonumber(S.relicFarm.required) or 0) > 0 then
+            ui.relicProgressLabel:SetText(string.format("Progress: %d/%d", tonumber(S.relicFarm.progress) or 0, tonumber(S.relicFarm.required) or 0))
+        else
+            ui.relicProgressLabel:SetText("Progress: —")
+        end
+    end
+    if ui.relicOpenedLabel then
+        ui.relicOpenedLabel:SetText("Opened: " .. tostring(tonumber(S.relicFarm.opened) or 0))
     end
 end
 
@@ -3094,6 +3671,10 @@ local function unload()
     S.trait.auto = false
     S.race.auto = false
     S.relic.auto = false
+    if S.relicFarm.auto then
+        S.relicFarm.auto = false
+        pcall(function() relicFarmRestore(true) end)
+    end
     releaseMotion()
     pcall(function() Hold.setAuto(false) end)
     S.holdOn = false
@@ -3160,7 +3741,32 @@ local function statusTable()
         raceTargets = S.race.targets,
         raceTarget = S.race.target,
         raceList = S.race.list,
-        relicAuto = S.relic.auto,
+        relicAuto = S.relicFarm.auto,
+        relicFarm = {
+            auto = S.relicFarm.auto,
+            phase = S.relicFarm.phase,
+            mode = S.relicFarm.mode,
+            activeId = S.relicFarm.activeId,
+            activeItem = S.relicFarm.activeItem,
+            target = S.relicFarm.target,
+            upgrade = S.relicFarm.upgrade,
+            message = S.relicFarm.message,
+            lastResult = S.relicFarm.lastResult,
+            opened = S.relicFarm.opened,
+            bought = S.relicFarm.bought,
+            progress = S.relicFarm.progress,
+            required = S.relicFarm.required,
+            traces = S.relicFarm.traces,
+            displaced = S.relicFarm.displaced,
+            equippedByUs = S.relicFarm.equippedByUs,
+            selected = (function()
+                local arr = {}
+                for id in pairs(S.relicFarm.selected or {}) do arr[#arr + 1] = id end
+                table.sort(arr)
+                return arr
+            end)(),
+            relayData = S.relic.data,
+        },
         holding = S.holdOn == true,
         motion = S.motion ~= nil,
         targetHealth = th and th.Health or nil,
@@ -3328,9 +3934,38 @@ control.OnInvoke = function(action, data)
             pcall(function() if ui.raceAutoToggle then ui.raceAutoToggle:SetValue(S.race.auto) end end)
         end
         if data.relicAuto ~= nil then
-            S.relic.auto = data.relicAuto == true
-            S.relic.next = 0
-            pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(S.relic.auto) end end)
+            setRelicFarm(data.relicAuto == true)
+            pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(S.relicFarm.auto) end end)
+        end
+        if type(data.relicFarm) == "table" then
+            local rf = data.relicFarm
+            if type(rf.relics) == "table" then
+                S.relicFarm.selected = {}
+                for _, id in ipairs(rf.relics) do
+                    if RC and RC.byId[tostring(id)] then S.relicFarm.selected[tostring(id)] = true end
+                end
+                S.relicFarm.cursor = 0
+                pcall(function()
+                    if ui.relicSelect then
+                        local map = {}
+                        for id in pairs(S.relicFarm.selected) do map[id] = true end
+                        ui.relicSelect:SetValue(map)
+                    end
+                end)
+            end
+            if rf.target then
+                S.relicFarm.target = tostring(rf.target)
+                pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(S.relicFarm.target) end end)
+            end
+            if rf.upgrade ~= nil then
+                S.relicFarm.upgrade = rf.upgrade == true
+                pcall(function() if ui.relicUpgradeToggle then ui.relicUpgradeToggle:SetValue(S.relicFarm.upgrade) end end)
+            end
+            S.relicFarm.next = 0
+            if rf.enabled ~= nil then
+                setRelicFarm(rf.enabled == true)
+                pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(S.relicFarm.auto) end end)
+            end
         end
         if data.weapon then
             local nm = tostring(data.weapon)
@@ -3383,6 +4018,7 @@ control.OnInvoke = function(action, data)
         S.relic.data = nil
         local okV, vd = inv(Remotes.VoidDealerRequest, "Get")
         if okV and type(vd) == "table" then S.relic.data = vd end
+        S.relicFarm.next = 0
         return true
     elseif action == "Unload" then
         return unload()
