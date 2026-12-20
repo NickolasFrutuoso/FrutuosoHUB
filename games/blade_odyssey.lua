@@ -1,9 +1,9 @@
--- [[ Frutuoso HUB — BLADE ODYSSEY ]]
--- Script oficial do BLADE ODYSSEY (PlaceId 136167497667219) para o Frutuoso HUB.
--- Carregado pelo Dispatcher depois da key. Usa a Library do Frutuoso HUB.
--- Abas: Farm (mobs/bosses) · Bounties · Progressão (Traits/Raças/Quests) ·
---       Relíquias (Void Dealer) · Teleport · Player · Config
--- Controle headless: ScreenGui FrutuosoBladeState > BindableFunction FrutuosoBladeControl
+-- [[ Frutuoso HUB - BLADE ODYSSEY ]]
+-- Official BLADE ODYSSEY script (PlaceId 136167497667219) for Frutuoso HUB.
+-- Loaded by the Dispatcher after the key check. Uses the Frutuoso HUB Library.
+-- Tabs: Farm (mobs/bosses) · Bounties · Progress (Traits/Races/Quests) ·
+--       Relics (Void Dealer) · Teleport · Player · Config
+-- Headless control: ScreenGui FrutuosoBladeState > BindableFunction FrutuosoBladeControl
 --   Status · Catalog · Select · Start · Pause · Configure · Refresh · Unload
 
 local Players = game:GetService("Players")
@@ -11,7 +11,7 @@ local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local P = Players.LocalPlayer
 
---// ===================== LIMPEZA DA INSTÂNCIA ANTERIOR =====================
+--// ===================== CLEANUP OF THE PREVIOUS INSTANCE =====================
 local function unloadPrevious()
     local containers = { P:FindFirstChild("PlayerGui") }
     if gethui then pcall(function() table.insert(containers, gethui()) end) end
@@ -33,7 +33,7 @@ local function unloadPrevious()
 end
 unloadPrevious()
 
---// ===================== CARREGA A FRUTUOSO HUB =====================
+--// ===================== LOADS THE FRUTUOSO HUB =====================
 local LIB_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"
 local librarySource
 do
@@ -44,15 +44,15 @@ do
         local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/Library.lua") end)
         if okRead and type(localSource) == "string" and #localSource > 1000 then librarySource = localSource end
     end
-    assert(librarySource, "[Frutuoso HUB] falha ao carregar a Library")
+    assert(librarySource, "[Frutuoso HUB] failed to load the Library")
 end
 local libFn, libErr = loadstring(librarySource, "=FrutuosoHUB")
-assert(libFn, "Falha ao compilar Frutuoso HUB: " .. tostring(libErr))
+assert(libFn, "Failed to compile Frutuoso HUB: " .. tostring(libErr))
 local Library = libFn()
-assert(Library and Library.CreateWindow, "Frutuoso HUB não carregou")
+assert(Library and Library.CreateWindow, "Frutuoso HUB did not load")
 local Scheme = Library.Scheme
 
---// ===================== SERVIÇOS / MÓDULOS DO JOGO =====================
+--// ===================== GAME SERVICES / MODULES =====================
 local Remotes = RS:WaitForChild("Events"):WaitForChild("Remotes")
 local Modules = RS:WaitForChild("Modules")
 local Hold
@@ -65,7 +65,7 @@ do
     end
 end
 local function inv(remote, ...)
-    if not remote then return false, "remote ausente" end
+    if not remote then return false, "missing remote" end
     local args, n = { ... }, select("#", ...)
     local ok, res = pcall(function() return remote:InvokeServer(table.unpack(args, 1, n)) end)
     if ok then return true, res end
@@ -79,14 +79,14 @@ end
 
 local VU = game:GetService("VirtualUser")
 
--- Altura maxima (studs) que o root pode subir acima do piso do chao (limita mobs gigantes)
+-- Max height (studs) the root may rise above the ground floor (limits giant mobs)
 local MAX_RISE = 8
 
--- Raycast de chao reaproveitado (um unico RaycastParams para todo o script)
+-- Shared ground raycast (a single RaycastParams for the whole script)
 local GROUND_RAY = RaycastParams.new()
 GROUND_RAY.FilterType = Enum.RaycastFilterType.Exclude
 
--- Y do chao em (x, z), partindo de fromY + 3 para baixo; ignora o personagem e as pastas de mobs
+-- Ground Y at (x, z), casting down from fromY + 3; ignores the character and the mob folders
 local function groundYAt(x, z, fromY, character)
     local exclude = {}
     if character then exclude[#exclude + 1] = character end
@@ -99,7 +99,7 @@ local function groundYAt(x, z, fromY, character)
     return hit and hit.Position.Y or nil
 end
 
---// ===================== ESTADO =====================
+--// ===================== STATE =====================
 local S = {
     alive = true,
     -- farm
@@ -108,20 +108,22 @@ local S = {
     lastHP = nil,
     stuckAt = 0,
     waitingSince = nil,
-    badTargets = {},          -- [model] = os.clock() + 15 (alvos travados ignorados pelo findAliveTarget)
+    badTargets = {},          -- [model] = os.clock() + 15 (stuck targets ignored by findAliveTarget)
     stuckLogged = false,
-    folderOrder = { "Mobs", "ClientMobs" }, -- prioridade de pasta (definida pelos logs de diagnostico)
-    repositionEps = 0,        -- teste (b) do M1: nao reposiciona o root se ja estiver a < eps do destino
-    reholdOnSwitch = false,   -- teste (c) do M1: Hold.setAuto(false) + true ao trocar de alvo
-    diagLog = {},             -- ultimas linhas de diagnostico (lidas pelo Status do controle)
+    folderOrder = { "Mobs", "ClientMobs" }, -- folder priority (decided by the diagnostics logs)
+    repositionEps = 0,        -- M1 test (b): skip repositioning the root when already within eps of the destination
+    reholdOnSwitch = false,   -- M1 test (c): Hold.setAuto(false) + true when switching targets
+    diagLog = {},             -- last diagnostics lines (read through the control Status)
     selectedTarget = nil,
-    farmType = "Atrás",
+    selected = {},            -- multi-target selection (mobs + bosses)
+    _syncM1 = false,
+    farmType = "Behind",
     distance = 6,
     height = 0,
     orbitSpeed = 90,
     autoM1 = true,
     autoTravel = true,
-    status = "Parado",
+    status = "Idle",
     reason = "",
     kills = 0,
     motion = nil,
@@ -153,6 +155,8 @@ local S = {
     esp = { mobs = false, bosses = false, drawings = {} },
     -- tracker
     tracker = { gold0 = 0, t0 = os.clock(), goldPerHour = 0 },
+    -- weapons & skills
+    weapon = { list = {}, current = "", skills = {}, selected = {}, auto = false, next = 0, idx = 0, delay = 0.6, castCount = 0, message = "" },
     -- misc
     antiAfk = true,
     autoEquip = true,
@@ -161,11 +165,12 @@ local S = {
 }
 
 local ROWS = {}
+local MOB_NAMES, BOSS_NAMES = {}, {}
 local ui = {}
-local selectTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog
+local selectTarget, toggleTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog
 local getNetWorth -- forward
 
---// ===================== CORPO / MOVIMENTO =====================
+--// ===================== BODY / MOVEMENT =====================
 local function body()
     local c = P.Character
     local h = c and c:FindFirstChildOfClass("Humanoid")
@@ -179,7 +184,7 @@ releaseMotion = function()
     local root = S.motion.root
     local character = root and root.Parent
     if character and root.Parent then
-        -- Levanta o personagem para ficar de pé sobre o chão antes de devolver colisão.
+        -- Lift the character to stand on the ground before restoring collision.
         local minBottom = math.huge
         for _, part in ipairs(character:GetChildren()) do
             if part:IsA("BasePart") then
@@ -257,7 +262,7 @@ local function placeCharacter(root, destination, look)
     root.AssemblyAngularVelocity = Vector3.zero
     local character = root.Parent
     if S.motion and S.motion.root == root then
-        -- O jogo religa CanCollide dos membros quando a forma muda; reafirmar todo quadro.
+        -- The game re-enables CanCollide on the limbs when the form changes; re-assert every frame.
         for _, part in ipairs(character:GetChildren()) do
             if part:IsA("BasePart") and part.CanCollide then
                 S.motion.collisions[part] = true
@@ -271,7 +276,7 @@ local function placeCharacter(root, destination, look)
     end
 end
 
--- Teleporte simples para perto de um ponto (NPC/estação): root bem na posição, sem física.
+-- Simple teleport next to a point (NPC/station): root right at the spot, no physics.
 local function simpleTeleport(pos, lookAt)
     local _, h, root = body()
     if not root then return false end
@@ -315,7 +320,7 @@ local function ensureTool(h)
     return false
 end
 
---// ===================== CATÁLOGO (NOME + NÍVEL + ILHA) =====================
+--// ===================== CATALOG (NAME + LEVEL + ISLAND) =====================
 local BASE_BOSSES = {
     { "Bandit Chief", 120 },
     { "Pirate Captain", 200 },
@@ -447,7 +452,7 @@ local function findAnyModel(name)
     return nil
 end
 
--- Detecta alvo morto mesmo quando o Health chega atrasado / o mob está em ragdoll de morte
+-- Detects a dead target even when Health lags behind / the mob is in death ragdoll
 local function isTargetDead(model, humanoid)
     if not model or not model.Parent or not humanoid or not humanoid.Parent then return true end
     if humanoid.Health <= 0 then return true end
@@ -462,8 +467,8 @@ local function findAliveTarget(name, origin)
     local ox, oz = 0, 0
     if origin then ox, oz = origin.X, origin.Z end
     local now = os.clock()
-    -- Varre as pastas na ordem de prioridade (S.folderOrder): usa a primeira que tiver
-    -- um alvo vivo de verdade (fora da blacklist de travados).
+    -- Scans the folders in priority order (S.folderOrder): uses the first one with
+    -- a truly live target (outside the stuck blacklist).
     for _, folderName in ipairs(S.folderOrder) do
         local folder = workspace:FindFirstChild(folderName)
         if folder then
@@ -489,7 +494,7 @@ local function findAliveTarget(name, origin)
     return best, bestH, bestR
 end
 
---// ===================== VIAGEM ENTRE ILHAS (PORTAIS) =====================
+--// ===================== ISLAND TRAVEL (PORTALS) =====================
 local function portalList()
     local list = {}
     local portals = workspace:FindFirstChild("Portals")
@@ -549,29 +554,29 @@ local function travelTick(targetName, root)
         elseif os.clock() - t.started > 6 then
             S.travel = nil
         end
-        S.status = "Viajando"
+        S.status = "Traveling"
         S.reason = t.name
         return
     end
     if os.clock() - S.lastTravel < 2 then return end
     local nextPortal = pickPortal(targetName)
     if not nextPortal then
-        S.status = "Alvo não encontrado"
-        S.reason = "Nenhuma ilha liberada tem esse alvo"
+        S.status = "Target not found"
+        S.reason = "No unlocked island has this target"
         return
     end
     S.tried[nextPortal.name] = true
     S.lastTravel = os.clock()
     S.travel = { name = nextPortal.name, started = os.clock() }
-    S.status = "Viajando"
+    S.status = "Traveling"
     S.reason = nextPortal.name
     fire(Remotes.RequestTeleport, nextPortal.portalName)
 end
 
---// ===================== FARM: SELEÇÃO / LOOP =====================
+--// ===================== FARM: SELECTION / LOOP =====================
 local function refreshRows()
     for name, entry in pairs(ROWS) do
-        local selected = (S.selectedTarget == name)
+        local selected = S.selected[name] == true
         entry.row.BackgroundColor3 = selected and Scheme.TabActiveColor or Scheme.MainColor
         entry.stroke.Transparency = selected and 0 or 1
         entry.accent.Visible = selected
@@ -590,7 +595,7 @@ end
 
 updateLabels = function()
     if not S.alive then return end
-    local statusText = (S.status or "Parado")
+    local statusText = (S.status or "Idle")
     if S.reason and S.reason ~= "" then statusText = statusText .. " · " .. S.reason end
     if ui.statusLabel then ui.statusLabel:SetText("Status: " .. statusText) end
     local t = S.selectedTarget
@@ -601,51 +606,104 @@ updateLabels = function()
         if S.targetHum and S.targetHum.Parent then
             hp = string.format(" · HP %d/%d", math.floor(S.targetHum.Health), math.floor(S.targetHum.MaxHealth))
         end
-        if ui.targetLabel then ui.targetLabel:SetText("Alvo: " .. t .. " · Lv. " .. tostring(lvl) .. hp) end
+        if ui.targetLabel then ui.targetLabel:SetText("Target: " .. t .. " · Lv. " .. tostring(lvl) .. hp) end
     elseif ui.targetLabel then
-        ui.targetLabel:SetText("Alvo: nenhum")
+        ui.targetLabel:SetText("Target: none")
     end
-    if ui.killLabel then ui.killLabel:SetText("Abates: " .. tostring(S.kills)) end
+    if ui.killLabel then ui.killLabel:SetText("Kills: " .. tostring(S.kills)) end
     if ui.goldLabel then
         local gold = 0
         pcall(function() gold = P.Stats.Gold.Value end)
-        ui.goldLabel:SetText(string.format("Ouro: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour)))
+        ui.goldLabel:SetText(string.format("Gold: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour)))
     end
 end
 
-selectTarget = function(name, silent)
-    if not name or not ROWS[name] then return false end
-    if S.selectedTarget == name then
-        refreshRows()
-        return true
-    end
-    releaseMotion()
-    if S.holdOn then
-        pcall(function() Hold.setAuto(false) end)
-        S.holdOn = false
-    end
-    S.selectedTarget = name
+local function resetFarmProgress()
     S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
     S.travel = nil
     S.tried = {}
     S.orbitAngle = 0
-    S.hop = { list = {}, idx = 0, next = 0, island = "", builtAt = 0 }
+    S.hop = { list = {}, name = "", idx = 0, next = 0, island = "", builtAt = 0 }
     S.waitingSince = nil
     S.lastHP = nil
     S.stuckAt = os.clock()
     S.stuckLogged = false
     S.badTargets = {}
-    S.status = S.running and "Procurando alvo" or "Pronto"
+end
+
+selectTarget = function(name, silent)
+    if not name or not ROWS[name] then return false end
+    S.selected = {}
+    S.selected[name] = true
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    resetFarmProgress()
+    S.selectedTarget = name
+    S.status = S.running and "Searching target" or "Ready"
     S.reason = name
     refreshRows()
     if not silent then pcall(updateLabels) end
     return true
 end
 
+-- Multi-select: clicking a mob/boss row toggles it in the selection.
+toggleTarget = function(name)
+    if not name or not ROWS[name] then return false end
+    if S.selected[name] then
+        S.selected[name] = nil
+    else
+        S.selected[name] = true
+    end
+    if next(S.selected) == nil then
+        if S.running then
+            setRunning(false)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end
+        releaseMotion()
+        if S.holdOn then
+            pcall(function() Hold.setAuto(false) end)
+            S.holdOn = false
+        end
+        S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+        S.selectedTarget = nil
+        S.status = "Select a target"
+        S.reason = ""
+    else
+        resetFarmProgress()
+        if S.selectedTarget and not S.selected[S.selectedTarget] then
+            S.selectedTarget = nil
+        end
+        S.status = S.running and "Searching target" or "Ready"
+        S.reason = ""
+    end
+    refreshRows()
+    pcall(updateLabels)
+    return true
+end
+
+-- Priority order: bosses first (higher level first), then mobs (higher level first).
+local function priorityList()
+    local list = {}
+    for nm in pairs(S.selected) do list[#list + 1] = nm end
+    table.sort(list, function(a, b)
+        local ab = BOSS_NAMES[a] == true
+        local bb = BOSS_NAMES[b] == true
+        if ab ~= bb then return ab end
+        local la = (ROWS[a] and ROWS[a].level) or 0
+        local lb = (ROWS[b] and ROWS[b].level) or 0
+        if la ~= lb then return la > lb end
+        return a < b
+    end)
+    return list
+end
+
 setRunning = function(v)
-    if v and not S.selectedTarget then
+    if v and next(S.selected) == nil then
         S.running = false
-        S.status = "Escolha um alvo"
+        S.status = "Select a target"
         S.reason = ""
         task.defer(function()
             pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
@@ -654,15 +712,8 @@ setRunning = function(v)
     end
     S.running = v == true
     if S.running then
-        S.tried = {}
-        S.travel = nil
-        S.hop = { list = {}, idx = 0, next = 0, island = "", builtAt = 0 }
-    S.waitingSince = nil
-    S.lastHP = nil
-    S.stuckAt = os.clock()
-    S.stuckLogged = false
-    S.badTargets = {}
-        S.status = "Iniciando"
+        resetFarmProgress()
+        S.status = "Starting"
         S.reason = S.selectedTarget or ""
     else
         releaseMotion()
@@ -673,12 +724,12 @@ setRunning = function(v)
         S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
         S.travel = nil
         S.tried = {}
-        S.status = "Parado"
+        S.status = "Idle"
         S.reason = ""
     end
 end
 
--- Ilha em que o personagem está (portal mais próximo) — usada para achar os spawners
+-- Island the character is on (nearest portal) - used to find the spawners
 local function currentIslandName()
     local _, _, root = body()
     if not root then return nil end
@@ -693,7 +744,7 @@ local function currentIslandName()
     return nil
 end
 
--- Partes de spawn (Workspace.Spawners.<Ilha> com o nome do mob): é onde o mob nasce
+-- Spawn parts (Workspace.Spawners.<Island> named after the mob): where the mob spawns
 local function spawnerList(mobName, islandName)
     local sp = workspace:FindFirstChild("Spawners")
     if not sp then return {} end
@@ -711,15 +762,17 @@ local function spawnerList(mobName, islandName)
     return list
 end
 
--- Sem mob vivo: pula entre os pontos de spawn do mob (0,55 s cada). Ficar em cima do
--- spawner tanto "marca presença" para o respawn quanto já deixa o personagem no lugar
--- certo quando o mob nasce — em vez de esperar parado no cadáver.
+-- No live mob: hop between the mob spawn points (0.55 s each). Standing on the
+-- spawner both marks presence for the respawn and leaves the character in the right
+-- spot when the mob spawns - instead of waiting still on the corpse.
 local function hopTick(root)
     local name = S.selectedTarget
+    if not name then return false end
     local island = S.islandOf[name] or currentIslandName()
     local now = os.clock()
-    if S.hop.island ~= tostring(island) or #S.hop.list == 0 or now - (S.hop.builtAt or 0) > 3 then
+    if S.hop.name ~= name or S.hop.island ~= tostring(island) or #S.hop.list == 0 or now - (S.hop.builtAt or 0) > 3 then
         S.hop.list = spawnerList(name, island)
+        S.hop.name = name
         S.hop.island = tostring(island)
         S.hop.builtAt = now
         if S.hop.idx > #S.hop.list then S.hop.idx = 0 end
@@ -746,7 +799,7 @@ local function hopTick(root)
     return true
 end
 
--- Quantos modelos com esse nome existem em cada pasta e quantos estao vivos
+-- How many models with this name exist in each folder and how many are alive
 local function folderStats(name)
     local parts = {}
     for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
@@ -761,27 +814,27 @@ local function folderStats(name)
                 end
             end
         end
-        parts[#parts + 1] = string.format("%s %d/%d vivos", folderName, alive, total)
+        parts[#parts + 1] = string.format("%s %d/%d alive", folderName, alive, total)
     end
     return table.concat(parts, " . ")
 end
 
--- Log de travada: alvo, estado, tool, hold, distancia, pastas. Guarda em S.diagLog e no console.
+-- Stuck log: target, state, tool, hold, distance, folders. Stored in S.diagLog and printed.
 local function diagStuck(model, hum, tr, proot)
     local ch = P.Character
     local tool = ch and ch:FindFirstChildOfClass("Tool")
     local parentName = tostring(model.Parent and model.Parent.Name or "?")
     local dist = (proot and tr) and (proot.Position - tr.Position).Magnitude or -1
     local okH, isAuto = pcall(function() return Hold.isAuto() end)
-    local line = string.format("[Frutuoso Farm][diag] %s (%s) hp=%s/%s state=%s tool=%s holdOn=%s isAuto=%s dist=%.1f cfgDist=%.0f cfgAltura=%.0f | %s",
+    local line = string.format("[Frutuoso Farm][diag] %s (%s) hp=%s/%s state=%s tool=%s holdOn=%s isAuto=%s dist=%.1f cfgDist=%.0f cfgHeight=%.0f | %s",
         tostring(model.Name), parentName,
         tostring(math.floor(hum.Health)), tostring(math.floor(hum.MaxHealth)),
         tostring(hum:GetState()):gsub("Enum%.HumanoidStateType%.", ""),
-        tool and tool.Name or "NENHUMA", tostring(S.holdOn), tostring(okH and isAuto),
+        tool and tool.Name or "NONE", tostring(S.holdOn), tostring(okH and isAuto),
         dist, S.distance, S.height, folderStats(model.Name))
     print(line)
-    S.reason = string.format("travado %s[%s] hp=%d tool=%s hold=%s auto=%s d=%.1f",
-        tostring(model.Name), parentName, math.floor(hum.Health), tool and tool.Name or "NENHUMA",
+    S.reason = string.format("stuck %s[%s] hp=%d tool=%s hold=%s auto=%s d=%.1f",
+        tostring(model.Name), parentName, math.floor(hum.Health), tool and tool.Name or "NONE",
         tostring(S.holdOn), tostring(okH and isAuto), dist)
     S.diagLog[#S.diagLog + 1] = string.format("%.2f %s", os.clock(), line)
     while #S.diagLog > 40 do table.remove(S.diagLog, 1) end
@@ -792,7 +845,7 @@ local function farmStep()
     if not S.alive or not S.running then return end
     local ch, h, root = body()
     if not h or not root then
-        S.status = "Sem personagem"
+        S.status = "No character"
         S.reason = ""
         return
     end
@@ -803,14 +856,14 @@ local function farmStep()
         end
         S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
         releaseMotion()
-        S.status = "Morto"
-        S.reason = "Aguardando respawn"
+        S.status = "Dead"
+        S.reason = "Waiting for respawn"
         return
     end
     local name = S.selectedTarget
-    if not name then
+    if next(S.selected) == nil then
         releaseMotion()
-        S.status = "Escolha um alvo"
+        S.status = "Select a target"
         S.reason = ""
         return
     end
@@ -818,8 +871,8 @@ local function farmStep()
     if S.targetModel and S.targetHum and S.targetHum.Parent then
         if isTargetDead(S.targetModel, S.targetHum) then
             S.kills += 1
-            -- NÃO desliga o Auto M1 no abate: o ataque segue ligado e já pega o
-            -- próximo mob assim que ele aparecer (antes havia 1 s de reativação).
+            -- Does NOT turn off Auto M1 on kill: the attack stays on and already catches the
+            -- next mob as soon as it appears (there used to be a 1 s re-arm delay).
             S.hop.next = 0
             S.waitingSince = nil
             S.lastHP = nil
@@ -832,9 +885,9 @@ local function farmStep()
         releaseMotion()
     end
 
-    -- Watchdog: HP do alvo sem mudar. Em 1,5 s registra o diagnostico e, se estiver
-    -- colado no alvo com o M1 ligado, poe o modelo na blacklist (15 s) e solta;
-    -- em 3 s solta de qualquer forma.
+    -- Watchdog: target HP not changing. At 1.5 s logs the diagnostics and, if stuck
+    -- on the target with M1 on, blacklists the model (15 s) and drops it;
+    -- at 3 s drops it anyway.
     if S.targetModel and S.targetHum and S.targetHum.Parent then
         local hp = S.targetHum.Health
         if S.lastHP == nil or hp ~= S.lastHP then
@@ -855,7 +908,7 @@ local function farmStep()
                     S.stuckAt = os.clock()
                     S.hop.next = 0
                     releaseMotion()
-                    S.status = "Alvo travado"
+                    S.status = "Target stuck"
                     return
                 end
             end
@@ -866,15 +919,37 @@ local function farmStep()
                 S.stuckLogged = false
                 S.hop.next = 0
                 releaseMotion()
-                S.status = "Alvo travado"
+                S.status = "Target stuck"
                 return
             end
         end
     end
 
     if not S.targetModel then
-        local m, th, tr = findAliveTarget(name, root.Position)
-        if m then
+        local list = priorityList()
+        if #list == 0 then
+            releaseMotion()
+            S.status = "Select a target"
+            S.reason = ""
+            return
+        end
+        -- 1) highest-priority selected target that has a live model
+        local m, th, tr, picked
+        for _, tname in ipairs(list) do
+            m, th, tr = findAliveTarget(tname, root.Position)
+            if m then
+                picked = tname
+                break
+            end
+        end
+        if picked then
+            if S.selectedTarget ~= picked then
+                S.selectedTarget = picked
+                S.tried = {}
+                S.hop = { list = {}, name = "", idx = 0, next = 0, island = "", builtAt = 0 }
+                S.waitingSince = nil
+                S.stuckLogged = false
+            end
             S.targetModel, S.targetHum, S.targetRoot = m, th, tr
             S.travel = nil
             S.tried = {}
@@ -883,7 +958,6 @@ local function farmStep()
             S.waitingSince = nil
             S.stuckLogged = false
             if S.reholdOnSwitch then
-                -- teste (c): re-arma o hold na troca de alvo
                 pcall(function() Hold.setAuto(false) end)
                 task.wait(0.05)
                 pcall(function() Hold.setAuto(true) end)
@@ -891,9 +965,16 @@ local function farmStep()
             end
         else
             releaseMotion()
-            -- Sem mob vivo: primeiro pula entre os spawners da ilha (o mob nasce perto
-            -- de você e o próximo passo já ataca); só depois cai no espera/viajar.
-            if S.autoTravel and hopTick(root) then
+            -- 2) no live target: hop the spawners of the selected targets in priority order
+            local hopped = false
+            for _, tname in ipairs(list) do
+                S.selectedTarget = tname
+                if S.autoTravel and hopTick(root) then
+                    hopped = true
+                    break
+                end
+            end
+            if hopped then
                 S.waitingSince = nil
                 return
             end
@@ -901,28 +982,30 @@ local function farmStep()
                 pcall(function() Hold.setAuto(false) end)
                 S.holdOn = false
             end
-            if findAnyModel(name) then
-                -- "Aguardando respawn" no máximo 3 s: cadáver na pasta não pode prender o loop
+            local first = list[1]
+            S.selectedTarget = first
+            if findAnyModel(first) then
+                -- waiting for respawn is capped at 3 s
                 S.waitingSince = S.waitingSince or os.clock()
                 if os.clock() - S.waitingSince > 3 then
                     S.waitingSince = nil
                     if S.autoTravel then
-                        travelTick(name, root)
+                        travelTick(first, root)
                     else
-                        S.status = "Sem alvo"
-                        S.reason = "Ative viajar ou vá para a ilha"
+                        S.status = "No target"
+                        S.reason = "Enable travel or go to the island"
                     end
                 else
-                    S.status = "Aguardando respawn"
-                    S.reason = name
+                    S.status = "Waiting for respawn"
+                    S.reason = first
                 end
             else
                 S.waitingSince = nil
                 if S.autoTravel then
-                    travelTick(name, root)
+                    travelTick(first, root)
                 else
-                    S.status = "Sem alvo"
-                    S.reason = "Ative viajar ou vá para a ilha"
+                    S.status = "No target"
+                    S.reason = "Enable travel or go to the island"
                 end
             end
             return
@@ -950,6 +1033,39 @@ local function farmStep()
         pcall(function() Hold.setAuto(false) end)
         S.holdOn = false
     end
+
+    -- Auto Skills: casts the selected skills of the chosen weapon (one per tick, skips cooldowns)
+    if S.weapon.auto and #S.weapon.skills > 0 and os.clock() >= S.weapon.next then
+        S.weapon.next = os.clock() + (tonumber(S.weapon.delay) or 0.6)
+        local tool = ch:FindFirstChildOfClass("Tool")
+        if tool and (S.weapon.current == "" or tool.Name == S.weapon.current) then
+            local cds = P:FindFirstChild("SkillsOnCooldown")
+            local now = os.time()
+            local n = #S.weapon.skills
+            local chosen
+            for _ = 1, n do
+                S.weapon.idx = (S.weapon.idx % n) + 1
+                local sk = S.weapon.skills[S.weapon.idx]
+                local onCd = false
+                if cds then
+                    local cd = cds:FindFirstChild(sk.name)
+                    if cd then
+                        local okv, v = pcall(function() return tonumber(cd.Value) end)
+                        onCd = true
+                        if okv and v then onCd = v > now end
+                    end
+                end
+                if not onCd then
+                    chosen = sk
+                    break
+                end
+            end
+            if chosen then
+                fire(Remotes.RequestSkillUse, chosen.name, true)
+                S.weapon.castCount = (S.weapon.castCount or 0) + 1
+            end
+        end
+    end
 end
 
 table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
@@ -961,20 +1077,20 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     ensureMotion(root)
 
     local base = CFrame.new(tr.Position) * tr.CFrame.Rotation
-    -- 1) Posicao horizontal (XZ) por tipo de TP
+    -- 1) Horizontal position (XZ) per TP mode
     local flatPos, lookFlat
 
-    if S.farmType == "Girando" then
+    if S.farmType == "Orbit" then
         S.orbitAngle = (S.orbitAngle + math.rad(S.orbitSpeed) * dt) % (math.pi * 2)
         local offset = Vector3.new(math.sin(S.orbitAngle) * S.distance, 0, math.cos(S.orbitAngle) * S.distance)
         flatPos = base:PointToWorldSpace(offset)
         lookFlat = tr.Position
-    elseif S.farmType == "Acima" then
+    elseif S.farmType == "Above" then
         flatPos = tr.Position
         local flat = Vector3.new(tr.CFrame.LookVector.X, 0, tr.CFrame.LookVector.Z)
         if flat.Magnitude < 0.01 then flat = Vector3.new(0.01, 0, 0) end
         lookFlat = tr.Position + flat.Unit * 0.5
-    elseif S.farmType == "Na frente" then
+    elseif S.farmType == "In front" then
         flatPos = base:PointToWorldSpace(Vector3.new(0, 0, -S.distance))
         lookFlat = tr.Position
     else
@@ -982,16 +1098,16 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
         lookFlat = tr.Position
     end
 
-    -- 2) Altura: peito (root) do jogador na altura do peito (root) do mob, com o chao real
-    -- como piso minimo (mob maior nao empurra mais o root para baixo do terreno).
-    -- Em mobs gigantes a subida fica limitada a MAX_RISE acima do piso.
+    -- 2) Height: player chest (root) at the mob chest (root) height, with the real ground
+    -- as minimum floor (bigger mobs no longer push the root under the terrain).
+    -- On giant mobs the rise is limited to MAX_RISE above the floor.
     local rootAboveGround = h.HipHeight + root.Size.Y / 2
     local ground = groundYAt(flatPos.X, flatPos.Z, tr.Position.Y, ch)
     local y = tr.Position.Y
     if ground then
         y = math.max(y, ground + rootAboveGround + 0.5)
     end
-    if S.farmType == "Acima" then
+    if S.farmType == "Above" then
         y = y + math.max(S.height, 4)
     else
         y = y + S.height
@@ -1005,12 +1121,12 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     S.lastDest = { dest.X, dest.Y, dest.Z, S.height }
     S.lastGroundY = ground
 
-    -- teste (b): se ja esta colado no destino, nao reescreve o CFrame todo quadro
+    -- test (b): if already glued to the destination, do not rewrite the CFrame every frame
     if S.repositionEps > 0 and (root.Position - dest).Magnitude < S.repositionEps then return end
     placeCharacter(root, dest, look)
 end))
 
---// ===================== JANELA (FRUTUOSO HUB) =====================
+--// ===================== WINDOW (FRUTUOSO HUB) =====================
 local Window = Library:CreateWindow({
     Logo = "rbxassetid://98507253428744",
     LogoSize = UDim2.fromOffset(126, 42),
@@ -1033,7 +1149,150 @@ Window:AddHomeTab({
     },
 })
 
---// ===================== LISTA CUSTOM (NOME + NÍVEL) =====================
+--// ===================== WEAPONS & SKILLS =====================
+local SkillsFolder = RS:FindFirstChild("Skills")
+
+local function weaponSkills(weaponName)
+    local list = {}
+    if not weaponName or weaponName == "" then return list end
+    local av = P:FindFirstChild("AvailableSkills")
+    local folder = SkillsFolder and SkillsFolder:FindFirstChild(weaponName)
+    if not (av and folder) then return list end
+    for _, c in ipairs(av:GetChildren()) do
+        local level = tonumber(c:GetAttribute("SkillLevel")) or 0
+        if level > 0 and folder:FindFirstChild(c.Name) then
+            list[#list + 1] = { name = c.Name, level = level }
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.level ~= b.level then return a.level < b.level end
+        return a.name < b.name
+    end)
+    return list
+end
+
+local function refreshSkills()
+    S.weapon.skills = weaponSkills(S.weapon.current)
+    local names = {}
+    for _, sk in ipairs(S.weapon.skills) do names[#names + 1] = sk.name end
+    for nm in pairs(S.weapon.selected) do
+        local found = false
+        for _, v in ipairs(names) do
+            if v == nm then
+                found = true
+                break
+            end
+        end
+        if not found then S.weapon.selected[nm] = nil end
+    end
+    if #names == 0 then names = { "—" } end
+    if ui.skillsDropdown then pcall(function() ui.skillsDropdown:SetValues(names) end) end
+    if ui.weaponInfoLabel then
+        ui.weaponInfoLabel:SetText(string.format("Weapon: %s · Skills: %d%s",
+            S.weapon.current ~= "" and S.weapon.current or "—", #S.weapon.skills,
+            S.weapon.message ~= "" and (" · " .. S.weapon.message) or ""))
+    end
+end
+
+local function buildWeaponList()
+    local set, list = {}, {}
+    local inv = P:FindFirstChild("Inventory")
+    local function add(nm)
+        if not nm or nm == "" or set[nm] then return end
+        if SkillsFolder and not SkillsFolder:FindFirstChild(nm) then return end
+        set[nm] = true
+        list[#list + 1] = nm
+    end
+    if SkillsFolder then
+        for _, c in ipairs(SkillsFolder:GetChildren()) do
+            if (inv and inv:FindFirstChild(c.Name)) or P.Backpack:FindFirstChild(c.Name) then add(c.Name) end
+        end
+    end
+    for _, statName in ipairs({ "CurrentWeapon", "CurrentFruit", "CurrentPower" }) do
+        local ok, v = pcall(function() return P.Stats[statName].Value end)
+        if ok then add(v) end
+    end
+    table.sort(list)
+    S.weapon.list = list
+    return list
+end
+
+local function equipWeapon(name)
+    if type(name) ~= "string" or name == "" then return false end
+    S.weapon.current = name
+    S.weapon.message = "equipping..."
+    S.weapon.selected = {}
+    S.weapon.idx = 0
+    local tool = P.Backpack:FindFirstChild(name)
+    if not tool then
+        -- weapon lives in the inventory: ask the game to equip it, then grab the tool
+        fire(Remotes.Weapons.RequestEquipWeapon, name)
+    else
+        local ch = P.Character
+        local h = ch and ch:FindFirstChildOfClass("Humanoid")
+        if h then
+            S.holdOn = false
+            pcall(function() h:EquipTool(tool) end)
+        end
+    end
+    refreshSkills()
+    task.spawn(function()
+        task.wait(1.0)
+        local ch = P.Character
+        local h = ch and ch:FindFirstChildOfClass("Humanoid")
+        local tool2 = P.Backpack:FindFirstChild(name)
+        local inHand = ch and ch:FindFirstChildOfClass("Tool")
+        if tool2 and h and (not inHand or inHand.Name ~= name) then
+            S.holdOn = false
+            pcall(function() h:EquipTool(tool2) end)
+        end
+        task.wait(0.6)
+        S.weapon.message = ""
+        refreshSkills()
+    end)
+    return true
+end
+
+local function refreshWeapons()
+    local list = buildWeaponList()
+    local ok, cur = pcall(function() return P.Stats.CurrentWeapon.Value end)
+    if ok and type(cur) == "string" and cur ~= "" then
+        local has = false
+        for _, nm in ipairs(list) do
+            if nm == S.weapon.current then
+                has = true
+                break
+            end
+        end
+        if not has then S.weapon.current = cur end
+    end
+    if #list == 0 then list = { "—" } end
+    if ui.weaponDropdown then
+        pcall(function() ui.weaponDropdown:SetValues(list) end)
+        if S.weapon.current ~= "" then
+            S.weapon.silent = true
+            pcall(function() ui.weaponDropdown:SetValue(S.weapon.current) end)
+            S.weapon.silent = false
+        end
+    end
+    refreshSkills()
+end
+
+-- Auto Attack (M1) checkbox shared by the Farm and Weapons boxes
+local function setAutoM1(v, from)
+    S.autoM1 = v == true
+    if not S.autoM1 and S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    if S._syncM1 then return end
+    S._syncM1 = true
+    if from ~= "m1" and ui.m1Toggle then pcall(function() ui.m1Toggle:SetValue(S.autoM1) end) end
+    if from ~= "aa" and ui.autoAttack then pcall(function() ui.autoAttack:SetValue(S.autoM1) end) end
+    S._syncM1 = false
+end
+
+--// ===================== CUSTOM LIST (NAME + LEVEL) =====================
 local function buildTargetList(groupbox, entries, height, rowsTable)
     local holder = Instance.new("Frame")
     holder.Name = "TargetList"
@@ -1125,13 +1384,13 @@ local function buildTargetList(groupbox, entries, height, rowsTable)
         }
 
         row.MouseEnter:Connect(function()
-            if S.selectedTarget ~= item.name then row.BackgroundColor3 = Scheme.ControlColor end
+            if not S.selected[item.name] then row.BackgroundColor3 = Scheme.ControlColor end
         end)
         row.MouseLeave:Connect(function()
-            if S.selectedTarget ~= item.name then row.BackgroundColor3 = Scheme.MainColor end
+            if not S.selected[item.name] then row.BackgroundColor3 = Scheme.MainColor end
         end)
         row.MouseButton1Click:Connect(function()
-            if selectTarget then selectTarget(item.name) end
+            if toggleTarget then toggleTarget(item.name) end
         end)
     end
     return holder
@@ -1147,75 +1406,123 @@ local function dropdownValue(dd, fallback)
     return fallback
 end
 
---// ===================== ABA FARM =====================
+--// ===================== FARM TAB =====================
 local FarmTab = Window:AddTab("Farm", "crosshair")
-local MobsBox = FarmTab:AddLeftGroupbox("Mobs", "swords")
+local MobsBox = FarmTab:AddLeftGroupbox("Mobs (multi-select)", "swords")
 buildTargetList(MobsBox, MOBS, 188, ROWS)
-local BossBox = FarmTab:AddLeftGroupbox("Bosses", "crown")
+local BossBox = FarmTab:AddLeftGroupbox("Bosses (multi-select)", "crown")
 buildTargetList(BossBox, BOSSES, 188, ROWS)
 
 local FarmBox = FarmTab:AddRightGroupbox("Auto Farm", "crosshair")
-ui.farmToggle = FarmBox:AddToggle("FarmAtivo", {
+ui.farmToggle = FarmBox:AddToggle("FarmEnabled", {
     Text = "Auto Farm",
     Default = false,
     Callback = function(v) if setRunning then setRunning(v) end end,
 })
-ui.typeDropdown = FarmBox:AddDropdown("TipoFarm", {
-    Text = "Tipo de TP",
-    Values = { "Atrás", "Na frente", "Acima", "Girando" },
+ui.typeDropdown = FarmBox:AddDropdown("FarmMode", {
+    Text = "TP Mode",
+    Values = { "Behind", "In front", "Above", "Orbit" },
     Default = 1,
-    Callback = function(v) S.farmType = tostring(v or "Atrás") end,
+    Callback = function(v) S.farmType = tostring(v or "Behind") end,
 })
-ui.distanceSlider = FarmBox:AddSlider("Distancia", {
-    Text = "Distância",
+ui.distanceSlider = FarmBox:AddSlider("Distance", {
+    Text = "Distance",
     Default = 6, Min = 1, Max = 30, Rounding = 0,
     Callback = function(v) S.distance = tonumber(v) or 6 end,
 })
-ui.heightSlider = FarmBox:AddSlider("Altura", {
-    Text = "Altura",
+ui.heightSlider = FarmBox:AddSlider("Height", {
+    Text = "Height",
     Default = 0, Min = 0, Max = 30, Rounding = 0,
     Callback = function(v) S.height = tonumber(v) or 0 end,
 })
-ui.orbitSlider = FarmBox:AddSlider("GiroVel", {
-    Text = "Velocidade do giro",
+ui.orbitSlider = FarmBox:AddSlider("OrbitSpeed", {
+    Text = "Orbit speed",
     Default = 90, Min = 10, Max = 360, Rounding = 0, Suffix = "°/s",
     Callback = function(v) S.orbitSpeed = tonumber(v) or 90 end,
 })
 ui.m1Toggle = FarmBox:AddToggle("AutoM1", {
-    Text = "Ataque automático (M1)",
+    Text = "Auto Attack (M1)",
     Default = true,
-    Callback = function(v)
-        S.autoM1 = v == true
-        if not S.autoM1 and S.holdOn then
-            pcall(function() Hold.setAuto(false) end)
-            S.holdOn = false
-        end
-    end,
+    Callback = function(v) setAutoM1(v, "m1") end,
 })
-ui.travelToggle = FarmBox:AddToggle("Viajar", {
-    Text = "Viajar para a ilha do alvo",
+ui.travelToggle = FarmBox:AddToggle("AutoTravel", {
+    Text = "Travel to target island",
     Default = true,
     Callback = function(v) S.autoTravel = v == true end,
 })
 
-local FarmStatus = FarmTab:AddRightGroupbox("Status", "activity")
-ui.statusLabel = FarmStatus:AddLabel("Status: Parado")
-ui.targetLabel = FarmStatus:AddLabel("Alvo: nenhum")
-ui.killLabel = FarmStatus:AddLabel("Abates: 0")
-ui.goldLabel = FarmStatus:AddLabel("Ouro: —")
+local WeaponBox = FarmTab:AddRightGroupbox("Weapons & Skills", "swords")
+ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
+    Text = "Weapon (equip on select)",
+    Values = { "—" },
+    Default = 1,
+    Searchable = true,
+    Callback = function(v)
+        if S.weapon.silent then return end
+        local nm = tostring(v or "")
+        if nm ~= "" and nm ~= "—" then equipWeapon(nm) end
+    end,
+})
+WeaponBox:AddButton({
+    Text = "Refresh weapons & skills",
+    Func = function()
+        refreshWeapons()
+        S.weapon.message = "refreshed"
+        refreshSkills()
+        task.delay(1.6, function()
+            if S.weapon.message == "refreshed" then
+                S.weapon.message = ""
+                pcall(refreshSkills)
+            end
+        end)
+    end,
+})
+ui.skillsDropdown = WeaponBox:AddDropdown("SkillSelect", {
+    Text = "Skills",
+    Values = { "—" },
+    Default = 1,
+    Multi = true,
+    Searchable = true,
+    Callback = function(v)
+        S.weapon.selected = {}
+        if type(v) == "table" then
+            for nm in pairs(v) do S.weapon.selected[tostring(nm)] = true end
+        end
+    end,
+})
+ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
+    Text = "Auto Skills",
+    Default = false,
+    Callback = function(v)
+        S.weapon.auto = v == true
+        S.weapon.next = 0
+    end,
+})
+ui.autoAttack = WeaponBox:AddToggle("AutoAttack", {
+    Text = "Auto Attack (M1)",
+    Default = true,
+    Callback = function(v) setAutoM1(v, "aa") end,
+})
+ui.weaponInfoLabel = WeaponBox:AddLabel("Weapon: —")
 
---// ===================== ABA BOUNTIES =====================
+local FarmStatus = FarmTab:AddRightGroupbox("Status", "activity")
+ui.statusLabel = FarmStatus:AddLabel("Status: Idle")
+ui.targetLabel = FarmStatus:AddLabel("Target: none")
+ui.killLabel = FarmStatus:AddLabel("Kills: 0")
+ui.goldLabel = FarmStatus:AddLabel("Gold: —")
+
+--// ===================== BOUNTIES TAB =====================
 local BountyTab = Window:AddTab("Bounties", "scroll")
 local BountyBox = BountyTab:AddLeftGroupbox("Auto Bounties", "scroll")
 ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
-    Text = "Auto Bounties (aceitar, farmar e resgatar)",
+    Text = "Auto Bounties (accept, farm and claim)",
     Default = false,
     Callback = function(v) S.bounty.auto = v == true end,
 })
 local bountyKeys = {}
 for _, b in ipairs(BOUNTIES) do bountyKeys[#bountyKeys + 1] = tostring(b.Key or b.Mob) end
 ui.bountyDropdown = BountyBox:AddDropdown("BountyFiltro", {
-    Text = "Bounties a ignorar",
+    Text = "Bounties to ignore",
     Values = bountyKeys,
     Default = 1,
     Multi = true,
@@ -1226,11 +1533,11 @@ ui.bountyDropdown = BountyBox:AddDropdown("BountyFiltro", {
         end
     end,
 })
-ui.bountyActiveLabel = BountyBox:AddLabel("Ativa: —")
-ui.bountyOffersLabel = BountyBox:AddLabel("Ofertas: —")
-ui.bountyInfoLabel = BountyBox:AddLabel("Concluídas: —")
+ui.bountyActiveLabel = BountyBox:AddLabel("Active: —")
+ui.bountyOffersLabel = BountyBox:AddLabel("Offers: —")
+ui.bountyInfoLabel = BountyBox:AddLabel("Completed: —")
 BountyBox:AddButton({
-    Text = "Atualizar ofertas",
+    Text = "Refresh offers",
     Func = function()
         S.bounty.next = 0
         local ok, b = inv(Remotes.BountyRequest, "Get")
@@ -1243,14 +1550,14 @@ BountyBox:AddButton({
 
 local QuestsBox = BountyTab:AddRightGroupbox("Golden Quests & Passes", "scroll")
 ui.questsToggle = QuestsBox:AddToggle("AutoQuests", {
-    Text = "Auto resgatar (Golden / Battle Pass)",
+    Text = "Auto claim (Golden / Battle Pass)",
     Default = false,
     Callback = function(v) S.quests.auto = v == true; S.quests.next = 0 end,
 })
 ui.questsLabel = QuestsBox:AddLabel("Golden: —")
 ui.passLabel = QuestsBox:AddLabel("Battle Pass: —")
 QuestsBox:AddButton({
-    Text = "Resgatar agora",
+    Text = "Claim now",
     Func = function()
         S.quests.next = 0
         local ok, g = inv(Remotes.RequestGoldenQuests)
@@ -1269,7 +1576,7 @@ QuestsBox:AddButton({
                 end
             end
             S.quests.goldenClaimed += claimed
-            S.quests.last = claimed > 0 and ("resgatou " .. claimed) or "nada a resgatar"
+            S.quests.last = claimed > 0 and ("claimed " .. claimed) or "nothing to claim"
         end
         local bp = Remotes:FindFirstChild("BattlePass")
         local claimAll = bp and bp:FindFirstChild("ClaimAllTiers")
@@ -1277,8 +1584,8 @@ QuestsBox:AddButton({
     end,
 })
 
---// ===================== ABA PROGRESSÃO =====================
-local ProgTab = Window:AddTab("Progressão", "bar-chart-3")
+--// ===================== PROGRESS TAB =====================
+local ProgTab = Window:AddTab("Progress", "bar-chart-3")
 
 -- Traits
 local traitConfigOK, TraitConfig = pcall(function() return require(Modules:WaitForChild("TraitConfig")) end)
@@ -1301,9 +1608,9 @@ if #TRAIT_LABELS == 0 then
 end
 
 local TraitsBox = ProgTab:AddLeftGroupbox("Traits", "bar-chart-3")
-ui.traitInfoLabel = TraitsBox:AddLabel("Cristais: — · Pity: —")
+ui.traitInfoLabel = TraitsBox:AddLabel("Crystals: — · Pity: —")
 ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
-    Text = "Arma (slot do trait)",
+    Text = "Weapon (trait slot)",
     Values = { "1", "2", "3" },
     Default = 1,
     Callback = function(v)
@@ -1311,7 +1618,7 @@ ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
     end,
 })
 ui.traitKeepDropdown = TraitsBox:AddDropdown("TraitKeep", {
-    Text = "Parar quando sair (mantém)",
+    Text = "Stop when rolled (keep)",
     Values = TRAIT_LABELS,
     Default = 1,
     Multi = true,
@@ -1327,13 +1634,13 @@ ui.traitKeepDropdown = TraitsBox:AddDropdown("TraitKeep", {
     end,
 })
 ui.traitAutoToggle = TraitsBox:AddToggle("TraitAuto", {
-    Text = "Auto reroll (1 cristal ou 2500 gold)",
+    Text = "Auto reroll (1 crystal or 2500 gold)",
     Default = false,
     Callback = function(v) S.trait.auto = v == true; S.trait.next = 0 end,
 })
-ui.traitStatusLabel = TraitsBox:AddLabel("Trait atual: —")
+ui.traitStatusLabel = TraitsBox:AddLabel("Current trait: —")
 TraitsBox:AddButton({
-    Text = "Reroll 1x agora",
+    Text = "Reroll once now",
     Func = function()
         local keepIds = {}
         for id in pairs(S.trait.keep) do keepIds[#keepIds + 1] = id end
@@ -1342,44 +1649,44 @@ TraitsBox:AddButton({
     end,
 })
 
--- Raças
-local RacesBox = ProgTab:AddRightGroupbox("Raças", "crown")
-ui.raceInfoLabel = RacesBox:AddLabel("Raça: — · Essências: —")
-ui.raceDropdown = RacesBox:AddDropdown("RaceAlvo", {
-    Text = "Raça alvo (roll aleatório)",
+-- Races
+local RacesBox = ProgTab:AddRightGroupbox("Races", "crown")
+ui.raceInfoLabel = RacesBox:AddLabel("Race: — · Essences: —")
+ui.raceDropdown = RacesBox:AddDropdown("RaceTarget", {
+    Text = "Target race (random roll)",
     Values = { "—" },
     Default = 1,
     Searchable = true,
     Callback = function(v) S.race.target = tostring(v or "") end,
 })
 ui.raceAutoToggle = RacesBox:AddToggle("RaceAuto", {
-    Text = "Auto roll até a raça alvo (1 Essence of Rebirth)",
+    Text = "Auto roll until target race (1 Essence of Rebirth)",
     Default = false,
     Callback = function(v) S.race.auto = v == true; S.race.next = 0 end,
 })
 ui.raceStatusLabel = RacesBox:AddLabel("Status: —")
 RacesBox:AddButton({
-    Text = "Trocar direto pela raça alvo (preço do jogo)",
+    Text = "Change directly to target race (game price)",
     Func = function()
         if S.race.target == "" or S.race.target == "—" then return end
         local ok, res, err = inv(Remotes.RequestRaceChange, S.race.target)
-        S.race.message = ok and ("troca: " .. tostring(res) .. (err and (" / " .. tostring(err)) or "")) or "falhou"
+        S.race.message = ok and ("change: " .. tostring(res) .. (err and (" / " .. tostring(err)) or "")) or "failed"
     end,
 })
 
---// ===================== ABA RELÍQUIAS =====================
-local RelicTab = Window:AddTab("Relíquias", "skull")
+--// ===================== RELICS TAB =====================
+local RelicTab = Window:AddTab("Relics", "skull")
 local RelicBox = RelicTab:AddLeftGroupbox("Void Dealer", "skull")
 ui.relicToggle = RelicBox:AddToggle("RelicAuto", {
-    Text = "Auto comprar relíquias (ir ao dealer, Buy nas ofertas)",
+    Text = "Auto buy relics (go to dealer, Buy offers)",
     Default = false,
     Callback = function(v) S.relic.auto = v == true; S.relic.next = 0; S.relic.lastTp = 0 end,
 })
-ui.relicInfoLabel = RelicBox:AddLabel("Traces: — · Rotação: —")
+ui.relicInfoLabel = RelicBox:AddLabel("Traces: — · Rotation: —")
 ui.relicStatusLabel = RelicBox:AddLabel("Status: —")
-ui.relicStockLabel = RelicBox:AddLabel("Estoque: —")
+ui.relicStockLabel = RelicBox:AddLabel("Stock: —")
 RelicBox:AddButton({
-    Text = "Atualizar estoque",
+    Text = "Refresh stock",
     Func = function()
         local ok, d = inv(Remotes.VoidDealerRequest, "Get")
         if ok and type(d) == "table" then
@@ -1389,7 +1696,7 @@ RelicBox:AddButton({
     end,
 })
 RelicBox:AddButton({
-    Text = "Abrir relíquias prontas",
+    Text = "Open ready relics",
     Func = function()
         local ok, d = inv(Remotes.VoidDealerRequest, "Get")
         if not (ok and type(d) == "table") then return end
@@ -1403,25 +1710,25 @@ RelicBox:AddButton({
                 if okO then opened += 1 end
             end
         end
-        S.relic.message = "abriu " .. opened .. " relíquia(s)"
+        S.relic.message = "opened " .. opened .. " relic(s)"
     end,
 })
 
---// ===================== ABA TELEPORT =====================
+--// ===================== TELEPORT TAB =====================
 local TPTab = Window:AddTab("Teleport", "map-pin")
-local IslandsBox = TPTab:AddLeftGroupbox("Ilhas", "map-pin")
+local IslandsBox = TPTab:AddLeftGroupbox("Islands", "map-pin")
 local islandNames = {}
 for _, p in ipairs(portalList()) do islandNames[#islandNames + 1] = p.name end
 if #islandNames == 0 then islandNames = { "Mushroom Village" } end
 ui.islandDropdown = IslandsBox:AddDropdown("IslandSelect", {
-    Text = "Ilha",
+    Text = "Island",
     Values = islandNames,
     Default = 1,
     Searchable = true,
 })
 ui.tpStatusLabel = IslandsBox:AddLabel("Status: —")
 IslandsBox:AddButton({
-    Text = "Teleportar para a ilha",
+    Text = "Teleport to island",
     Func = function()
         local name = tostring(dropdownValue(ui.islandDropdown, islandNames[1]) or islandNames[1])
         local portals = workspace:FindFirstChild("Portals")
@@ -1429,11 +1736,11 @@ IslandsBox:AddButton({
         local portalName = portal and tostring(portal:GetAttribute("PortalName") or portal.Name) or name
         fire(Remotes.RequestTeleport, portalName)
         S.islandOf["__tp"] = name
-        if ui.tpStatusLabel then ui.tpStatusLabel:SetText("Status: viajando para " .. name) end
+        if ui.tpStatusLabel then ui.tpStatusLabel:SetText("Status: traveling to " .. name) end
     end,
 })
 
-local NpcsBox = TPTab:AddRightGroupbox("NPCs & Estações", "map-pin")
+local NpcsBox = TPTab:AddRightGroupbox("NPCs & Stations", "map-pin")
 local npcNames = {}
 do
     local I = workspace:FindFirstChild("Interactables")
@@ -1460,14 +1767,14 @@ do
     if #npcNames == 0 then npcNames = { "Trait Altar" } end
 end
 ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
-    Text = "NPC / estação",
+    Text = "NPC / station",
     Values = npcNames,
     Default = 1,
     Searchable = true,
 })
 ui.npcStatusLabel = NpcsBox:AddLabel("Status: —")
 NpcsBox:AddButton({
-    Text = "Ir até o NPC",
+    Text = "Go to NPC",
     Func = function()
         local want = tostring(dropdownValue(ui.npcDropdown, npcNames[1]) or npcNames[1])
         local pos, lookAt
@@ -1495,7 +1802,7 @@ NpcsBox:AddButton({
         end
         if not pos and want == "Trait Altar" then pos = Vector3.new(940, 12, -893) end
         if not pos then
-            if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: não carregado (vá para a ilha primeiro)") end
+            if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: not loaded (go to the island first)") end
             return
         end
         local _, _, root = body()
@@ -1505,21 +1812,21 @@ NpcsBox:AddButton({
         if flat.Magnitude < 0.5 then flat = Vector3.new(3, 0, 0) end
         flat = flat.Unit * 5
         simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
-        if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: indo até " .. want) end
+        if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: going to " .. want) end
     end,
 })
 
---// ===================== ABA PLAYER =====================
+--// ===================== PLAYER TAB =====================
 local PlayerTab = Window:AddTab("Player", "activity")
-local StatsBox2 = PlayerTab:AddLeftGroupbox("Jogador", "activity")
-ui.pLevelLabel = StatsBox2:AddLabel("Nível: —")
-ui.pGoldLabel = StatsBox2:AddLabel("Ouro: —")
-ui.pRaceLabel = StatsBox2:AddLabel("Raça: —")
-ui.pGearLabel = StatsBox2:AddLabel("Arma: — · Fruta: — · Power: —")
-ui.pKillLabel = StatsBox2:AddLabel("Abates: 0")
-ui.pTimeLabel = StatsBox2:AddLabel("Sessão: 0 min")
+local StatsBox2 = PlayerTab:AddLeftGroupbox("Player", "activity")
+ui.pLevelLabel = StatsBox2:AddLabel("Level: —")
+ui.pGoldLabel = StatsBox2:AddLabel("Gold: —")
+ui.pRaceLabel = StatsBox2:AddLabel("Race: —")
+ui.pGearLabel = StatsBox2:AddLabel("Weapon: — · Fruit: — · Power: —")
+ui.pKillLabel = StatsBox2:AddLabel("Kills: 0")
+ui.pTimeLabel = StatsBox2:AddLabel("Session: 0 min")
 
-local EspBox = PlayerTab:AddRightGroupbox("ESP & Utilitários", "monitor")
+local EspBox = PlayerTab:AddRightGroupbox("ESP & Utilities", "monitor")
 ui.espMobsToggle = EspBox:AddToggle("EspMobs", {
     Text = "ESP mobs",
     Default = false,
@@ -1536,7 +1843,7 @@ ui.antiAfkToggle = EspBox:AddToggle("AntiAfk", {
     Callback = function(v) S.antiAfk = v == true end,
 })
 
---// ===================== ABA CONFIG =====================
+--// ===================== CONFIG TAB =====================
 local ConfigTab = Window:AddTab("Config", "settings")
 local MenuBox = ConfigTab:AddLeftGroupbox("Menu", "monitor")
 MenuBox:AddLabel("Toggle UI"):AddKeyPicker("MenuKeybind", {
@@ -1546,7 +1853,7 @@ MenuBox:AddLabel("Toggle UI"):AddKeyPicker("MenuKeybind", {
     Mode = "Toggle",
 })
 MenuBox:AddToggle("AlwaysOnTop", {
-    Text = "Sempre na frente",
+    Text = "Always on top",
     Default = false,
     Callback = function(v) Window:SetAlwaysOnTop(v == true) end,
 })
@@ -1559,7 +1866,7 @@ MenuBox:AddButton({
     end,
 })
 
---// ===================== SUBSISTEMAS (TICKS) =====================
+--// ===================== SUBSYSTEMS (TICKS) =====================
 local function invCount(name)
     local inv = P:FindFirstChild("Inventory")
     local it = inv and inv:FindFirstChild(name)
@@ -1581,7 +1888,7 @@ local function bountyMobName(key)
 end
 
 local function bountyAllowed(key)
-    -- dropdown "Bounties a ignorar": o que estiver marcado fica de fora
+    -- dropdown "Bounties to ignore": whatever is checked is skipped
     return not (S.bounty.set[key] == true or S.bounty.set[tostring(key)] == true)
 end
 
@@ -1663,7 +1970,7 @@ local function questsTick()
     S.quests.next = os.clock() + 6
     local claimed = claimGoldenAndPass()
     S.quests.goldenClaimed += claimed
-    S.quests.last = "resgatou " .. claimed
+    S.quests.last = "claimed " .. claimed
 end
 
 local function traitCurrent(td, slot)
@@ -1686,7 +1993,7 @@ local function traitTick()
     if cur and S.trait.keep[cur] then
         S.trait.auto = false
         pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
-        S.trait.message = "manteve: " .. tostring(cur)
+        S.trait.message = "kept: " .. tostring(cur)
         return
     end
     local crystals = tonumber(td.Crystals) or 0
@@ -1695,7 +2002,7 @@ local function traitTick()
     if crystals <= 0 and gold < cost then
         S.trait.auto = false
         pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
-        S.trait.message = "sem cristais/ouro"
+        S.trait.message = "no crystals/gold"
         return
     end
     local keepIds = {}
@@ -1709,27 +2016,27 @@ local function raceTick()
     S.race.next = os.clock() + 2
     local target = S.race.target
     if target == "" or target == "—" then
-        S.race.message = "escolha a raça alvo"
+        S.race.message = "select a target race"
         return
     end
     local cur = tostring(statValue("Race") or "")
     if cur == target then
         S.race.auto = false
         pcall(function() if ui.raceAutoToggle then ui.raceAutoToggle:SetValue(false) end end)
-        S.race.message = "alcançou: " .. cur
+        S.race.message = "reached: " .. cur
         return
     end
     if invCount("Essence of Rebirth") <= 0 then
         S.race.auto = false
         pcall(function() if ui.raceAutoToggle then ui.raceAutoToggle:SetValue(false) end end)
-        S.race.message = "sem Essence of Rebirth"
+        S.race.message = "no Essence of Rebirth"
         return
     end
     local okR, res, isNew = pcall(function() return Remotes.RollRandomRace:InvokeServer() end)
     if okR then
-        S.race.message = "roll: " .. tostring(res) .. (isNew and " (nova)" or "")
+        S.race.message = "roll: " .. tostring(res) .. (isNew and " (new)" or "")
     else
-        S.race.message = "falhou: " .. tostring(res):sub(1, 40)
+        S.race.message = "failed: " .. tostring(res):sub(1, 40)
     end
 end
 
@@ -1754,7 +2061,7 @@ local function relicTick()
         if os.clock() - S.relic.lastTp > 8 then
             S.relic.lastTp = os.clock()
             fire(Remotes.RequestTeleport, "Neon Oasis")
-            S.relic.message = "viajando para Neon Oasis"
+            S.relic.message = "traveling to Neon Oasis"
         end
         return
     end
@@ -1763,7 +2070,7 @@ local function relicTick()
         if flat.Magnitude < 0.5 then flat = Vector3.new(4, 0, 0) end
         flat = flat.Unit * 5
         simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
-        S.relic.message = "indo até o Void Dealer"
+        S.relic.message = "going to the Void Dealer"
         return
     end
     local ok, d = inv(Remotes.VoidDealerRequest, "Get")
@@ -1780,11 +2087,10 @@ local function relicTick()
             end
         end
     end
-    S.relic.message = bought > 0 and ("comprou " .. bought .. " relíquia(s)") or "nada para comprar"
+    S.relic.message = bought > 0 and ("bought " .. bought .. " relic(s)") or "nothing to buy"
 end
 
 --// ===================== ESP =====================
-local MOB_NAMES, BOSS_NAMES = {}, {}
 local function rebuildNameSets()
     MOB_NAMES, BOSS_NAMES = {}, {}
     for _, m in ipairs(MOBS) do MOB_NAMES[m.name] = true end
@@ -1836,7 +2142,7 @@ local function espTick()
     end
 end
 
---// ===================== LABELS (REFRESH PERIÓDICO) =====================
+--// ===================== LABELS (PERIODIC REFRESH) =====================
 local nextInfoRefresh = 0
 local function refreshInfo()
     if os.clock() < nextInfoRefresh then return end
@@ -1849,11 +2155,11 @@ local function refreshInfo()
         local pLegend = td.Pity and (td.Pity.Legendary or 0) or 0
         local pMyth = td.Pity and (td.Pity.Mythic or 0) or 0
         if ui.traitInfoLabel then
-            ui.traitInfoLabel:SetText(string.format("Cristais: %s · Ouro: %s · Pity: L%d/M%d",
+            ui.traitInfoLabel:SetText(string.format("Crystals: %s · Gold: %s · Pity: L%d/M%d",
                 fmtNum(td.Crystals or 0), fmtNum(td.Gold or 0), tonumber(pLegend) or 0, tonumber(pMyth) or 0))
         end
         if ui.traitStatusLabel then
-            ui.traitStatusLabel:SetText(string.format("Trait atual (slot %d): %s%s", S.trait.slot, tostring(cur or "—"),
+            ui.traitStatusLabel:SetText(string.format("Current trait (slot %d): %s%s", S.trait.slot, tostring(cur or "—"),
                 S.trait.message ~= "" and (" · " .. S.trait.message) or ""))
         end
     end
@@ -1862,14 +2168,14 @@ local function refreshInfo()
     if okV and type(vd) == "table" then
         S.relic.data = vd
         if ui.relicInfoLabel then
-            ui.relicInfoLabel:SetText(string.format("Traces: %s · Rotação: %s", fmtNum(vd.Traces or 0), tostring(vd.Rotation or "—")))
+            ui.relicInfoLabel:SetText(string.format("Traces: %s · Rotation: %s", fmtNum(vd.Traces or 0), tostring(vd.Rotation or "—")))
         end
         local stockParts = {}
         for _, st in ipairs(vd.Stock or {}) do
-            stockParts[#stockParts + 1] = string.format("%s (%d Traces)%s", tostring(st.Item), tonumber(st.Price) or 0, st.Bought and " [comprado]" or "")
+            stockParts[#stockParts + 1] = string.format("%s (%d Traces)%s", tostring(st.Item), tonumber(st.Price) or 0, st.Bought and " [bought]" or "")
         end
         if ui.relicStockLabel then
-            ui.relicStockLabel:SetText("Estoque: " .. (#stockParts > 0 and table.concat(stockParts, " · ") or "—"))
+            ui.relicStockLabel:SetText("Stock: " .. (#stockParts > 0 and table.concat(stockParts, " · ") or "—"))
         end
         if ui.relicStatusLabel then
             ui.relicStatusLabel:SetText("Status: " .. (S.relic.message ~= "" and S.relic.message or "—"))
@@ -1884,10 +2190,10 @@ local function refreshAllLabels()
     if ui.bountyActiveLabel then
         local active = b and type(b.Active) == "table" and b.Active
         if active and (active.Key or active.Mob) then
-            ui.bountyActiveLabel:SetText(string.format("Ativa: %s · %s/%s", tostring(active.Key or active.Mob),
+            ui.bountyActiveLabel:SetText(string.format("Active: %s · %s/%s", tostring(active.Key or active.Mob),
                 tostring(active.Progress or 0), tostring(active.Goal or 0)))
         else
-            ui.bountyActiveLabel:SetText("Ativa: —")
+            ui.bountyActiveLabel:SetText("Active: —")
         end
     end
     if ui.bountyOffersLabel then
@@ -1900,28 +2206,28 @@ local function refreshAllLabels()
                 t[#t + 1] = tostring(key) .. (cfg and (" " .. fmtNum(cfg.Gold)) or "")
             end
         end
-        ui.bountyOffersLabel:SetText("Ofertas: " .. (#t > 0 and table.concat(t, " | ") or "—"))
+        ui.bountyOffersLabel:SetText("Offers: " .. (#t > 0 and table.concat(t, " | ") or "—"))
     end
     if ui.bountyInfoLabel then
         local done = b and (b.Completed or 0) or 0
         local inSec = (b and b.OffersRefreshAt and b.Now) and math.max(0, (b.OffersRefreshAt - b.Now)) or 0
-        ui.bountyInfoLabel:SetText(string.format("Concluídas: %s · Nova oferta em %ds", tostring(done), math.floor(inSec)))
+        ui.bountyInfoLabel:SetText(string.format("Completed: %s · New offer in %ds", tostring(done), math.floor(inSec)))
     end
     -- Quests
     if ui.questsLabel then
         local d, w = S.quests.daily, S.quests.weekly
-        ui.questsLabel:SetText(string.format("Golden: %d diárias · %d semanais · %s",
+        ui.questsLabel:SetText(string.format("Golden: %d daily · %d weekly · %s",
             type(d) == "table" and #d or 0, type(w) == "table" and #w or 0,
-            S.quests.last ~= "" and S.quests.last or ("total resgatado: " .. tostring(S.quests.goldenClaimed))))
+            S.quests.last ~= "" and S.quests.last or ("total claimed: " .. tostring(S.quests.goldenClaimed))))
     end
     if ui.passLabel then
-        ui.passLabel:SetText("Battle Pass: " .. (S.quests.auto and "resgatando automaticamente" or "manual"))
+        ui.passLabel:SetText("Battle Pass: " .. (S.quests.auto and "auto claiming" or "manual"))
     end
     -- Races
     local race = tostring(statValue("Race") or "—")
     local ess = invCount("Essence of Rebirth")
     if ui.raceInfoLabel then
-        ui.raceInfoLabel:SetText(string.format("Raça: %s · Essências: %d", race, ess))
+        ui.raceInfoLabel:SetText(string.format("Race: %s · Essences: %d", race, ess))
     end
     if ui.raceStatusLabel then
         ui.raceStatusLabel:SetText("Status: " .. (S.race.message ~= "" and S.race.message or "—"))
@@ -1929,17 +2235,17 @@ local function refreshAllLabels()
     -- Player
     local level = tonumber(statValue("Level")) or 0
     local gold = tonumber(statValue("Gold")) or 0
-    if ui.pLevelLabel then ui.pLevelLabel:SetText("Nível: " .. tostring(level)) end
-    if ui.pGoldLabel then ui.pGoldLabel:SetText(string.format("Ouro: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour))) end
-    if ui.pRaceLabel then ui.pRaceLabel:SetText("Raça: " .. race) end
+    if ui.pLevelLabel then ui.pLevelLabel:SetText("Level: " .. tostring(level)) end
+    if ui.pGoldLabel then ui.pGoldLabel:SetText(string.format("Gold: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour))) end
+    if ui.pRaceLabel then ui.pRaceLabel:SetText("Race: " .. race) end
     if ui.pGearLabel then
-        ui.pGearLabel:SetText(string.format("Arma: %s · Fruta: %s · Power: %s",
+        ui.pGearLabel:SetText(string.format("Weapon: %s · Fruit: %s · Power: %s",
             tostring(statValue("CurrentWeapon") or "—"), tostring(statValue("CurrentFruit") or "—"), tostring(statValue("CurrentPower") or "—")))
     end
-    if ui.pKillLabel then ui.pKillLabel:SetText("Abates: " .. tostring(S.kills)) end
+    if ui.pKillLabel then ui.pKillLabel:SetText("Kills: " .. tostring(S.kills)) end
     if ui.pTimeLabel then
         local mins = math.floor((os.clock() - S.tracker.t0) / 60)
-        ui.pTimeLabel:SetText("Sessão: " .. mins .. " min")
+        ui.pTimeLabel:SetText("Session: " .. mins .. " min")
     end
 end
 
@@ -1953,7 +2259,7 @@ local function trackerTick()
     end
 end
 
---// ===================== CONTROLE HEADLESS =====================
+--// ===================== HEADLESS CONTROL =====================
 local stateGui = Instance.new("ScreenGui")
 stateGui.Name = "FrutuosoBladeState"
 stateGui.ResetOnSpawn = false
@@ -2000,6 +2306,18 @@ local function statusTable()
         status = S.status,
         reason = S.reason,
         target = S.selectedTarget,
+        selected = (function()
+            local arr = {}
+            for nm in pairs(S.selected) do arr[#arr + 1] = nm end
+            table.sort(arr)
+            return arr
+        end)(),
+        weapon = S.weapon.current,
+        weaponList = S.weapon.list,
+        weaponSkills = S.weapon.skills,
+        weaponSelected = S.weapon.selected,
+        weaponAuto = S.weapon.auto,
+        weaponCasts = S.weapon.castCount or 0,
         farmType = S.farmType,
         distance = S.distance,
         height = S.height,
@@ -2043,12 +2361,30 @@ control.OnInvoke = function(action, data)
     elseif action == "Catalog" then
         return { mobs = MOBS, bosses = BOSSES, bounties = BOUNTIES }
     elseif action == "Select" then
+        if type(data) == "table" and data.targets then
+            S.selected = {}
+            for _, nm in ipairs(data.targets) do
+                if ROWS[nm] then S.selected[nm] = true end
+            end
+            releaseMotion()
+            if S.holdOn then
+                pcall(function() Hold.setAuto(false) end)
+                S.holdOn = false
+            end
+            resetFarmProgress()
+            S.selectedTarget = nil
+            S.status = S.running and "Searching target" or "Ready"
+            S.reason = ""
+            refreshRows()
+            pcall(updateLabels)
+            return true
+        end
         if type(data) == "table" then data = data[1] or data.name end
         local ok = selectTarget(tostring(data))
         return ok
     elseif action == "Start" then
         if type(data) == "table" and data.target then selectTarget(tostring(data.target), true) end
-        if not S.selectedTarget then return false, "no target" end
+        if next(S.selected) == nil then return false, "no target" end
         setRunning(true)
         pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
         return true
@@ -2057,7 +2393,25 @@ control.OnInvoke = function(action, data)
         pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
         return true
     elseif action == "Configure" and type(data) == "table" then
-        if data.target then selectTarget(tostring(data.target), true) end
+        if type(data.targets) == "table" then
+            S.selected = {}
+            for _, nm in ipairs(data.targets) do
+                if ROWS[nm] then S.selected[nm] = true end
+            end
+            releaseMotion()
+            if S.holdOn then
+                pcall(function() Hold.setAuto(false) end)
+                S.holdOn = false
+            end
+            resetFarmProgress()
+            S.selectedTarget = nil
+            S.status = S.running and "Searching target" or "Ready"
+            S.reason = ""
+            refreshRows()
+            pcall(updateLabels)
+        elseif data.target then
+            selectTarget(tostring(data.target), true)
+        end
         if data.farmType then
             S.farmType = tostring(data.farmType)
             pcall(function() if ui.typeDropdown then ui.typeDropdown:SetValue(S.farmType) end end)
@@ -2106,6 +2460,22 @@ control.OnInvoke = function(action, data)
             S.relic.next = 0
             pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(S.relic.auto) end end)
         end
+        if data.weapon then
+            local nm = tostring(data.weapon)
+            if nm ~= "" then equipWeapon(nm) end
+        end
+        if data.skillsAuto ~= nil then
+            S.weapon.auto = data.skillsAuto == true
+            S.weapon.next = 0
+            pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(S.weapon.auto) end end)
+        end
+        if type(data.skills) == "table" then
+            S.weapon.selected = {}
+            for _, nm in ipairs(data.skills) do S.weapon.selected[tostring(nm)] = true end
+            S.weapon.idx = 0
+        end
+        if data.skillsDelay then S.weapon.delay = tonumber(data.skillsDelay) or S.weapon.delay end
+        if data.autoM1 ~= nil then setAutoM1(data.autoM1, nil) end
         if data.repositionEps ~= nil then
             S.repositionEps = tonumber(data.repositionEps) or 0
         end
@@ -2128,6 +2498,7 @@ control.OnInvoke = function(action, data)
     elseif action == "Refresh" then
         buildCatalog()
         rebuildNameSets()
+        refreshWeapons()
         refreshRows()
         S.bounty.data = nil
         local okB, b = inv(Remotes.BountyRequest, "Get")
@@ -2150,9 +2521,9 @@ table.insert(S.connections, P.Idled:Connect(function()
     end)
 end))
 
---// ===================== INICIALIZAÇÃO =====================
+--// ===================== INITIALIZATION =====================
 do
-    -- Raças: preenche o dropdown com as raças do jogo
+    -- Races: fills the dropdown with the game races
     local okR, list = inv(Remotes.RequestRacesInfo)
     if okR and type(list) == "table" then
         local names = {}
@@ -2173,13 +2544,14 @@ Library:SetAdaptiveSize(true)
 Library:SetToggleButtonVisible(true)
 
 refreshRows()
+refreshWeapons()
 refreshAllLabels()
 
 task.spawn(function()
     while S.alive do
         local ok, err = pcall(farmStep)
         if not ok then
-            S.status = "Erro"
+            S.status = "Error"
             S.reason = tostring(err):sub(1, 160)
         end
         local now = os.clock()
@@ -2212,4 +2584,4 @@ task.spawn(function()
     end
 end)
 
-print("[Frutuoso HUB] Blade Odyssey carregado")
+print("[Frutuoso HUB] Blade Odyssey loaded")
