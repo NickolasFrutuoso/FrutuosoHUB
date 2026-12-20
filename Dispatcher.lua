@@ -30,7 +30,6 @@ local BRAND = {
     Kind          = "Loader",
     Brand         = "Frutuoso",
     HubName       = "Frutuoso HUB",
-    HubUrl        = "github.com/NickolasFrutuoso/FrutuosoHUB", -- TODO: site/domínio próprio quando existir
     DiscordInvite = "discord.gg/frutuoso",           -- TODO: convite real do Discord
     DiscordLogo   = "rbxassetid://72895946939278",   -- logo quadrada do Discord (mesma da Library)
     Copyright     = "© 2026 Frutuoso. All Rights Reserved.",
@@ -408,8 +407,6 @@ local function showNotice(mode)
     local footerLeft = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), Parent = footer })
     list(footerLeft, "Horizontal", 10, "Left", "Center")
     label({ Text = BRAND.HubName, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = footerLeft })
-    frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 1, Parent = footerLeft })
-    label({ Text = BRAND.HubUrl, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = footerLeft })
     label({
         Text = "Supported games load automatically", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim,
         AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),

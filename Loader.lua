@@ -39,10 +39,9 @@ local BRAND = {
     Kind           = "Loader",                       -- subtítulo do header
     Brand          = "Frutuoso",                     -- nome curto (card Discord, "Buy X Premium", copyright)
     HubName        = "Frutuoso HUB",
-    HubUrl         = "github.com/NickolasFrutuoso/FrutuosoHUB", -- TODO: trocar pelo site/domínio próprio quando existir
     DiscordInvite  = "discord.gg/frutuoso",          -- TODO: convite real do Discord (o botão copia esse link e a contagem online/membros vem da API do Discord por ele)
     DiscordLogo    = "rbxassetid://72895946939278",  -- logo quadrada do Discord do Frutuoso HUB (a mesma usada na Library)
-    KeyLink        = "https://github.com/NickolasFrutuoso/FrutuosoHUB", -- TODO: link de como conseguir a key (site/Discord) — é o que o "Get a key" copia
+    KeyLink        = "https://discord.gg/frutuoso",  -- TODO: link de como conseguir a key (site/Discord) — é o que o "Get a key" copia
     GameTitle      = "[⚔️] BLADE ODYSSEY",            -- só fallback: o nome real é lido do jogo atual (GetProductInfo)
     GameIcon       = "rbxthumb://type=GameIcon&id=9996328924&w=150&h=150", -- só fallback: o ícone real é lido do jogo atual (universeId)
     PriceMonthly   = "$4",                           -- TODO: preço da aba Purchase (aba desativada por enquanto)
@@ -51,7 +50,7 @@ local BRAND = {
 }
 
 local CONFIG = {
-    -- Lista remota de keys válidas (JSON). Editar no repo: NickolasFrutuoso/FrutuosoHUB → keys.json
+    -- Lista remota de keys válidas (JSON, arquivo keys.json do repositório)
     KeyListUrl              = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/keys.json",
     -- Intermediário (Dispatcher.lua): lê o PlaceId do jogo e carrega o script certo
     DispatcherUrl           = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Dispatcher.lua",
@@ -413,6 +412,8 @@ gui = new("ScreenGui", {
     Parent = uiParent,
 })
 
+local loaderReadyAt = os.clock() + 0.8 -- ignora Enter/Return "vazado" do executor logo ao abrir
+
 local overlay = frame({
     Name = "Overlay",
     Size = UDim2.fromScale(1, 1),
@@ -501,8 +502,6 @@ frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColo
 local footerLeft = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), Parent = footer })
 list(footerLeft, "Horizontal", 10, "Left", "Center")
 label({ Text = BRAND.HubName, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = footerLeft })
-frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 1, Parent = footerLeft })
-label({ Text = BRAND.HubUrl, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = footerLeft })
 
 -- Versão no canto direito do rodapé (texto simples, sem fundo/borda/clique)
 label({
@@ -1332,7 +1331,7 @@ local function startLoad()
             return
         end
 
-        -- 2) key ok → intro de carregamento → baixa e executa o Dispatcher (intermediário que escolhe o script pelo PlaceId)
+        -- 2) key ok → intro de carregamento (a janela principal some) → baixa e executa o script do jogo
         log("key accepted")
         setBadge("Key valid", COL.Light)
         setStatus("Key accepted. Loading script…", COL.Light)
@@ -1342,9 +1341,9 @@ local function startLoad()
         -- intro: a interface principal faz fade out e a intro aparece no centro
         introOpen()
         introSetStage("Checking key...", 0.18)
-        task.wait(0.22)
+        task.wait(0.32)
         introSetStage("Verifying game...", 0.36)
-        task.wait(0.22)
+        task.wait(0.32)
 
         introSetStage("Fetching script...", 0.55)
         local okLib, body = httpGetRetry(CONFIG.DispatcherUrl .. "?t=" .. tostring(os.time()), 3)
@@ -1359,7 +1358,7 @@ local function startLoad()
         end
 
         introSetStage("Loading script...", 0.82)
-        task.wait(0.18)
+        task.wait(0.25)
         local chunk, compileErr = loadstring(body, "=FrutuosoDispatcher")
         if not chunk then
             State.loading = false
@@ -1370,26 +1369,28 @@ local function startLoad()
             return
         end
 
-        -- conclui a intro (fade out + destroy) e só então executa o script do jogo
-        introSetStage("Done", 1)
-        task.wait(0.28)
-        introClose()
-        task.wait(0.24)
-        destroyIntro()
-
+        -- executa o script do jogo (Dispatcher → script do PlaceId) com a intro ainda na tela
         local okRun, runErr = xpcall(chunk, debug.traceback)
         if not okRun then
             State.loading = false
             log("runtime error: " .. shortText(runErr, 140))
+            introClose()
             restoreMainWindow()
             setStatus("Script error: " .. shortText(runErr, 60), COL.Error)
             return
         end
 
+        -- conclui a intro (Done → fade out → destroy) e fecha o loader
+        introSetStage("Done", 1)
+        task.wait(0.35)
+        introClose()
+        task.wait(0.24)
+        destroyIntro()
+
         log("dispatcher loaded")
         setStatus("Loaded.", COL.Light)
         State.loading = false
-        task.wait(0.15)
+        task.wait(0.05)
         cleanup()
     end)
 end
@@ -1521,7 +1522,8 @@ conn(UserInputService.InputBegan, function(input, gameProcessed)
     elseif input.KeyCode == Enum.KeyCode.Escape and confirmOpen then
         closeConfirm()
     elseif input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter then
-        if UserInputService:GetFocusedTextBox() == nil then
+        -- ignora o Enter/Return que o executor pode mandar ao jogo no instante em que o loader é executado
+        if os.clock() >= loaderReadyAt and UserInputService:GetFocusedTextBox() == nil then
             startLoad()
         end
     end
