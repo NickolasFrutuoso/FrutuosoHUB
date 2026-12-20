@@ -1,0 +1,1928 @@
+-- [[ Frutuoso HUB — BLADE ODYSSEY ]]
+-- Script oficial do BLADE ODYSSEY (PlaceId 136167497667219) para o Frutuoso HUB.
+-- Carregado pelo Dispatcher depois da key. Usa a Library do Frutuoso HUB.
+-- Abas: Farm (mobs/bosses) · Bounties · Progressão (Traits/Raças/Quests) ·
+--       Relíquias (Void Dealer) · Teleport · Player · Config
+-- Controle headless: ScreenGui FrutuosoBladeState > BindableFunction FrutuosoBladeControl
+--   Status · Catalog · Select · Start · Pause · Configure · Refresh · Unload
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local P = Players.LocalPlayer
+
+--// ===================== LIMPEZA DA INSTÂNCIA ANTERIOR =====================
+local function unloadPrevious()
+    local containers = { P:FindFirstChild("PlayerGui") }
+    if gethui then pcall(function() table.insert(containers, gethui()) end) end
+    for _, box in ipairs(containers) do
+        local state = box and box:FindFirstChild("FrutuosoBladeState")
+        if state then
+            local c = state:FindFirstChild("FrutuosoBladeControl")
+            if c then pcall(function() c:Invoke("Unload") end) end
+            if state.Parent then pcall(function() state:Destroy() end) end
+        end
+    end
+    local getter = rawget(getgenv(), "FrutuosoGetLibrary")
+    if type(getter) == "function" then
+        pcall(function()
+            local lib = getter()
+            if lib and lib.Unload then lib:Unload() end
+        end)
+    end
+end
+unloadPrevious()
+
+--// ===================== CARREGA A FRUTUOSO HUB =====================
+local LIB_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"
+local librarySource
+do
+    local okGet, fetched = pcall(function() return game:HttpGet(LIB_URL) end)
+    if okGet and type(fetched) == "string" and #fetched > 10000 and not fetched:find("^404") then
+        librarySource = fetched
+    elseif typeof(readfile) == "function" then
+        local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/Library.lua") end)
+        if okRead and type(localSource) == "string" and #localSource > 1000 then librarySource = localSource end
+    end
+    assert(librarySource, "[Frutuoso HUB] falha ao carregar a Library")
+end
+local libFn, libErr = loadstring(librarySource, "=FrutuosoHUB")
+assert(libFn, "Falha ao compilar Frutuoso HUB: " .. tostring(libErr))
+local Library = libFn()
+assert(Library and Library.CreateWindow, "Frutuoso HUB não carregou")
+local Scheme = Library.Scheme
+
+--// ===================== SERVIÇOS / MÓDULOS DO JOGO =====================
+local Remotes = RS:WaitForChild("Events"):WaitForChild("Remotes")
+local Modules = RS:WaitForChild("Modules")
+local Hold
+do
+    local ok, H = pcall(function() return require(Modules:WaitForChild("HoldAttack")) end)
+    if ok and type(H) == "table" and type(H.setAuto) == "function" then
+        Hold = H
+    else
+        Hold = { setAuto = function() end, isAuto = function() return false end }
+    end
+end
+local function inv(remote, ...)
+    if not remote then return false, "remote ausente" end
+    local args, n = { ... }, select("#", ...)
+    local ok, res = pcall(function() return remote:InvokeServer(table.unpack(args, 1, n)) end)
+    if ok then return true, res end
+    return false, res
+end
+local function fire(remote, ...)
+    if not remote then return false end
+    local args, n = { ... }, select("#", ...)
+    return pcall(function() remote:FireServer(table.unpack(args, 1, n)) end)
+end
+
+local VU = game:GetService("VirtualUser")
+
+--// ===================== ESTADO =====================
+local S = {
+    alive = true,
+    -- farm
+    running = false,
+    selectedTarget = nil,
+    farmType = "Atrás",
+    distance = 6,
+    height = 0,
+    orbitSpeed = 90,
+    autoM1 = true,
+    autoTravel = true,
+    status = "Parado",
+    reason = "",
+    kills = 0,
+    motion = nil,
+    targetModel = nil,
+    targetHum = nil,
+    targetRoot = nil,
+    travel = nil,
+    tried = {},
+    islandOf = {},
+    orbitAngle = 0,
+    holdOn = false,
+    lastTravel = 0,
+    nextTool = 0,
+    nextHold = 0,
+    nextUI = 0,
+    -- bounties
+    bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil },
+    -- quests / passes
+    quests = { auto = false, next = 0, last = "", goldenClaimed = 0 },
+    -- traits
+    trait = { auto = false, next = 0, slot = 1, keep = {}, data = nil, rolled = 0, message = "" },
+    -- races
+    race = { auto = false, next = 0, target = "", message = "", list = {} },
+    -- relics
+    relic = { auto = false, next = 0, data = nil, message = "", lastTp = 0, atDealer = false },
+    -- merchant
+    merchant = { name = "", info = nil, message = "" },
+    -- esp
+    esp = { mobs = false, bosses = false, drawings = {} },
+    -- tracker
+    tracker = { gold0 = 0, t0 = os.clock(), goldPerHour = 0 },
+    -- misc
+    antiAfk = true,
+    autoEquip = true,
+    esps = true,
+    connections = {},
+}
+
+local ROWS = {}
+local ui = {}
+local selectTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog
+local getNetWorth -- forward
+
+--// ===================== CORPO / MOVIMENTO =====================
+local function body()
+    local c = P.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    local root = c and c:FindFirstChild("HumanoidRootPart")
+    if h and root and h.Health > 0 then return c, h, root end
+    return nil
+end
+
+releaseMotion = function()
+    if not S.motion then return end
+    local root = S.motion.root
+    local character = root and root.Parent
+    if character and root.Parent then
+        -- Levanta o personagem para ficar de pé sobre o chão antes de devolver colisão.
+        local minBottom = math.huge
+        for _, part in ipairs(character:GetChildren()) do
+            if part:IsA("BasePart") then
+                local bottom = part.Position.Y - part.Size.Y / 2
+                if bottom < minBottom then minBottom = bottom end
+            end
+        end
+        if minBottom < math.huge then
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = { character }
+            local hit = workspace:Raycast(
+                Vector3.new(root.Position.X, root.Position.Y + 5, root.Position.Z),
+                Vector3.new(0, -300, 0), params)
+            if hit then
+                local standingY = hit.Position.Y + (root.Position.Y - minBottom) + 0.3
+                if standingY > root.Position.Y then
+                    root.CFrame = CFrame.new(Vector3.new(root.Position.X, standingY, root.Position.Z)) * root.CFrame.Rotation
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+    end
+    if S.motion.humanoid and S.motion.humanoid.Parent then
+        S.motion.humanoid.AutoRotate = S.motion.autoRotate
+        if S.motion.stateMachine ~= nil then
+            S.motion.humanoid.EvaluateStateMachine = S.motion.stateMachine
+        end
+        if S.motion.humanoid:GetState() == Enum.HumanoidStateType.Physics then
+            S.motion.humanoid:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end
+    if S.motion.collisions then
+        for part in pairs(S.motion.collisions) do
+            if part.Parent then part.CanCollide = true end
+        end
+    end
+    S.motion = nil
+end
+
+local function ensureMotion(root)
+    if S.motion and S.motion.root == root then return S.motion end
+    releaseMotion()
+    local character = root.Parent
+    local h = character and character:FindFirstChildOfClass("Humanoid")
+    local collisions = {}
+    if character then
+        for _, part in ipairs(character:GetChildren()) do
+            if part:IsA("BasePart") and part.CanCollide then
+                collisions[part] = true
+                part.CanCollide = false
+            end
+        end
+    end
+    S.motion = {
+        root = root,
+        humanoid = h,
+        autoRotate = h and h.AutoRotate or true,
+        stateMachine = h and h.EvaluateStateMachine,
+        collisions = collisions,
+    }
+    if h then h.AutoRotate = false end
+    return S.motion
+end
+
+local function placeCharacter(root, destination, look)
+    if not root.Parent then return end
+    if look then
+        root.CFrame = CFrame.lookAt(destination, look)
+    else
+        root.CFrame = CFrame.new(destination)
+    end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    local character = root.Parent
+    if S.motion and S.motion.root == root then
+        -- O jogo religa CanCollide dos membros quando a forma muda; reafirmar todo quadro.
+        for _, part in ipairs(character:GetChildren()) do
+            if part:IsA("BasePart") and part.CanCollide then
+                S.motion.collisions[part] = true
+                part.CanCollide = false
+            end
+        end
+    end
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if hum and S.motion and hum:GetState() == Enum.HumanoidStateType.Running then
+        hum:ChangeState(Enum.HumanoidStateType.Physics)
+    end
+end
+
+-- Teleporte simples para perto de um ponto (NPC/estação): root bem na posição, sem física.
+local function simpleTeleport(pos, lookAt)
+    local _, h, root = body()
+    if not root then return false end
+    releaseMotion()
+    if lookAt then
+        root.CFrame = CFrame.lookAt(pos, lookAt)
+    else
+        root.CFrame = CFrame.new(pos)
+    end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    if h then
+        h.AutoRotate = true
+        if h:GetState() == Enum.HumanoidStateType.Physics then
+            h:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end
+    return true
+end
+
+local function ensureTool(h)
+    local ch = P.Character
+    if not ch then return false end
+    if ch:FindFirstChildOfClass("Tool") then return true end
+    for _, statName in ipairs({ "CurrentWeapon", "CurrentFruit", "CurrentPower" }) do
+        local ok, value = pcall(function() return P.Stats[statName].Value end)
+        if ok and type(value) == "string" and value ~= "" then
+            local tool = P.Backpack:FindFirstChild(value)
+            if tool and tool:IsA("Tool") then
+                pcall(function() Hold.setAuto(false) end)
+                pcall(function() h:EquipTool(tool) end)
+                return false
+            end
+        end
+    end
+    for _, tool in ipairs(P.Backpack:GetChildren()) do
+        if tool:IsA("Tool") then
+            pcall(function() Hold.setAuto(false) end)
+            pcall(function() h:EquipTool(tool) end)
+            return false
+        end
+    end
+    return false
+end
+
+--// ===================== CATÁLOGO (NOME + NÍVEL + ILHA) =====================
+local BASE_BOSSES = {
+    { "Bandit Chief", 120 },
+    { "Pirate Captain", 200 },
+    { "Magma Demon", 450 },
+    { "Giant Statue", 850 },
+    { "Ice General", 1000 },
+    { "Bero", 1600 },
+    { "Ghoul", 1800 },
+    { "Colossal Titan", 1900 },
+    { "Starscourge Demigod", 2000 },
+    { "Thunder God", 2000 },
+    { "Berserker Armor", 2200 },
+    { "Rize", 2250 },
+}
+
+local HINTS = {
+    ["Bandit"] = "Mushroom Village",
+    ["Pirate"] = "Floating Village",
+    ["Caveman"] = "Skull Island",
+    ["Desert Statue"] = "Red Valley",
+    ["Ice Knight"] = "Snow Peaks",
+    ["Fallen Angel"] = "Sky Island",
+    ["Titan"] = "Shiganshina District",
+    ["Redmane"] = "Ancient Tree",
+    ["Skull Knight"] = "Shadow Realm",
+    ["Abyssal Beast"] = "Shadow Realm",
+    ["Ghoul"] = "Neon Oasis",
+    ["Bandit Chief"] = "Mushroom Village",
+    ["Pirate Captain"] = "Floating Village",
+    ["Bero"] = "Snow Peaks",
+    ["Magma Demon"] = "Rush Altar",
+    ["Giant Statue"] = "Red Valley",
+    ["Ice General"] = "Snow Peaks",
+    ["Colossal Titan"] = "Shiganshina District",
+    ["Thunder God"] = "Sky Island",
+    ["Berserker Armor"] = "Shadow Realm",
+    ["Rize"] = "Neon Oasis",
+}
+
+local MOBS, BOSSES = {}, {}
+local BOUNTIES = {}
+local BOUNTY_BY_KEY = {}
+
+local function readLevel(model)
+    local stats = model:FindFirstChild("Stats")
+    local lv = stats and stats:FindFirstChild("Level")
+    return lv and tonumber(lv.Value) or nil
+end
+
+local function buildCatalog()
+    local mobs, bosses, seen = {}, {}, {}
+    local function add(list, name, level, hint)
+        name = tostring(name or "")
+        if name == "" or seen[name] then return end
+        seen[name] = true
+        list[#list + 1] = { name = name, level = tonumber(level) or 0 }
+        if hint then HINTS[name] = tostring(hint) end
+    end
+
+    BOUNTIES = {}
+    BOUNTY_BY_KEY = {}
+    local okBC, BC = pcall(function() return require(Modules:WaitForChild("BountyConfig")) end)
+    if okBC and type(BC) == "table" and type(BC.BOUNTIES) == "table" then
+        for _, b in ipairs(BC.BOUNTIES) do
+            BOUNTIES[#BOUNTIES + 1] = b
+            BOUNTY_BY_KEY[b.Key] = b
+            add(mobs, b.Mob or b.Name, b.Level, b.Island)
+        end
+    end
+
+    local templates = RS:FindFirstChild("MobTemplates")
+    if templates then
+        for _, m in ipairs(templates:GetChildren()) do
+            add(mobs, m.Name, readLevel(m))
+        end
+    end
+    for _, b in ipairs(BASE_BOSSES) do add(bosses, b[1], b[2]) end
+
+    for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+        local folder = workspace:FindFirstChild(folderName)
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                if m.Name ~= "Training Dummy" and not seen[m.Name] and m:FindFirstChildOfClass("Humanoid") then
+                    add(bosses, m.Name, readLevel(m))
+                end
+            end
+        end
+    end
+
+    local function sortList(list)
+        table.sort(list, function(a, b)
+            if a.level ~= b.level then return a.level < b.level end
+            return a.name < b.name
+        end)
+    end
+    sortList(mobs)
+    sortList(bosses)
+    MOBS, BOSSES = mobs, bosses
+end
+buildCatalog()
+
+local function mobModelRoot(m)
+    local h = m:FindFirstChildOfClass("Humanoid")
+    if not h then return nil end
+    local root = h.RootPart or m:FindFirstChild("HumanoidRootPart")
+    if not root then
+        for _, d in ipairs(m:GetDescendants()) do
+            if d:IsA("BasePart") and d.Name == "HumanoidRootPart" then
+                root = d
+                break
+            end
+        end
+    end
+    return root, h
+end
+
+local function findAnyModel(name)
+    for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+        local folder = workspace:FindFirstChild(folderName)
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                if m.Name == name then
+                    local root, h = mobModelRoot(m)
+                    if root and h then return m, h, root end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function findAliveTarget(name, origin)
+    local best, bestH, bestR, bestD
+    local ox, oz = 0, 0
+    if origin then ox, oz = origin.X, origin.Z end
+    for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+        local folder = workspace:FindFirstChild(folderName)
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                if m.Name == name then
+                    local root, h = mobModelRoot(m)
+                    if root and h and h.Health > 0 then
+                        local dx, dz = root.Position.X - ox, root.Position.Z - oz
+                        local d = math.sqrt(dx * dx + dz * dz)
+                        if not bestD or d < bestD then
+                            best, bestH, bestR, bestD = m, h, root, d
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best, bestH, bestR
+end
+
+--// ===================== VIAGEM ENTRE ILHAS (PORTAIS) =====================
+local function portalList()
+    local list = {}
+    local portals = workspace:FindFirstChild("Portals")
+    if not portals then return list end
+    local myLevel = 0
+    local ok, lv = pcall(function() return P.Stats.Level.Value end)
+    if ok and tonumber(lv) then myLevel = tonumber(lv) end
+    for _, p in ipairs(portals:GetChildren()) do
+        local level = tonumber(p:GetAttribute("Level")) or 0
+        if myLevel >= level then
+            list[#list + 1] = {
+                name = p.Name,
+                portalName = tostring(p:GetAttribute("PortalName") or p.Name),
+                level = level,
+                part = p:FindFirstChildWhichIsA("BasePart", true),
+            }
+        end
+    end
+    table.sort(list, function(a, b) return a.level < b.level end)
+    return list
+end
+
+local function pickPortal(targetName)
+    local list = portalList()
+    local hint = S.islandOf[targetName] or HINTS[targetName]
+    local ordered = {}
+    if hint then
+        for _, p in ipairs(list) do
+            if p.name == hint then ordered[#ordered + 1] = p end
+        end
+    end
+    for _, p in ipairs(list) do
+        if p.name ~= hint then ordered[#ordered + 1] = p end
+    end
+    for _, p in ipairs(ordered) do
+        if not S.tried[p.name] then return p end
+    end
+    return nil
+end
+
+local function travelTick(targetName, root)
+    local portalsFolder = workspace:FindFirstChild("Portals")
+    local t = S.travel
+    if t then
+        local portal = portalsFolder and portalsFolder:FindFirstChild(t.name)
+        local part = portal and portal:FindFirstChildWhichIsA("BasePart", true)
+        local near = part and (root.Position - part.Position).Magnitude < 350
+        if near and os.clock() - t.started > 0.5 then
+            t.arrivedAt = t.arrivedAt or os.clock()
+            S.islandOf[targetName] = t.name
+            if findAnyModel(targetName) then
+                S.travel = nil
+                S.tried = {}
+                return
+            end
+            if os.clock() - t.arrivedAt > 3.5 then S.travel = nil end
+        elseif os.clock() - t.started > 6 then
+            S.travel = nil
+        end
+        S.status = "Viajando"
+        S.reason = t.name
+        return
+    end
+    if os.clock() - S.lastTravel < 2 then return end
+    local nextPortal = pickPortal(targetName)
+    if not nextPortal then
+        S.status = "Alvo não encontrado"
+        S.reason = "Nenhuma ilha liberada tem esse alvo"
+        return
+    end
+    S.tried[nextPortal.name] = true
+    S.lastTravel = os.clock()
+    S.travel = { name = nextPortal.name, started = os.clock() }
+    S.status = "Viajando"
+    S.reason = nextPortal.name
+    fire(Remotes.RequestTeleport, nextPortal.portalName)
+end
+
+--// ===================== FARM: SELEÇÃO / LOOP =====================
+local function refreshRows()
+    for name, entry in pairs(ROWS) do
+        local selected = (S.selectedTarget == name)
+        entry.row.BackgroundColor3 = selected and Scheme.TabActiveColor or Scheme.MainColor
+        entry.stroke.Transparency = selected and 0 or 1
+        entry.accent.Visible = selected
+        entry.nameLabel.TextColor3 = selected and Scheme.WhiteColor or Scheme.FontColor
+        entry.levelLabel.TextColor3 = selected and Scheme.FontColor or Scheme.MutedColor
+    end
+end
+
+local function fmtNum(n)
+    n = tonumber(n) or 0
+    if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
+    if n >= 1e6 then return string.format("%.2fM", n / 1e6) end
+    if n >= 1e3 then return string.format("%.1fK", n / 1e3) end
+    return tostring(math.floor(n))
+end
+
+updateLabels = function()
+    if not S.alive then return end
+    local statusText = (S.status or "Parado")
+    if S.reason and S.reason ~= "" then statusText = statusText .. " · " .. S.reason end
+    if ui.statusLabel then ui.statusLabel:SetText("Status: " .. statusText) end
+    local t = S.selectedTarget
+    if t then
+        local entry = ROWS[t]
+        local lvl = entry and entry.level or "?"
+        local hp = ""
+        if S.targetHum and S.targetHum.Parent then
+            hp = string.format(" · HP %d/%d", math.floor(S.targetHum.Health), math.floor(S.targetHum.MaxHealth))
+        end
+        if ui.targetLabel then ui.targetLabel:SetText("Alvo: " .. t .. " · Lv. " .. tostring(lvl) .. hp) end
+    elseif ui.targetLabel then
+        ui.targetLabel:SetText("Alvo: nenhum")
+    end
+    if ui.killLabel then ui.killLabel:SetText("Abates: " .. tostring(S.kills)) end
+    if ui.goldLabel then
+        local gold = 0
+        pcall(function() gold = P.Stats.Gold.Value end)
+        ui.goldLabel:SetText(string.format("Ouro: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour)))
+    end
+end
+
+selectTarget = function(name, silent)
+    if not name or not ROWS[name] then return false end
+    if S.selectedTarget == name then
+        refreshRows()
+        return true
+    end
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    S.selectedTarget = name
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    S.orbitAngle = 0
+    S.status = S.running and "Procurando alvo" or "Pronto"
+    S.reason = name
+    refreshRows()
+    if not silent then pcall(updateLabels) end
+    return true
+end
+
+setRunning = function(v)
+    if v and not S.selectedTarget then
+        S.running = false
+        S.status = "Escolha um alvo"
+        S.reason = ""
+        task.defer(function()
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end)
+        return
+    end
+    S.running = v == true
+    if S.running then
+        S.tried = {}
+        S.travel = nil
+        S.status = "Iniciando"
+        S.reason = S.selectedTarget or ""
+    else
+        releaseMotion()
+        if S.holdOn then
+            pcall(function() Hold.setAuto(false) end)
+            S.holdOn = false
+        end
+        S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+        S.travel = nil
+        S.tried = {}
+        S.status = "Parado"
+        S.reason = ""
+    end
+end
+
+local function farmStep()
+    if not S.alive or not S.running then return end
+    local ch, h, root = body()
+    if not h or not root then
+        S.status = "Sem personagem"
+        S.reason = ""
+        return
+    end
+    if h.Health <= 0 then
+        if S.holdOn then
+            pcall(function() Hold.setAuto(false) end)
+            S.holdOn = false
+        end
+        S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+        releaseMotion()
+        S.status = "Morto"
+        S.reason = "Aguardando respawn"
+        return
+    end
+    local name = S.selectedTarget
+    if not name then
+        releaseMotion()
+        S.status = "Escolha um alvo"
+        S.reason = ""
+        return
+    end
+
+    if S.targetHum and S.targetHum.Parent then
+        if S.targetHum.Health <= 0 then
+            S.kills += 1
+            if S.holdOn then
+                pcall(function() Hold.setAuto(false) end)
+                S.holdOn = false
+            end
+            releaseMotion()
+            S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+        end
+    elseif S.targetModel then
+        S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+        releaseMotion()
+    end
+
+    if not S.targetModel then
+        local m, th, tr = findAliveTarget(name, root.Position)
+        if m then
+            S.targetModel, S.targetHum, S.targetRoot = m, th, tr
+            S.travel = nil
+            S.tried = {}
+        else
+            releaseMotion()
+            if S.holdOn then
+                pcall(function() Hold.setAuto(false) end)
+                S.holdOn = false
+            end
+            if findAnyModel(name) then
+                S.status = "Aguardando respawn"
+                S.reason = name
+            elseif S.autoTravel then
+                travelTick(name, root)
+            else
+                S.status = "Sem alvo"
+                S.reason = "Ative viajar ou vá para a ilha"
+            end
+            return
+        end
+    end
+
+    S.status = S.farmType
+    S.reason = name
+
+    if os.clock() >= S.nextTool then
+        S.nextTool = os.clock() + 1
+        if not ch:FindFirstChildOfClass("Tool") then
+            S.holdOn = false
+            pcall(ensureTool, h)
+        end
+    end
+
+    if S.autoM1 then
+        if not S.holdOn or os.clock() >= S.nextHold then
+            S.nextHold = os.clock() + 1
+            local ok = pcall(function() Hold.setAuto(true) end)
+            if ok then S.holdOn = true end
+        end
+    elseif S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+end
+
+table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
+    if not S.alive or not S.running then return end
+    local m, th, tr = S.targetModel, S.targetHum, S.targetRoot
+    if not (m and m.Parent and th and th.Parent and tr and tr.Parent and th.Health > 0) then return end
+    local _, h, root = body()
+    if not h or not root then return end
+    ensureMotion(root)
+
+    local base = CFrame.new(tr.Position) * tr.CFrame.Rotation
+    local heightCorrection = h.HipHeight + root.Size.Y / 2 - th.HipHeight - tr.Size.Y / 2
+    local dest, look
+
+    if S.farmType == "Girando" then
+        S.orbitAngle = (S.orbitAngle + math.rad(S.orbitSpeed) * dt) % (math.pi * 2)
+        local offset = Vector3.new(math.sin(S.orbitAngle) * S.distance, 0, math.cos(S.orbitAngle) * S.distance)
+        dest = base:PointToWorldSpace(offset) + Vector3.new(0, heightCorrection + S.height, 0)
+        look = tr.Position
+    elseif S.farmType == "Acima" then
+        local up = math.max(S.height, 4)
+        dest = tr.Position + Vector3.new(0, heightCorrection + up, 0)
+        local flat = Vector3.new(tr.CFrame.LookVector.X, 0, tr.CFrame.LookVector.Z)
+        if flat.Magnitude < 0.01 then flat = Vector3.new(0.01, 0, 0) end
+        look = tr.Position + flat.Unit * 0.5
+    elseif S.farmType == "Na frente" then
+        dest = base:PointToWorldSpace(Vector3.new(0, 0, -S.distance)) + Vector3.new(0, heightCorrection + S.height, 0)
+        look = tr.Position
+    else
+        dest = base:PointToWorldSpace(Vector3.new(0, 0, S.distance)) + Vector3.new(0, heightCorrection + S.height, 0)
+        look = tr.Position
+    end
+    placeCharacter(root, dest, look)
+end))
+
+--// ===================== JANELA (FRUTUOSO HUB) =====================
+local Window = Library:CreateWindow({
+    Logo = "rbxassetid://98507253428744",
+    LogoSize = UDim2.fromOffset(126, 42),
+    Title = "Frutuoso",
+    Footer = "Blade Odyssey",
+    Size = UDim2.fromOffset(960, 570),
+    Center = true,
+    AutoShow = true,
+    Resizable = true,
+    ToggleKeybind = Enum.KeyCode.RightControl,
+})
+Window:SetVersion("Blade Odyssey 1.0")
+
+Window:AddHomeTab({
+    Username = P.DisplayName,
+    GameName = "Blade Odyssey",
+    Creator = "TaleSun Studios",
+    Links = {
+        { Title = "Community", Url = "discord.gg/frutuoso", Icon = "message-circle" },
+    },
+})
+
+--// ===================== LISTA CUSTOM (NOME + NÍVEL) =====================
+local function buildTargetList(groupbox, entries, height, rowsTable)
+    local holder = Instance.new("Frame")
+    holder.Name = "TargetList"
+    holder.BackgroundTransparency = 1
+    holder.Size = UDim2.new(1, 0, 0, height)
+    holder.Parent = groupbox.Container
+
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Name = "List"
+    scroll.BackgroundTransparency = 1
+    scroll.BorderSizePixel = 0
+    scroll.Size = UDim2.new(1, 0, 1, 0)
+    scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+    scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+    scroll.ScrollBarThickness = 3
+    scroll.ScrollBarImageColor3 = Scheme.MutedColor
+    scroll.ScrollBarImageTransparency = 0.35
+    scroll.Parent = holder
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 3)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = scroll
+
+    for index, item in ipairs(entries) do
+        local row = Instance.new("TextButton")
+        row.Name = item.name
+        row.LayoutOrder = index
+        row.AutoButtonColor = false
+        row.Text = ""
+        row.Size = UDim2.new(1, 0, 0, 26)
+        row.BackgroundColor3 = Scheme.MainColor
+        row.BorderSizePixel = 0
+        row.Parent = scroll
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 4)
+        corner.Parent = row
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Scheme.OutlineColor
+        stroke.Thickness = 1
+        stroke.Transparency = 1
+        stroke.Parent = row
+
+        local accent = Instance.new("Frame")
+        accent.Name = "Accent"
+        accent.AnchorPoint = Vector2.new(0, 0.5)
+        accent.Position = UDim2.new(0, 0, 0.5, 0)
+        accent.Size = UDim2.new(0, 2, 1, -10)
+        accent.BackgroundColor3 = Scheme.AccentColor
+        accent.BorderSizePixel = 0
+        accent.Visible = false
+        accent.Parent = row
+
+        local nameLabel = Instance.new("TextLabel")
+        nameLabel.Name = "Name"
+        nameLabel.BackgroundTransparency = 1
+        nameLabel.Position = UDim2.new(0, 10, 0, 0)
+        nameLabel.Size = UDim2.new(1, -90, 1, 0)
+        nameLabel.FontFace = Scheme.Font
+        nameLabel.TextSize = 14
+        nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+        nameLabel.TextColor3 = Scheme.FontColor
+        nameLabel.Text = item.name
+        nameLabel.Parent = row
+
+        local levelLabel = Instance.new("TextLabel")
+        levelLabel.Name = "Level"
+        levelLabel.BackgroundTransparency = 1
+        levelLabel.AnchorPoint = Vector2.new(1, 0)
+        levelLabel.Position = UDim2.new(1, -10, 0, 0)
+        levelLabel.Size = UDim2.new(0, 80, 1, 0)
+        levelLabel.FontFace = Scheme.Font
+        levelLabel.TextSize = 13
+        levelLabel.TextXAlignment = Enum.TextXAlignment.Right
+        levelLabel.TextColor3 = Scheme.MutedColor
+        levelLabel.Text = "Lv. " .. tostring(item.level)
+        levelLabel.Parent = row
+
+        rowsTable[item.name] = {
+            row = row,
+            stroke = stroke,
+            accent = accent,
+            nameLabel = nameLabel,
+            levelLabel = levelLabel,
+            level = item.level,
+        }
+
+        row.MouseEnter:Connect(function()
+            if S.selectedTarget ~= item.name then row.BackgroundColor3 = Scheme.ControlColor end
+        end)
+        row.MouseLeave:Connect(function()
+            if S.selectedTarget ~= item.name then row.BackgroundColor3 = Scheme.MainColor end
+        end)
+        row.MouseButton1Click:Connect(function()
+            if selectTarget then selectTarget(item.name) end
+        end)
+    end
+    return holder
+end
+
+local function dropdownValue(dd, fallback)
+    if not dd then return fallback end
+    local ok, v = pcall(function()
+        if type(dd.GetValue) == "function" then return dd:GetValue() end
+        return dd.Value
+    end)
+    if ok and v ~= nil and v ~= "" then return v end
+    return fallback
+end
+
+--// ===================== ABA FARM =====================
+local FarmTab = Window:AddTab("Farm", "crosshair")
+local MobsBox = FarmTab:AddLeftGroupbox("Mobs", "swords")
+buildTargetList(MobsBox, MOBS, 188, ROWS)
+local BossBox = FarmTab:AddLeftGroupbox("Bosses", "crown")
+buildTargetList(BossBox, BOSSES, 188, ROWS)
+
+local FarmBox = FarmTab:AddRightGroupbox("Auto Farm", "crosshair")
+ui.farmToggle = FarmBox:AddToggle("FarmAtivo", {
+    Text = "Auto Farm",
+    Default = false,
+    Callback = function(v) if setRunning then setRunning(v) end end,
+})
+ui.typeDropdown = FarmBox:AddDropdown("TipoFarm", {
+    Text = "Tipo de TP",
+    Values = { "Atrás", "Na frente", "Acima", "Girando" },
+    Default = 1,
+    Callback = function(v) S.farmType = tostring(v or "Atrás") end,
+})
+ui.distanceSlider = FarmBox:AddSlider("Distancia", {
+    Text = "Distância",
+    Default = 6, Min = 1, Max = 30, Rounding = 0,
+    Callback = function(v) S.distance = tonumber(v) or 6 end,
+})
+ui.heightSlider = FarmBox:AddSlider("Altura", {
+    Text = "Altura",
+    Default = 0, Min = -10, Max = 30, Rounding = 0,
+    Callback = function(v) S.height = tonumber(v) or 0 end,
+})
+ui.orbitSlider = FarmBox:AddSlider("GiroVel", {
+    Text = "Velocidade do giro",
+    Default = 90, Min = 10, Max = 360, Rounding = 0, Suffix = "°/s",
+    Callback = function(v) S.orbitSpeed = tonumber(v) or 90 end,
+})
+ui.m1Toggle = FarmBox:AddToggle("AutoM1", {
+    Text = "Ataque automático (M1)",
+    Default = true,
+    Callback = function(v)
+        S.autoM1 = v == true
+        if not S.autoM1 and S.holdOn then
+            pcall(function() Hold.setAuto(false) end)
+            S.holdOn = false
+        end
+    end,
+})
+ui.travelToggle = FarmBox:AddToggle("Viajar", {
+    Text = "Viajar para a ilha do alvo",
+    Default = true,
+    Callback = function(v) S.autoTravel = v == true end,
+})
+
+local FarmStatus = FarmTab:AddRightGroupbox("Status", "activity")
+ui.statusLabel = FarmStatus:AddLabel("Status: Parado")
+ui.targetLabel = FarmStatus:AddLabel("Alvo: nenhum")
+ui.killLabel = FarmStatus:AddLabel("Abates: 0")
+ui.goldLabel = FarmStatus:AddLabel("Ouro: —")
+
+--// ===================== ABA BOUNTIES =====================
+local BountyTab = Window:AddTab("Bounties", "scroll")
+local BountyBox = BountyTab:AddLeftGroupbox("Auto Bounties", "scroll")
+ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
+    Text = "Auto Bounties (aceitar, farmar e resgatar)",
+    Default = false,
+    Callback = function(v) S.bounty.auto = v == true end,
+})
+local bountyKeys = {}
+for _, b in ipairs(BOUNTIES) do bountyKeys[#bountyKeys + 1] = tostring(b.Key or b.Mob) end
+ui.bountyDropdown = BountyBox:AddDropdown("BountyFiltro", {
+    Text = "Bounties a ignorar",
+    Values = bountyKeys,
+    Default = 1,
+    Multi = true,
+    Searchable = true,
+    Callback = function(v)
+        if type(v) == "table" then
+            S.bounty.set = v
+        end
+    end,
+})
+ui.bountyActiveLabel = BountyBox:AddLabel("Ativa: —")
+ui.bountyOffersLabel = BountyBox:AddLabel("Ofertas: —")
+ui.bountyInfoLabel = BountyBox:AddLabel("Concluídas: —")
+BountyBox:AddButton({
+    Text = "Atualizar ofertas",
+    Func = function()
+        S.bounty.next = 0
+        local ok, b = inv(Remotes.BountyRequest, "Get")
+        if ok and type(b) == "table" then
+            S.bounty.data = b
+            S.bounty.next = os.clock() + 2.5
+        end
+    end,
+})
+
+local QuestsBox = BountyTab:AddRightGroupbox("Golden Quests & Passes", "scroll")
+ui.questsToggle = QuestsBox:AddToggle("AutoQuests", {
+    Text = "Auto resgatar (Golden / Battle Pass)",
+    Default = false,
+    Callback = function(v) S.quests.auto = v == true; S.quests.next = 0 end,
+})
+ui.questsLabel = QuestsBox:AddLabel("Golden: —")
+ui.passLabel = QuestsBox:AddLabel("Battle Pass: —")
+QuestsBox:AddButton({
+    Text = "Resgatar agora",
+    Func = function()
+        S.quests.next = 0
+        local ok, g = inv(Remotes.RequestGoldenQuests)
+        if ok and type(g) == "table" then
+            local claimed = 0
+            for _, group in ipairs({ g.Daily or {}, g.Weekly or {} }) do
+                for _, q in ipairs(group) do
+                    local qid = q.QuestId or q.Id or q.Key
+                    local complete = q.Complete == true or q.Claimable == true or q.Ready == true
+                        or (q.Progress and q.Goal and tonumber(q.Progress) >= tonumber(q.Goal))
+                    local claimedFlag = q.Claimed == true or q.ClaimedAt ~= nil
+                    if qid and complete and not claimedFlag then
+                        local okc = inv(Remotes.RequestClaimGoldenQuest, qid)
+                        if okc then claimed += 1 end
+                    end
+                end
+            end
+            S.quests.goldenClaimed += claimed
+            S.quests.last = claimed > 0 and ("resgatou " .. claimed) or "nada a resgatar"
+        end
+        local bp = Remotes:FindFirstChild("BattlePass")
+        local claimAll = bp and bp:FindFirstChild("ClaimAllTiers")
+        if claimAll then pcall(function() claimAll:InvokeServer() end) end
+    end,
+})
+
+--// ===================== ABA PROGRESSÃO =====================
+local ProgTab = Window:AddTab("Progressão", "bar-chart-3")
+
+-- Traits
+local traitConfigOK, TraitConfig = pcall(function() return require(Modules:WaitForChild("TraitConfig")) end)
+local TRAIT_LABELS, TRAIT_ID_BY_LABEL = {}, {}
+if traitConfigOK and type(TraitConfig) == "table" and type(TraitConfig.TRAITS) == "table" then
+    for _, t in ipairs(TraitConfig.TRAITS) do
+        local id = t.Id or t.id or t.Name or t.Key
+        if id then
+            local label = tostring(t.DisplayName or t.Title or t.Name or id)
+            if not TRAIT_ID_BY_LABEL[label] then
+                TRAIT_ID_BY_LABEL[label] = tostring(id)
+                TRAIT_LABELS[#TRAIT_LABELS + 1] = label
+            end
+        end
+    end
+end
+if #TRAIT_LABELS == 0 then
+    TRAIT_LABELS = { "Gilded", "Prospector", "Midas" }
+    for _, l in ipairs(TRAIT_LABELS) do TRAIT_ID_BY_LABEL[l] = l end
+end
+
+local TraitsBox = ProgTab:AddLeftGroupbox("Traits", "bar-chart-3")
+ui.traitInfoLabel = TraitsBox:AddLabel("Cristais: — · Pity: —")
+ui.traitSlotDropdown = TraitsBox:AddDropdown("TraitSlot", {
+    Text = "Arma (slot do trait)",
+    Values = { "1", "2", "3" },
+    Default = 1,
+    Callback = function(v)
+        S.trait.slot = tonumber(v) or 1
+    end,
+})
+ui.traitKeepDropdown = TraitsBox:AddDropdown("TraitKeep", {
+    Text = "Parar quando sair (mantém)",
+    Values = TRAIT_LABELS,
+    Default = 1,
+    Multi = true,
+    Searchable = true,
+    Callback = function(v)
+        S.trait.keep = {}
+        if type(v) == "table" then
+            for label in pairs(v) do
+                local id = TRAIT_ID_BY_LABEL[tostring(label)]
+                if id then S.trait.keep[id] = true end
+            end
+        end
+    end,
+})
+ui.traitAutoToggle = TraitsBox:AddToggle("TraitAuto", {
+    Text = "Auto reroll (1 cristal ou 2500 gold)",
+    Default = false,
+    Callback = function(v) S.trait.auto = v == true; S.trait.next = 0 end,
+})
+ui.traitStatusLabel = TraitsBox:AddLabel("Trait atual: —")
+TraitsBox:AddButton({
+    Text = "Reroll 1x agora",
+    Func = function()
+        local keepIds = {}
+        for id in pairs(S.trait.keep) do keepIds[#keepIds + 1] = id end
+        inv(Remotes.TraitRequest, "Reroll", S.trait.slot, keepIds)
+        S.trait.next = 0
+    end,
+})
+
+-- Raças
+local RacesBox = ProgTab:AddRightGroupbox("Raças", "crown")
+ui.raceInfoLabel = RacesBox:AddLabel("Raça: — · Essências: —")
+ui.raceDropdown = RacesBox:AddDropdown("RaceAlvo", {
+    Text = "Raça alvo (roll aleatório)",
+    Values = { "—" },
+    Default = 1,
+    Searchable = true,
+    Callback = function(v) S.race.target = tostring(v or "") end,
+})
+ui.raceAutoToggle = RacesBox:AddToggle("RaceAuto", {
+    Text = "Auto roll até a raça alvo (1 Essence of Rebirth)",
+    Default = false,
+    Callback = function(v) S.race.auto = v == true; S.race.next = 0 end,
+})
+ui.raceStatusLabel = RacesBox:AddLabel("Status: —")
+RacesBox:AddButton({
+    Text = "Trocar direto pela raça alvo (preço do jogo)",
+    Func = function()
+        if S.race.target == "" or S.race.target == "—" then return end
+        local ok, res, err = inv(Remotes.RequestRaceChange, S.race.target)
+        S.race.message = ok and ("troca: " .. tostring(res) .. (err and (" / " .. tostring(err)) or "")) or "falhou"
+    end,
+})
+
+--// ===================== ABA RELÍQUIAS =====================
+local RelicTab = Window:AddTab("Relíquias", "skull")
+local RelicBox = RelicTab:AddLeftGroupbox("Void Dealer", "skull")
+ui.relicToggle = RelicBox:AddToggle("RelicAuto", {
+    Text = "Auto comprar relíquias (ir ao dealer, Buy nas ofertas)",
+    Default = false,
+    Callback = function(v) S.relic.auto = v == true; S.relic.next = 0; S.relic.lastTp = 0 end,
+})
+ui.relicInfoLabel = RelicBox:AddLabel("Traces: — · Rotação: —")
+ui.relicStatusLabel = RelicBox:AddLabel("Status: —")
+ui.relicStockLabel = RelicBox:AddLabel("Estoque: —")
+RelicBox:AddButton({
+    Text = "Atualizar estoque",
+    Func = function()
+        local ok, d = inv(Remotes.VoidDealerRequest, "Get")
+        if ok and type(d) == "table" then
+            S.relic.data = d
+            S.relic.next = 0
+        end
+    end,
+})
+RelicBox:AddButton({
+    Text = "Abrir relíquias prontas",
+    Func = function()
+        local ok, d = inv(Remotes.VoidDealerRequest, "Get")
+        if not (ok and type(d) == "table") then return end
+        local opened = 0
+        for _, r in ipairs(d.Relics or {}) do
+            local name = r.Item or r.Name
+            local prog, need = tonumber(r.Progress) or 0, tonumber(r.Need or r.Required or r.Max or r.Points)
+            local ready = r.Ready == true or (need and prog >= need)
+            if name and ready then
+                local okO = inv(Remotes.VoidDealerRequest, "Open", name)
+                if okO then opened += 1 end
+            end
+        end
+        S.relic.message = "abriu " .. opened .. " relíquia(s)"
+    end,
+})
+
+--// ===================== ABA TELEPORT =====================
+local TPTab = Window:AddTab("Teleport", "map-pin")
+local IslandsBox = TPTab:AddLeftGroupbox("Ilhas", "map-pin")
+local islandNames = {}
+for _, p in ipairs(portalList()) do islandNames[#islandNames + 1] = p.name end
+if #islandNames == 0 then islandNames = { "Mushroom Village" } end
+ui.islandDropdown = IslandsBox:AddDropdown("IslandSelect", {
+    Text = "Ilha",
+    Values = islandNames,
+    Default = 1,
+    Searchable = true,
+})
+ui.tpStatusLabel = IslandsBox:AddLabel("Status: —")
+IslandsBox:AddButton({
+    Text = "Teleportar para a ilha",
+    Func = function()
+        local name = tostring(dropdownValue(ui.islandDropdown, islandNames[1]) or islandNames[1])
+        local portals = workspace:FindFirstChild("Portals")
+        local portal = portals and portals:FindFirstChild(name)
+        local portalName = portal and tostring(portal:GetAttribute("PortalName") or portal.Name) or name
+        fire(Remotes.RequestTeleport, portalName)
+        S.islandOf["__tp"] = name
+        if ui.tpStatusLabel then ui.tpStatusLabel:SetText("Status: viajando para " .. name) end
+    end,
+})
+
+local NpcsBox = TPTab:AddRightGroupbox("NPCs & Estações", "map-pin")
+local npcNames = {}
+do
+    local I = workspace:FindFirstChild("Interactables")
+    if I then
+        local seenNpc = {}
+        for _, c in ipairs(I:GetChildren()) do
+            if c.Name ~= "Merchants" and not seenNpc[c.Name] then
+                seenNpc[c.Name] = true
+                npcNames[#npcNames + 1] = c.Name
+            end
+        end
+        local mer = I:FindFirstChild("Merchants")
+        if mer then
+            for _, c in ipairs(mer:GetChildren()) do
+                local n = c.Name .. " (Merchant)"
+                if not seenNpc[n] then
+                    seenNpc[n] = true
+                    npcNames[#npcNames + 1] = n
+                end
+            end
+        end
+    end
+    table.sort(npcNames)
+    if #npcNames == 0 then npcNames = { "Trait Altar" } end
+end
+ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
+    Text = "NPC / estação",
+    Values = npcNames,
+    Default = 1,
+    Searchable = true,
+})
+ui.npcStatusLabel = NpcsBox:AddLabel("Status: —")
+NpcsBox:AddButton({
+    Text = "Ir até o NPC",
+    Func = function()
+        local want = tostring(dropdownValue(ui.npcDropdown, npcNames[1]) or npcNames[1])
+        local pos, lookAt
+        local I = workspace:FindFirstChild("Interactables")
+        local function partOf(model)
+            if not model then return nil end
+            return model:FindFirstChildWhichIsA("BasePart", true)
+        end
+        if want:find(" %(Merchant%)$") then
+            local name = want:gsub(" %(Merchant%)$", "")
+            local mer = I and I:FindFirstChild("Merchants")
+            if mer then
+                for _, m in ipairs(mer:GetChildren()) do
+                    if m.Name == name then
+                        local p = partOf(m)
+                        if p then pos, lookAt = p.Position, p.Position end
+                        break
+                    end
+                end
+            end
+        else
+            local m = I and I:FindFirstChild(want)
+            local p = partOf(m)
+            if p then pos, lookAt = p.Position, p.Position end
+        end
+        if not pos and want == "Trait Altar" then pos = Vector3.new(940, 12, -893) end
+        if not pos then
+            if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: não carregado (vá para a ilha primeiro)") end
+            return
+        end
+        local _, _, root = body()
+        if not root then return end
+        local stand = pos + Vector3.new(0, 4, 0)
+        local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+        if flat.Magnitude < 0.5 then flat = Vector3.new(3, 0, 0) end
+        flat = flat.Unit * 5
+        simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
+        if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: indo até " .. want) end
+    end,
+})
+
+--// ===================== ABA PLAYER =====================
+local PlayerTab = Window:AddTab("Player", "activity")
+local StatsBox2 = PlayerTab:AddLeftGroupbox("Jogador", "activity")
+ui.pLevelLabel = StatsBox2:AddLabel("Nível: —")
+ui.pGoldLabel = StatsBox2:AddLabel("Ouro: —")
+ui.pRaceLabel = StatsBox2:AddLabel("Raça: —")
+ui.pGearLabel = StatsBox2:AddLabel("Arma: — · Fruta: — · Power: —")
+ui.pKillLabel = StatsBox2:AddLabel("Abates: 0")
+ui.pTimeLabel = StatsBox2:AddLabel("Sessão: 0 min")
+
+local EspBox = PlayerTab:AddRightGroupbox("ESP & Utilitários", "monitor")
+ui.espMobsToggle = EspBox:AddToggle("EspMobs", {
+    Text = "ESP mobs",
+    Default = false,
+    Callback = function(v) S.esp.mobs = v == true end,
+})
+ui.espBossesToggle = EspBox:AddToggle("EspBosses", {
+    Text = "ESP bosses",
+    Default = false,
+    Callback = function(v) S.esp.bosses = v == true end,
+})
+ui.antiAfkToggle = EspBox:AddToggle("AntiAfk", {
+    Text = "Anti-AFK",
+    Default = true,
+    Callback = function(v) S.antiAfk = v == true end,
+})
+
+--// ===================== ABA CONFIG =====================
+local ConfigTab = Window:AddTab("Config", "settings")
+local MenuBox = ConfigTab:AddLeftGroupbox("Menu", "monitor")
+MenuBox:AddLabel("Toggle UI"):AddKeyPicker("MenuKeybind", {
+    Default = "RightControl",
+    NoUI = true,
+    Text = "Toggle UI",
+    Mode = "Toggle",
+})
+MenuBox:AddToggle("AlwaysOnTop", {
+    Text = "Sempre na frente",
+    Default = false,
+    Callback = function(v) Window:SetAlwaysOnTop(v == true) end,
+})
+MenuBox:AddButton({
+    Text = "Unload",
+    Risky = true,
+    Func = function()
+        local c = rawget(getgenv(), "__FrutuosoBladeControl")
+        if c then pcall(function() c:Invoke("Unload") end) else if Library then Library:Unload() end end
+    end,
+})
+
+--// ===================== SUBSISTEMAS (TICKS) =====================
+local function invCount(name)
+    local inv = P:FindFirstChild("Inventory")
+    local it = inv and inv:FindFirstChild(name)
+    if not it then return 0 end
+    local ok, v = pcall(function() return it.Value end)
+    if ok and tonumber(v) then return tonumber(v) end
+    return 1
+end
+
+local function statValue(name)
+    local ok, v = pcall(function() return P.Stats[name].Value end)
+    if ok then return v end
+    return nil
+end
+
+local function bountyMobName(key)
+    local b = BOUNTY_BY_KEY[key]
+    return b and tostring(b.Mob or b.Name) or tostring(key)
+end
+
+local function bountyAllowed(key)
+    -- dropdown "Bounties a ignorar": o que estiver marcado fica de fora
+    return not (S.bounty.set[key] == true or S.bounty.set[tostring(key)] == true)
+end
+
+local function bountyTick()
+    if not S.bounty.auto or os.clock() < S.bounty.next then return end
+    S.bounty.next = os.clock() + 2.5
+    local ok, b = inv(Remotes.BountyRequest, "Get")
+    if not (ok and type(b) == "table") then return end
+    S.bounty.data = b
+    local active = type(b.Active) == "table" and b.Active or nil
+    if active and (active.Key or active.Mob) then
+        S.bounty.activeKey = active.Key or active.Mob
+        local done = active.Complete == true
+            or (active.Progress and active.Goal and tonumber(active.Progress) >= tonumber(active.Goal))
+        if done then
+            local okc = inv(Remotes.BountyRequest, "Claim", active.QuestId or active.Id)
+            if okc then S.bounty.done += 1 end
+            S.bounty.next = os.clock() + 1.5
+        else
+            local mob = bountyMobName(active.Key or active.Mob)
+            if ROWS[mob] then
+                if S.selectedTarget ~= mob then selectTarget(mob, true) end
+                if not S.running then
+                    setRunning(true)
+                    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+                end
+            end
+        end
+    else
+        S.bounty.activeKey = nil
+        local offers = b.Offers or {}
+        local bestIdx, bestGold
+        for i, off in ipairs(offers) do
+            local key = type(off) == "table" and (off.Key or off.Mob) or off
+            local cfg = BOUNTY_BY_KEY[key]
+            local gold = cfg and tonumber(cfg.Gold) or 0
+            if cfg and bountyAllowed(key) and (not bestGold or gold > bestGold) then
+                bestIdx, bestGold = i, gold
+            end
+        end
+        if bestIdx then
+            local okA = inv(Remotes.BountyRequest, "Accept", bestIdx)
+            if okA then S.bounty.next = os.clock() + 1.5 end
+        end
+    end
+end
+
+local function claimGoldenAndPass()
+    local claimed = 0
+    local ok, g = inv(Remotes.RequestGoldenQuests)
+    if ok and type(g) == "table" then
+        S.quests.daily = g.Daily or {}
+        S.quests.weekly = g.Weekly or {}
+        for _, group in ipairs({ g.Daily or {}, g.Weekly or {} }) do
+            for _, q in ipairs(group) do
+                local qid = q.QuestId or q.Id or q.Key
+                local complete = q.Complete == true or q.Claimable == true or q.Ready == true
+                    or (q.Progress and q.Goal and tonumber(q.Progress) >= tonumber(q.Goal))
+                local claimedFlag = q.Claimed == true or q.ClaimedAt ~= nil
+                if qid and complete and not claimedFlag then
+                    local okc = inv(Remotes.RequestClaimGoldenQuest, qid)
+                    if okc then claimed += 1 end
+                end
+            end
+        end
+    end
+    local bp = Remotes:FindFirstChild("BattlePass")
+    local claimAll = bp and bp:FindFirstChild("ClaimAllTiers")
+    local bpOk = false
+    if claimAll then
+        local okc = pcall(function() claimAll:InvokeServer() end)
+        bpOk = okc
+    end
+    return claimed, bpOk
+end
+
+local function questsTick()
+    if not S.quests.auto or os.clock() < S.quests.next then return end
+    S.quests.next = os.clock() + 6
+    local claimed = claimGoldenAndPass()
+    S.quests.goldenClaimed += claimed
+    S.quests.last = "resgatou " .. claimed
+end
+
+local function traitCurrent(td, slot)
+    local eq = td and td.Equipped
+    local name = eq and (eq[tostring(slot)] or eq[slot])
+    local cur = nil
+    for _, it in ipairs(td and td.Items or {}) do
+        if it.Name == name then cur = it.Trait end
+    end
+    return cur, name
+end
+
+local function traitTick()
+    if not S.trait.auto or os.clock() < S.trait.next then return end
+    S.trait.next = os.clock() + 1.4
+    local ok, td = inv(Remotes.TraitRequest, "Get")
+    if not (ok and type(td) == "table") then return end
+    S.trait.data = td
+    local cur = traitCurrent(td, S.trait.slot)
+    if cur and S.trait.keep[cur] then
+        S.trait.auto = false
+        pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
+        S.trait.message = "manteve: " .. tostring(cur)
+        return
+    end
+    local crystals = tonumber(td.Crystals) or 0
+    local gold = tonumber(td.Gold) or 0
+    local cost = tonumber(td.GoldCost) or 2500
+    if crystals <= 0 and gold < cost then
+        S.trait.auto = false
+        pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
+        S.trait.message = "sem cristais/ouro"
+        return
+    end
+    local keepIds = {}
+    for id in pairs(S.trait.keep) do keepIds[#keepIds + 1] = id end
+    inv(Remotes.TraitRequest, "Reroll", S.trait.slot, keepIds)
+    S.trait.rolled += 1
+end
+
+local function raceTick()
+    if not S.race.auto or os.clock() < S.race.next then return end
+    S.race.next = os.clock() + 2
+    local target = S.race.target
+    if target == "" or target == "—" then
+        S.race.message = "escolha a raça alvo"
+        return
+    end
+    local cur = tostring(statValue("Race") or "")
+    if cur == target then
+        S.race.auto = false
+        pcall(function() if ui.raceAutoToggle then ui.raceAutoToggle:SetValue(false) end end)
+        S.race.message = "alcançou: " .. cur
+        return
+    end
+    if invCount("Essence of Rebirth") <= 0 then
+        S.race.auto = false
+        pcall(function() if ui.raceAutoToggle then ui.raceAutoToggle:SetValue(false) end end)
+        S.race.message = "sem Essence of Rebirth"
+        return
+    end
+    local okR, res, isNew = pcall(function() return Remotes.RollRandomRace:InvokeServer() end)
+    if okR then
+        S.race.message = "roll: " .. tostring(res) .. (isNew and " (nova)" or "")
+    else
+        S.race.message = "falhou: " .. tostring(res):sub(1, 40)
+    end
+end
+
+local function dealerPos()
+    local I = workspace:FindFirstChild("Interactables")
+    local m = I and I:FindFirstChild("Void Dealer")
+    local p = m and m:FindFirstChildWhichIsA("BasePart", true)
+    if not p then
+        local m2 = workspace:FindFirstChild("Void Dealer", true)
+        p = m2 and m2:FindFirstChildWhichIsA("BasePart", true)
+    end
+    return p and p.Position
+end
+
+local function relicTick()
+    if not S.relic.auto or os.clock() < S.relic.next then return end
+    S.relic.next = os.clock() + 2
+    local _, _, root = body()
+    if not root then return end
+    local pos = dealerPos()
+    if not pos then
+        if os.clock() - S.relic.lastTp > 8 then
+            S.relic.lastTp = os.clock()
+            fire(Remotes.RequestTeleport, "Neon Oasis")
+            S.relic.message = "viajando para Neon Oasis"
+        end
+        return
+    end
+    local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+    if flat.Magnitude > 10 then
+        if flat.Magnitude < 0.5 then flat = Vector3.new(4, 0, 0) end
+        flat = flat.Unit * 5
+        simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
+        S.relic.message = "indo até o Void Dealer"
+        return
+    end
+    local ok, d = inv(Remotes.VoidDealerRequest, "Get")
+    if not (ok and type(d) == "table") then return end
+    S.relic.data = d
+    local traces = tonumber(d.Traces) or 0
+    local bought = 0
+    for _, st in ipairs(d.Stock or {}) do
+        if not st.Bought and (tonumber(st.Price) or math.huge) <= traces then
+            local okB = inv(Remotes.VoidDealerRequest, "Buy", st.Slot)
+            if okB then
+                bought += 1
+                traces = math.max(0, traces - (tonumber(st.Price) or 0))
+            end
+        end
+    end
+    S.relic.message = bought > 0 and ("comprou " .. bought .. " relíquia(s)") or "nada para comprar"
+end
+
+--// ===================== ESP =====================
+local MOB_NAMES, BOSS_NAMES = {}, {}
+local function rebuildNameSets()
+    MOB_NAMES, BOSS_NAMES = {}, {}
+    for _, m in ipairs(MOBS) do MOB_NAMES[m.name] = true end
+    for _, b in ipairs(BOSSES) do BOSS_NAMES[b.name] = true end
+end
+rebuildNameSets()
+
+local function clearEsp()
+    for _, d in ipairs(S.esp.drawings) do
+        pcall(function() d:Remove() end)
+    end
+    S.esp.drawings = {}
+end
+
+local function espTick()
+    if not S.esp.mobs and not S.esp.bosses then
+        if #S.esp.drawings > 0 then clearEsp() end
+        return
+    end
+    clearEsp()
+    if type(Drawing) ~= "table" then return end
+    local cam = workspace.CurrentCamera
+    local _, _, root = body()
+    if not cam or not root then return end
+    for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+        local folder = workspace:FindFirstChild(folderName)
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                local want = (BOSS_NAMES[m.Name] and S.esp.bosses) or (MOB_NAMES[m.Name] and S.esp.mobs)
+                if want then
+                    local r, h = mobModelRoot(m)
+                    if r and h and h.Health > 0 then
+                        local okS, sp = pcall(function() return cam:WorldToViewportPoint(r.Position) end)
+                        if okS and sp.Z > 0 then
+                            local txt = Drawing.new("Text")
+                            txt.Text = string.format("%s  %d/%d  %dm", m.Name, math.floor(h.Health), math.floor(h.MaxHealth),
+                                math.floor((root.Position - r.Position).Magnitude))
+                            txt.Size = 13
+                            txt.Color = BOSS_NAMES[m.Name] and Color3.fromRGB(255, 170, 80) or Color3.fromRGB(235, 235, 235)
+                            txt.Outline = true
+                            txt.Position = Vector2.new(sp.X - 20, sp.Y - 22)
+                            txt.Visible = true
+                            S.esp.drawings[#S.esp.drawings + 1] = txt
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+--// ===================== LABELS (REFRESH PERIÓDICO) =====================
+local nextInfoRefresh = 0
+local function refreshInfo()
+    if os.clock() < nextInfoRefresh then return end
+    nextInfoRefresh = os.clock() + 3
+    -- Traits
+    local okT, td = inv(Remotes.TraitRequest, "Get")
+    if okT and type(td) == "table" then
+        S.trait.data = td
+        local cur = traitCurrent(td, S.trait.slot)
+        local pLegend = td.Pity and (td.Pity.Legendary or 0) or 0
+        local pMyth = td.Pity and (td.Pity.Mythic or 0) or 0
+        if ui.traitInfoLabel then
+            ui.traitInfoLabel:SetText(string.format("Cristais: %s · Ouro: %s · Pity: L%d/M%d",
+                fmtNum(td.Crystals or 0), fmtNum(td.Gold or 0), tonumber(pLegend) or 0, tonumber(pMyth) or 0))
+        end
+        if ui.traitStatusLabel then
+            ui.traitStatusLabel:SetText(string.format("Trait atual (slot %d): %s%s", S.trait.slot, tostring(cur or "—"),
+                S.trait.message ~= "" and (" · " .. S.trait.message) or ""))
+        end
+    end
+    -- Relic
+    local okV, vd = inv(Remotes.VoidDealerRequest, "Get")
+    if okV and type(vd) == "table" then
+        S.relic.data = vd
+        if ui.relicInfoLabel then
+            ui.relicInfoLabel:SetText(string.format("Traces: %s · Rotação: %s", fmtNum(vd.Traces or 0), tostring(vd.Rotation or "—")))
+        end
+        local stockParts = {}
+        for _, st in ipairs(vd.Stock or {}) do
+            stockParts[#stockParts + 1] = string.format("%s (%d Traces)%s", tostring(st.Item), tonumber(st.Price) or 0, st.Bought and " [comprado]" or "")
+        end
+        if ui.relicStockLabel then
+            ui.relicStockLabel:SetText("Estoque: " .. (#stockParts > 0 and table.concat(stockParts, " · ") or "—"))
+        end
+        if ui.relicStatusLabel then
+            ui.relicStatusLabel:SetText("Status: " .. (S.relic.message ~= "" and S.relic.message or "—"))
+        end
+    end
+end
+
+local function refreshAllLabels()
+    pcall(updateLabels)
+    -- Bounties
+    local b = S.bounty.data
+    if ui.bountyActiveLabel then
+        local active = b and type(b.Active) == "table" and b.Active
+        if active and (active.Key or active.Mob) then
+            ui.bountyActiveLabel:SetText(string.format("Ativa: %s · %s/%s", tostring(active.Key or active.Mob),
+                tostring(active.Progress or 0), tostring(active.Goal or 0)))
+        else
+            ui.bountyActiveLabel:SetText("Ativa: —")
+        end
+    end
+    if ui.bountyOffersLabel then
+        local offers = b and b.Offers
+        local t = {}
+        if type(offers) == "table" then
+            for _, off in ipairs(offers) do
+                local key = type(off) == "table" and (off.Key or off.Mob) or off
+                local cfg = BOUNTY_BY_KEY[key]
+                t[#t + 1] = tostring(key) .. (cfg and (" " .. fmtNum(cfg.Gold)) or "")
+            end
+        end
+        ui.bountyOffersLabel:SetText("Ofertas: " .. (#t > 0 and table.concat(t, " | ") or "—"))
+    end
+    if ui.bountyInfoLabel then
+        local done = b and (b.Completed or 0) or 0
+        local inSec = (b and b.OffersRefreshAt and b.Now) and math.max(0, (b.OffersRefreshAt - b.Now)) or 0
+        ui.bountyInfoLabel:SetText(string.format("Concluídas: %s · Nova oferta em %ds", tostring(done), math.floor(inSec)))
+    end
+    -- Quests
+    if ui.questsLabel then
+        local d, w = S.quests.daily, S.quests.weekly
+        ui.questsLabel:SetText(string.format("Golden: %d diárias · %d semanais · %s",
+            type(d) == "table" and #d or 0, type(w) == "table" and #w or 0,
+            S.quests.last ~= "" and S.quests.last or ("total resgatado: " .. tostring(S.quests.goldenClaimed))))
+    end
+    if ui.passLabel then
+        ui.passLabel:SetText("Battle Pass: " .. (S.quests.auto and "resgatando automaticamente" or "manual"))
+    end
+    -- Races
+    local race = tostring(statValue("Race") or "—")
+    local ess = invCount("Essence of Rebirth")
+    if ui.raceInfoLabel then
+        ui.raceInfoLabel:SetText(string.format("Raça: %s · Essências: %d", race, ess))
+    end
+    if ui.raceStatusLabel then
+        ui.raceStatusLabel:SetText("Status: " .. (S.race.message ~= "" and S.race.message or "—"))
+    end
+    -- Player
+    local level = tonumber(statValue("Level")) or 0
+    local gold = tonumber(statValue("Gold")) or 0
+    if ui.pLevelLabel then ui.pLevelLabel:SetText("Nível: " .. tostring(level)) end
+    if ui.pGoldLabel then ui.pGoldLabel:SetText(string.format("Ouro: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour))) end
+    if ui.pRaceLabel then ui.pRaceLabel:SetText("Raça: " .. race) end
+    if ui.pGearLabel then
+        ui.pGearLabel:SetText(string.format("Arma: %s · Fruta: %s · Power: %s",
+            tostring(statValue("CurrentWeapon") or "—"), tostring(statValue("CurrentFruit") or "—"), tostring(statValue("CurrentPower") or "—")))
+    end
+    if ui.pKillLabel then ui.pKillLabel:SetText("Abates: " .. tostring(S.kills)) end
+    if ui.pTimeLabel then
+        local mins = math.floor((os.clock() - S.tracker.t0) / 60)
+        ui.pTimeLabel:SetText("Sessão: " .. mins .. " min")
+    end
+end
+
+local function trackerTick()
+    local now = os.clock()
+    local gold = tonumber(statValue("Gold")) or 0
+    if gold < S.tracker.gold0 then S.tracker.gold0 = gold end
+    local elapsed = now - S.tracker.t0
+    if elapsed > 5 then
+        S.tracker.goldPerHour = (gold - S.tracker.gold0) / elapsed * 3600
+    end
+end
+
+--// ===================== CONTROLE HEADLESS =====================
+local stateGui = Instance.new("ScreenGui")
+stateGui.Name = "FrutuosoBladeState"
+stateGui.ResetOnSpawn = false
+stateGui.IgnoreGuiInset = true
+stateGui.DisplayOrder = 999
+stateGui.Parent = P:WaitForChild("PlayerGui")
+
+local control = Instance.new("BindableFunction")
+control.Name = "FrutuosoBladeControl"
+control.Parent = stateGui
+getgenv().__FrutuosoBladeControl = control
+
+local function unload()
+    if not S.alive then return true end
+    S.alive = false
+    S.running = false
+    S.bounty.auto = false
+    S.quests.auto = false
+    S.trait.auto = false
+    S.race.auto = false
+    S.relic.auto = false
+    releaseMotion()
+    pcall(function() Hold.setAuto(false) end)
+    S.holdOn = false
+    clearEsp()
+    for _, conn in ipairs(S.connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(S.connections)
+    if rawget(getgenv(), "__FrutuosoBladeControl") == control then
+        getgenv().__FrutuosoBladeControl = nil
+    end
+    if stateGui then pcall(function() stateGui:Destroy() end) end
+    pcall(function() Library:Unload() end)
+    return true
+end
+
+local function statusTable()
+    local _, _, root = body()
+    local th, tr = S.targetHum, S.targetRoot
+    return {
+        alive = S.alive,
+        running = S.running,
+        status = S.status,
+        reason = S.reason,
+        target = S.selectedTarget,
+        farmType = S.farmType,
+        distance = S.distance,
+        height = S.height,
+        autoM1 = S.autoM1,
+        autoTravel = S.autoTravel,
+        kills = S.kills,
+        level = tonumber(statValue("Level")) or 0,
+        gold = tonumber(statValue("Gold")) or 0,
+        goldPerHour = S.tracker.goldPerHour,
+        race = tostring(statValue("Race") or ""),
+        bountyAuto = S.bounty.auto,
+        bountyActive = S.bounty.activeKey,
+        questsAuto = S.quests.auto,
+        traitAuto = S.trait.auto,
+        raceAuto = S.race.auto,
+        relicAuto = S.relic.auto,
+        holding = S.holdOn == true,
+        motion = S.motion ~= nil,
+        targetHealth = th and th.Health or nil,
+        targetDistance = (root and tr) and (root.Position - tr.Position).Magnitude or nil,
+        rootPos = root and { root.Position.X, root.Position.Y, root.Position.Z } or nil,
+        bountyData = S.bounty.data,
+        relicData = S.relic.data,
+        traitData = S.trait.data,
+    }
+end
+
+control.OnInvoke = function(action, data)
+    if action == "Status" then
+        return statusTable()
+    elseif action == "Catalog" then
+        return { mobs = MOBS, bosses = BOSSES, bounties = BOUNTIES }
+    elseif action == "Select" then
+        if type(data) == "table" then data = data[1] or data.name end
+        local ok = selectTarget(tostring(data))
+        return ok
+    elseif action == "Start" then
+        if type(data) == "table" and data.target then selectTarget(tostring(data.target), true) end
+        if not S.selectedTarget then return false, "no target" end
+        setRunning(true)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        return true
+    elseif action == "Pause" then
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        return true
+    elseif action == "Configure" and type(data) == "table" then
+        if data.target then selectTarget(tostring(data.target), true) end
+        if data.farmType then
+            S.farmType = tostring(data.farmType)
+            pcall(function() if ui.typeDropdown then ui.typeDropdown:SetValue(S.farmType) end end)
+        end
+        if data.distance then
+            S.distance = tonumber(data.distance) or S.distance
+            pcall(function() if ui.distanceSlider then ui.distanceSlider:SetValue(S.distance) end end)
+        end
+        if data.height then
+            S.height = tonumber(data.height) or S.height
+            pcall(function() if ui.heightSlider then ui.heightSlider:SetValue(S.height) end end)
+        end
+        if data.autoM1 ~= nil then
+            S.autoM1 = data.autoM1 == true
+            pcall(function() if ui.m1Toggle then ui.m1Toggle:SetValue(S.autoM1) end end)
+        end
+        if data.autoTravel ~= nil then
+            S.autoTravel = data.autoTravel == true
+            pcall(function() if ui.travelToggle then ui.travelToggle:SetValue(S.autoTravel) end end)
+        end
+        if data.bountyAuto ~= nil then
+            S.bounty.auto = data.bountyAuto == true
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(S.bounty.auto) end end)
+        end
+        if data.questsAuto ~= nil then
+            S.quests.auto = data.questsAuto == true
+            S.quests.next = 0
+            pcall(function() if ui.questsToggle then ui.questsToggle:SetValue(S.quests.auto) end end)
+        end
+        if data.traitAuto ~= nil then
+            S.trait.auto = data.traitAuto == true
+            S.trait.next = 0
+            pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(S.trait.auto) end end)
+        end
+        if data.raceTarget then
+            S.race.target = tostring(data.raceTarget)
+            pcall(function() if ui.raceDropdown then ui.raceDropdown:SetValue(S.race.target) end end)
+        end
+        if data.raceAuto ~= nil then
+            S.race.auto = data.raceAuto == true
+            S.race.next = 0
+            pcall(function() if ui.raceAutoToggle then ui.raceAutoToggle:SetValue(S.race.auto) end end)
+        end
+        if data.relicAuto ~= nil then
+            S.relic.auto = data.relicAuto == true
+            S.relic.next = 0
+            pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(S.relic.auto) end end)
+        end
+        if data.espMobs ~= nil then
+            S.esp.mobs = data.espMobs == true
+            pcall(function() if ui.espMobsToggle then ui.espMobsToggle:SetValue(S.esp.mobs) end end)
+        end
+        if data.espBosses ~= nil then
+            S.esp.bosses = data.espBosses == true
+            pcall(function() if ui.espBossesToggle then ui.espBossesToggle:SetValue(S.esp.bosses) end end)
+        end
+        return true
+    elseif action == "Refresh" then
+        buildCatalog()
+        rebuildNameSets()
+        refreshRows()
+        S.bounty.data = nil
+        local okB, b = inv(Remotes.BountyRequest, "Get")
+        if okB and type(b) == "table" then S.bounty.data = b end
+        S.relic.data = nil
+        local okV, vd = inv(Remotes.VoidDealerRequest, "Get")
+        if okV and type(vd) == "table" then S.relic.data = vd end
+        return true
+    elseif action == "Unload" then
+        return unload()
+    end
+end
+
+--// ===================== ANTI-AFK =====================
+table.insert(S.connections, P.Idled:Connect(function()
+    if not S.antiAfk then return end
+    pcall(function()
+        VU:CaptureController()
+        VU:ClickButton2(Vector2.new())
+    end)
+end))
+
+--// ===================== INICIALIZAÇÃO =====================
+do
+    -- Raças: preenche o dropdown com as raças do jogo
+    local okR, list = inv(Remotes.RequestRacesInfo)
+    if okR and type(list) == "table" then
+        local names = {}
+        for _, r in ipairs(list) do
+            if type(r) == "table" and r.Name then names[#names + 1] = tostring(r.Name) end
+        end
+        table.sort(names)
+        if #names > 0 and ui.raceDropdown then
+            pcall(function() ui.raceDropdown:SetValues(names) end)
+            S.race.target = names[1]
+        end
+    end
+end
+
+if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end
+Library.ToggleKeybind = Library.Options.MenuKeybind
+Library:SetAdaptiveSize(true)
+Library:SetToggleButtonVisible(true)
+
+refreshRows()
+refreshAllLabels()
+
+task.spawn(function()
+    while S.alive do
+        local ok, err = pcall(farmStep)
+        if not ok then
+            S.status = "Erro"
+            S.reason = tostring(err):sub(1, 160)
+        end
+        local now = os.clock()
+        if now >= S.nextUI then
+            S.nextUI = now + 0.15
+            pcall(updateLabels)
+        end
+        pcall(bountyTick)
+        pcall(questsTick)
+        pcall(traitTick)
+        pcall(raceTick)
+        pcall(relicTick)
+        pcall(trackerTick)
+        task.wait(0.05)
+    end
+end)
+
+task.spawn(function()
+    while S.alive do
+        pcall(espTick)
+        task.wait(0.25)
+    end
+end)
+
+task.spawn(function()
+    while S.alive do
+        pcall(refreshInfo)
+        pcall(refreshAllLabels)
+        task.wait(0.5)
+    end
+end)
+
+print("[Frutuoso HUB] Blade Odyssey carregado")

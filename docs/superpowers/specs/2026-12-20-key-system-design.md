@@ -155,6 +155,18 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Medido: win 880×457; cards 517×353 / 297×353 (bases 676/676); `Request this game`/`Close`/`Join the Discord` todos com base 656 e altura 42; folga até a base do card 20/20; sobra passo 3 → botão 76 px (é o espaço que empurra o botão para a base).
 - Nenhuma linha, texto ou botão novo; lógica de Request this game / Close / Copy / Join the Discord intocada.
 
+## Ajustes 15 (2026-12-20): script do jogo games/blade_odyssey.lua (v1)
+- Criado `games/blade_odyssey.lua` (1928 linhas) com a Library do Frutuoso HUB: janela 960×570, abas Home, Farm, Bounties, Progressão, Relíquias, Teleport, Player, Config. Loader 100% key → Dispatcher → `ScriptUrl` já apontando para esse arquivo.
+- Farm: lista clicável de mobs (11) e bosses (11) (catálogo de BountyConfig + MobTemplates + Workspace), tipo de TP (Atrás/Na frente/Acima/Girando), distância/altura/giro, Auto M1 via `Modules.HoldAttack.setAuto`, viagem automática por `RequestTeleport` (`Workspace.Portals`), posicionamento root-to-root + Humanoid Physics + CanCollide reafirmado (receita do AutoFarm). Medido ao vivo: Viajando→Ancient Tree, atrás do Redmane a 6.0 studs, HP 198000, 2 abates + 360 gold em 18 s.
+- Bounties: `BountyRequest` Get/Accept(index)/Claim(QuestId); aceita a oferta de maior Gold entre as permitidas (dropdown "Bounties a ignorar"), troca o alvo do farm e resgata ao completar. Testado: aceitou Redmane (6K), progresso 0/40→5/40 em 10 s.
+- Progressão: Traits (`TraitRequest` Get / Reroll slot+keepIds; 1 cristal ou 2500 gold; Para quando o trait atual está na lista "manter"), Raças (`RequestRacesInfo`, `RollRandomRace` até alvo, `RequestRaceChange` direto), Golden Quests + Battle Pass (`RequestGoldenQuests`, `RequestClaimGoldenQuest(id)`, folder `Remotes.BattlePass.ClaimAllTiers`).
+- Relíquias: `VoidDealerRequest` Get/Buy/Open (auto comprar ofertas ≤ Traces; vai para Neon Oasis e para 5 studs do Void Dealer antes de transacionar — servidor rejeita longe); labels de estoque/Traces; "Abrir relíquias prontas".
+- Teleport: dropdown de ilhas (portais do `Workspace.Portals` liberados por nível) e de NPCs/estações (`Workspace.Interactables` + Merchants; posições só existem se a ilha estiver carregada — Trait Altar tem fallback 940,12,-893).
+- Player: nível, ouro, ouro/h (tracker), raça, arma/fruta/power, abates, tempo de sessão; ESP mobs/bosses via `Drawing` (texto nome HP distância); Anti-AFK (`VirtualUser` no `Idled`).
+- Headless: `PlayerGui.FrutuosoBladeState.FrutuosoBladeControl` (ResetOnSpawn=false) — Status/Catalog/Select/Start/Pause/Configure/Refresh/Unload; `getgenv().__FrutuosoBladeControl`.
+- Verificado ao vivo: carrega sem erro de console; 8 abas; catálogo 11 mobs + 11 bosses; farm Redmane com M1 + ouro; bounty auto; `Refresh` traz ofertas/estoque/cristais; reload via `live_reload` ok (um erro interno transitório da Library "attempt to index nil with 'Color'" ao derrubar a instância antiga, sem efeito).
+- Pendências para próxima passada: auto Boss Rush/Dungeon/World Boss/Void Portal, compra em mercadores, auto-skills (sequências por arma), auto-equipar acessórios, Forja.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.
