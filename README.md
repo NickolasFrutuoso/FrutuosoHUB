@@ -13,7 +13,7 @@ Biblioteca de interface em arquivo único (base para todos os nossos scripts), c
 |---|---|
 | `Library.lua` | A biblioteca completa (arquivo único, ~772 KB, 23 mil linhas) |
 | `Example.lua` | Script de exemplo (Home, Automation, Quests, Shop, Teleport, Crafting, Settings, Discord) |
-| `Loader.lua` | Loader + sistema de keys (tela "Frutuoso | Loader", réplica do OUROBOROS Loader) |
+| `Loader.lua` | Loader + sistema de keys (tela "Frutuoso | Loader") |
 | `keys.json` | Lista remota de keys válidas lida pelo Loader |
 | `LICENSE` | MIT (Obsidian + Frutuoso) |
 
@@ -100,7 +100,7 @@ Library:SetIslandEnabled(true)      -- mantido por compatibilidade (sem pílula)
 -- Páginas extras
 Window:AddHomeTab({ ... })
 local Crafting = Window:AddCraftingPage({ Items = { ... } })
-Window:AddDiscordTab({ Title = "Ouroboros", Invite = "discord.gg/...", Website = "..." })
+Window:AddDiscordTab({ Title = "Frutuoso", Invite = "discord.gg/...", Website = "..." })
 
 -- Window/Tab extras
 Window:SetFooterLeft("...") / SetFooterRight("...") / SetVersion("...") / SetBadge("...")
@@ -135,18 +135,18 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/Frut
 -- local: loadstring(readfile("FrutuosoHUB/Loader.lua"), "=FrutuosoLoader")()
 ```
 
-- Funciona em qualquer jogo: nome do jogo vem de `MarketplaceService:GetProductInfo(PlaceId).Name` (fallbacks: `games.roblox.com` → `game.Name`), ícone do `universeId` via API de universos → `rbxthumb://type=GameIcon`, Place ID/usuário/avatar/executor também são lidos do cliente na hora (`BRAND.GameTitle`/`BRAND.GameIcon` são só fallback).
+- Tudo lido do cliente/jogo na hora: nome do jogo (`MarketplaceService:GetProductInfo(PlaceId).Name`, fallbacks `games.roblox.com` → `game.Name`), ícone do `universeId` (API de universos → `rbxthumb://type=GameIcon`), Place ID, usuário/avatar, executor + versão (`identifyexecutor()` → `getexecutorversion()`/`getexecutorname()`). `BRAND.GameTitle`/`BRAND.GameIcon` são só fallback.
+- Marca Frutuoso: logo no cabeçalho (`rbxassetid://98507253428744`, fallback em texto), logo quadrada do Discord igual à da Library (`rbxassetid://72895946939278`), textos `Frutuoso HUB` / `github.com/NickolasFrutuoso/FrutuosoHUB` / `© 2026 Frutuoso`, copyright e `discord.gg/frutuoso` (placeholder — trocar no `BRAND.DiscordInvite` pelo convite real).
+- A linha `online / members` do card do Discord vem ao vivo da API pública de convites do Discord (`discord.com/api/v10/invites/<código>?with_counts=true`); fica oculta se o convite não existir. O mesmo vale para `Window:AddDiscordTab` da Library quando `Online`/`Members` não são passados (pills só aparecem se a API responder).
 - Abas ativas: Home (key, Discord, sessão) e Settings (Play Intro / Show Username). A aba de pagamento (**Purchase**) está desativada por enquanto — a linha `addTabButton("Purchase", 2)` está comentada no wiring e a página continua pronta no código para reativar depois.
-- Cabeçalho com a logo do Frutuoso (`rbxassetid://98507253428744`, fallback em texto) e botão **X** que abre um popup de confirmação (`Close loader?` / Cancel / Close) antes de fechar.
+- Cabeçalho com a logo do Frutuoso e botão **X** que abre um popup de confirmação (`Close loader?` / Cancel / Close) antes de fechar.
 - Console: tecla **F2** (log da checagem de key e erros).
-- `Get a key` copia o link de `BRAND.KeyLink`; `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
+- `Get a key` copia o link de `BRAND.KeyLink` (hoje o link do repositório no GitHub — TODO: link próprio de como conseguir a key); `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
 - Keys válidas ficam em `keys.json`:
 
 ```json
 { "keys": ["FRUTU-TEST-0001", { "key": "FRUTU-YYYY-YYYY", "expires": 1790000000 }] }
 ```
-
-- **Textos/links de marca ainda são os do OUROBOROS (placeholders)** — trocar a tabela `BRAND` e `CONFIG` no topo do `Loader.lua` (tudo marcado com `TODO`).
 
 ## Observações
 

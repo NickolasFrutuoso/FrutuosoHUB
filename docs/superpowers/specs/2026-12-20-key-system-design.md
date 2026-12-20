@@ -73,6 +73,12 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Popup de confirmação de fechamento: backdrop (preto 50%) + card 360×altura automática, fundo #161616 raio 14 com UIStroke #242424, texto 13 Regular muted, botões `Cancel` (escuro #131313 + stroke) e `Close` (claro #ECECEC com gradiente), mesmo padrão dos botões da Home. Fecha com Cancel, clique no backdrop, Esc ou Confirmar (confirmar chama cleanup()).
 - Aba `Purchase` desativada (`addTabButton("Purchase", 2)` comentado); página segue construída e oculta.
 
+## Ajustes 2 (2026-12-20): marca Frutuoso + tudo dinâmico
+- `BRAND` sem nenhum texto do Ouroboros: Frutuoso / Frutuoso HUB / github.com/NickolasFrutuoso/FrutuosoHUB / discord.gg/frutuoso (TODO convite real) / KeyLink = URL do repo (TODO link próprio) / © 2026 Frutuoso. Logo do Discord = `rbxassetid://72895946939278` (a mesma do card de Discord da Library).
+- Executor + versão lidos do cliente: `identifyexecutor()` (retorna nome, versão) → `getexecutorversion()` / `getexecutorname()` como fallback; sem versão fixa.
+- Place ID já era `game.PlaceId`.
+- Linha `online / members` do card do Discord: busca ao vivo em `discord.com/api/v10/invites/<código>?with_counts=true`; fica oculta se o convite não existir. `AddDiscordTab` da Library ganhou o mesmo comportamento quando `Online`/`Members` não são passados (pills só aparecem com resposta válida); defaults de `AddDiscordTab` e dos links de exemplo agora são do Frutuoso, e `Example.lua` aponta `LIB_URL` para o repo real.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

@@ -6,7 +6,7 @@
     Load from GitHub after uploading:
         local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/<user>/FrutuosoHUB/main/Library.lua"))()
 ]]
-local LIB_URL = "https://raw.githubusercontent.com/YOUR_USER/FrutuosoHUB/main/Library.lua"
+local LIB_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"
 
 local Library
 do
@@ -68,8 +68,8 @@ Window:AddHomeTab({
     GameName = "Blade Odyssey",
     Creator = "TaleSun Studios",
     Links = {
-        { Title = "Community", Url = "discord.gg/synapsex", Icon = "message-circle" },
-        { Title = "Website", Url = "getalexandria.xyz", Icon = "globe" },
+        { Title = "Community", Url = "discord.gg/frutuoso", Icon = "message-circle" },
+        { Title = "Website", Url = "github.com/NickolasFrutuoso/FrutuosoHUB", Icon = "globe" },
     },
 })
 
@@ -413,11 +413,9 @@ ThemeManager:ApplyToTab(Settings)
 
 --// =========================== DISCORD ===========================
 Window:AddDiscordTab({
-    Title = "Ouroboros",
-    Invite = "discord.gg/synapsex",
-    Website = "getalexandria.xyz",
-    Online = "7.3K online",
-    Members = "46.6K members",
+    Title = "Frutuoso",
+    Invite = "discord.gg/frutuoso",
+    Website = "github.com/NickolasFrutuoso/FrutuosoHUB",
     Description = "Updates, support and new releases all land in the server first.",
 })
 

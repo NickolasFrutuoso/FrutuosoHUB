@@ -19079,9 +19079,9 @@ local function FrutuosoDecorateWindow(W)
             Info = { Invite = Info }
         end
         Info = if typeof(Info) == "table" then Info else {}
-        local Invite = tostring(Info.Invite or W.DiscordInvite or "discord.gg/synapsex")
-        local Website = tostring(Info.Website or "getalexandria.xyz")
-        local Title = tostring(Info.Title or "Ouroboros")
+        local Invite = tostring(Info.Invite or W.DiscordInvite or "discord.gg/frutuoso")
+        local Website = tostring(Info.Website or "github.com/NickolasFrutuoso/FrutuosoHUB")
+        local Title = tostring(Info.Title or "Frutuoso")
         W.DiscordInvite = Invite
         W.DiscordWebsite = Website
 
@@ -19244,8 +19244,29 @@ local function FrutuosoDecorateWindow(W)
             })
             return Frame
         end
-        Pill(1, Info.Online or "7.3K online")
-        Pill(2, Info.Members or "46.6K members")
+        local dcOnline, dcMembers = Info.Online, Info.Members
+        if dcOnline == nil or dcMembers == nil then
+            -- contagem ao vivo pela API pública de convites do Discord (usa o convite configurado)
+            local dcCode = tostring(Invite):match("discord%.gg/([%w%-_]+)") or tostring(Invite):match("discord%.com/invite/([%w%-_]+)")
+            if dcCode then
+                local dcOk, dcBody = pcall(function()
+                    return game:HttpGet("https://discord.com/api/v10/invites/" .. dcCode .. "?with_counts=true")
+                end)
+                if dcOk and type(dcBody) == "string" then
+                    local dcOkD, dcData = pcall(function() return game:GetService("HttpService"):JSONDecode(dcBody) end)
+                    if dcOkD and type(dcData) == "table" and type(dcData.code) == "string" then
+                        if dcOnline == nil and tonumber(dcData.approximate_presence_count) then
+                            dcOnline = tostring(dcData.approximate_presence_count) .. " online"
+                        end
+                        if dcMembers == nil and tonumber(dcData.approximate_member_count) then
+                            dcMembers = tostring(dcData.approximate_member_count) .. " members"
+                        end
+                    end
+                end
+            end
+        end
+        if dcOnline and dcOnline ~= "" then Pill(1, dcOnline) end
+        if dcMembers and dcMembers ~= "" then Pill(2, dcMembers) end
 
         --// divisor
         New("Frame", {

@@ -1,12 +1,11 @@
 --[[
     Frutuoso HUB — Loader / Key System
     ============================================================================
-    Recriação fiel do "OUROBOROS | Loader" (medido ao vivo em 20/12/2026):
-    janela 880x627 centralizada, overlay 55%, fonte BuilderSans.
+    Tela "Frutuoso | Loader": janela 880x627 centralizada, overlay 55%, BuilderSans.
 
-    >>> ATENÇÃO: TODOS os textos/links de marca abaixo (BRAND e CONFIG) ainda
-        são os do OUROBOROS como placeholder — estão marcados com TODO e devem
-        ser trocados pelos dados do Frutuoso quando definidos. <<<
+    Tudo que é do jogo/cliente é lido em tempo de execução: nome e ícone do jogo
+    (GetProductInfo + universeId), Place ID, usuário/avatar, executor e versão.
+    Os dados fixos de marca (logo, links, Discord) ficam na tabela BRAND abaixo.
 
     Como funciona:
       * "Load script" (ou ENTER) valida a key em CONFIG.KeyListUrl (JSON remoto),
@@ -27,26 +26,24 @@ local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
 -- ============================================================================
--- DADOS DE MARCA — PLACEHOLDERS DO OUROBOROS (TODO: trocar depois pelos nossos)
+-- DADOS DE MARCA DO FRUTUOSO (o que ainda depende de link real está com TODO)
 -- ============================================================================
 local BRAND = {
-    Title          = "FRUTUOSO",                  -- texto de fallback do logo (só aparece se a imagem não carregar)
-    Logo           = "rbxassetid://98507253428744", -- wordmark Frutuoso (mesma usada na Library; PNG original em Downloads\Frutuoso-logo.png)
-    LogoSize       = UDim2.fromOffset(102, 34),   -- proporção 3:1 (imagem 1023x341)
-    Kind           = "Loader",                    -- TODO: subtítulo do header
-    Brand          = "Ouroboros",                 -- TODO: nome curto (card Discord, "Buy X Premium", copyright)
-    HubName        = "Ouroboros Hub",             -- TODO: "Frutuoso HUB"
-    HubUrl         = "getouroboros.xyz",          -- TODO: nosso site/domínio
-    DiscordInvite  = "discord.gg/synapsex",       -- TODO: nosso convite do Discord
-    DiscordLogo    = "rbxassetid://129540701419485", -- TODO: ícone do nosso Discord (id da imagem)
-    DiscordOnline  = "7,268 online",              -- TODO: texto fixo (ou puxar da API do Discord)
-    DiscordMembers = "46,629 members",            -- TODO
-    KeyLink        = "https://getouroboros.xyz",  -- TODO: link que o "Get a key" copia
-    GameTitle      = "[⚔️] BLADE ODYSSEY",         -- só fallback: o nome real é lido do jogo atual (GetProductInfo)
+    Title          = "FRUTUOSO",                     -- texto de fallback do logo (só aparece se a imagem não carregar)
+    Logo           = "rbxassetid://98507253428744",  -- wordmark Frutuoso (mesma usada na Library; PNG original em Downloads\Frutuoso-logo.png)
+    LogoSize       = UDim2.fromOffset(102, 34),      -- proporção 3:1 (imagem 1023x341)
+    Kind           = "Loader",                       -- subtítulo do header
+    Brand          = "Frutuoso",                     -- nome curto (card Discord, "Buy X Premium", copyright)
+    HubName        = "Frutuoso HUB",
+    HubUrl         = "github.com/NickolasFrutuoso/FrutuosoHUB", -- TODO: trocar pelo site/domínio próprio quando existir
+    DiscordInvite  = "discord.gg/frutuoso",          -- TODO: convite real do Discord (o botão copia esse link e a contagem online/membros vem da API do Discord por ele)
+    DiscordLogo    = "rbxassetid://72895946939278",  -- logo quadrada do Discord do Frutuoso HUB (a mesma usada na Library)
+    KeyLink        = "https://github.com/NickolasFrutuoso/FrutuosoHUB", -- TODO: link de como conseguir a key (site/Discord) — é o que o "Get a key" copia
+    GameTitle      = "[⚔️] BLADE ODYSSEY",            -- só fallback: o nome real é lido do jogo atual (GetProductInfo)
     GameIcon       = "rbxthumb://type=GameIcon&id=9996328924&w=150&h=150", -- só fallback: o ícone real é lido do jogo atual (universeId)
-    PriceMonthly   = "$4",                        -- TODO: preço da aba Purchase
-    PriceLifetime  = "$7",                        -- TODO
-    Copyright      = "© 2026 Ouroboros. All Rights Reserved.", -- TODO
+    PriceMonthly   = "$4",                           -- TODO: preço da aba Purchase (aba desativada por enquanto)
+    PriceLifetime  = "$7",                           -- TODO
+    Copyright      = "© 2026 Frutuoso. All Rights Reserved.",
 }
 
 local CONFIG = {
@@ -58,7 +55,6 @@ local CONFIG = {
     KeyCacheFile            = "FrutuosoLoader/key.txt",
     PrefsFile               = "FrutuosoLoader/prefs.json",
     ConsoleKey              = Enum.KeyCode.F2,
-    ExecutorVersionFallback = "3.4.3",            -- TODO: versão exibida se identifyexecutor não informar
 }
 
 -- ============================================================================
@@ -322,19 +318,30 @@ getgenv().__FrutuosoLoaderCleanup = cleanup
 -- ============================================================================
 -- INFORMAÇÕES DINÂMICAS
 -- ============================================================================
-local executorName, executorVersion = "Real", nil
+-- Executor e versão: lidos do próprio executor em tempo de execução
+-- (identifyexecutor() devolve nome e versão; getexecutorversion()/getexecutorname() são fallback)
+local executorName, executorVersion = nil, nil
 do
     local okId, idName, idVersion = pcall(identifyexecutor)
     if okId then
         if type(idName) == "string" and #idName > 0 then executorName = idName end
         if type(idVersion) == "string" and #idVersion > 0 then executorVersion = idVersion end
     end
+    if not executorVersion and type(getexecutorversion) == "function" then
+        local okV, v = pcall(getexecutorversion)
+        if okV and type(v) == "string" and #v > 0 then executorVersion = v end
+    end
+    if not executorName and type(getexecutorname) == "function" then
+        local okN, n = pcall(getexecutorname)
+        if okN and type(n) == "string" and #n > 0 then executorName = n end
+    end
 end
-local executorText = executorName .. " " .. (executorVersion or CONFIG.ExecutorVersionFallback)
+if not executorName then executorName = "Unknown" end
+local executorText = executorVersion and (executorName .. " " .. executorVersion) or executorName
 local containerText = (gethui() and uiParent == gethui()) and "Hidden" or "PlayerGui"
 
 -- Nome e ícone do jogo são lidos em tempo de execução: funciona em qualquer jogo.
--- Ordem: nome = MarketplaceService:GetProductInfo(PlaceId).Name (igual ao Ouroboros);
+-- Ordem: nome = MarketplaceService:GetProductInfo(PlaceId).Name (mesma fonte do Loader original);
 --        ícone = rbxthumb GameIcon com o universeId da API de universos do Roblox.
 local gameTitle = nil -- preenchido abaixo; fallback final é game.Name / BRAND.GameTitle
 local gameIconUrl = BRAND.GameIcon -- fallback (só usado se a API do Roblox falhar)
@@ -732,13 +739,40 @@ list(discordTexts, "Vertical", 2, "Left", "Top")
 label({ Text = BRAND.Brand, TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = discordTexts })
 label({ Text = BRAND.DiscordInvite, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = discordTexts })
 
-local discordStats = frame({ Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, Parent = discordCard })
+-- Linha online/membros: vem ao vivo da API pública de convites do Discord
+-- (fica oculta até a resposta chegar; se o convite for inválido/sem internet, continua oculta)
+local discordStats = frame({ Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, Visible = false, Parent = discordCard })
 list(discordStats, "Horizontal", 8, "Left", "Center")
 local onlineDot = frame({ Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, Parent = discordStats })
 round(onlineDot, 3)
-label({ Text = BRAND.DiscordOnline, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = discordStats })
+local discordOnlineLabel = label({ Text = "", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = discordStats })
 frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = discordStats })
-label({ Text = BRAND.DiscordMembers, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = discordStats })
+local discordMembersLabel = label({ Text = "", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = discordStats })
+
+do
+    local function formatCount(n)
+        local s = tostring(math.floor(tonumber(n) or 0))
+        local formatted = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+        if formatted:sub(1, 1) == "," then formatted = formatted:sub(2) end
+        return formatted
+    end
+    local inviteCode = BRAND.DiscordInvite:match("discord%.gg/([%w%-_]+)") or BRAND.DiscordInvite:match("discord%.com/invite/([%w%-_]+)") or BRAND.DiscordInvite:match("^([%w%-_]+)$")
+    if inviteCode then
+        task.spawn(function()
+            local ok, body = pcall(function()
+                return game:HttpGet("https://discord.com/api/v10/invites/" .. inviteCode .. "?with_counts=true")
+            end)
+            if not ok or type(body) ~= "string" then return end
+            local okD, data = pcall(function() return HttpService:JSONDecode(body) end)
+            if not okD or type(data) ~= "table" or type(data.code) ~= "string" then return end
+            local online = tonumber(data.approximate_presence_count)
+            local members = tonumber(data.approximate_member_count)
+            if online then discordOnlineLabel.Text = formatCount(online) .. " online" end
+            if members then discordMembersLabel.Text = formatCount(members) .. " members" end
+            discordStats.Visible = (online ~= nil) or (members ~= nil)
+        end)
+    end
+end
 
 local btnJoin = button({
     Text = "Join the Discord", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
