@@ -137,6 +137,13 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - `startLoad` reescrito sem intro: `setLoadButton(true, "Checking...")` (botão `Active = false`), na key OK vira `"Loading..."`, em qualquer erro `setLoadButton(false)` → `"Load script"`; removidos `progressTrack`/`progressFill`/`startLoadingAnim`/`stopLoadingAnim`, `setBadge("Checking…")` e o status "Checking key…". `State.homeReady` (false até `revealHome`) bloqueia `startLoad` antes da Home aparecer. Removidos `introOpen`/`introClose`/`restoreMainWindow` e o bloco "Intro (Play Intro)" da inicialização.
 - Medido no cliente: etapas em 0,00 / 0,42 / 0,80 / 1,21 / 1,62 s, fill 0→0,20→0,40→0,65→0,85→1,00, intro some em 2,26 s, Home faz fade in (gt 1→0 em ~0,3 s) já com 880×490; `Load script` com key válida: botão `Checking...` (0,00–0,19 s) → `Loading...` (0,21–1,82 s) → loader fecha e o aviso aparece, sem intro; key inválida: volta a `Load script`/`Active=true` + `Key status = Invalid`; X durante a intro destrói GUI/API/cleanup sem a task recriar nada depois.
 
+## Ajustes 12 (2026-12-20): Key status fixo ON, sem linha de status, "Copied Link" no Get a key
+- `Key status` agora é sempre `ON` em `COL.Success` (rgb 126,201,155): `infoRow(keyCard, 5, "Key status", "ON", 32)`; removidos `setKeyStatus` e as 5 chamadas (não muda mais para Not checked/Valid/Invalid).
+- Removida a linha `statusLabel` do card Access key (o texto que aparecia abaixo dos botões conforme a ação). `setStatus(text, color)` virou no-op para não mexer no resto da lógica; o retorno visual fica no próprio botão (`Checking...`/`Loading...` + `Active=false`) e no badge (`Key required`/`Invalid key`/`Key valid`).
+- Layout: para as colunas continuarem fechando com a linha removida, o `keyCard` passou de `gap = 10` para `gap = 13` e as duas `infoRow` do card passaram de 28 para 32 px — medido: keyCard 290, colunas 398/398, janela 880×490.
+- `Get a key`: ao clicar copia o link (inalterado) e dispara a animação "Copied Link": texto vira `Copied Link`, `UIScale` pulsa 1.06 → 1 (Quint 0,24 s) e, após 1,4 s, o texto volta para `Get a key` (token `getKeyToken` evita reset de um clique anterior atropelar o mais novo).
+- Testado ao vivo: `ON` verde (126,201,155), sem label de status; `Get a key` → texto `Copied Link` com pulso e volta após 1,6 s; key inválida → botão volta a `Load script`/`Active=true` e badge `Invalid key` mantendo `Key status` `ON`.
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

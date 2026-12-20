@@ -757,7 +757,7 @@ list(gamePills, "Horizontal", 6, "Left", "Top")
 pill({ LayoutOrder = 1, Parent = gamePills }, BRAND.HubName, COL.Muted)
 
 -- Card da key
-local keyCard = card(leftCol, { order = 2, gap = 10 })
+local keyCard = card(leftCol, { order = 2, gap = 13 })
 
 local keyHeader = frame({ Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 1, Parent = keyCard })
 label({ Text = "Access key", TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Parent = keyHeader })
@@ -839,23 +839,13 @@ round(btnGetKey, 8)
 outline(btnGetKey, COL.Stroke, 0, 1)
 new("UIScale", { Scale = 1, Parent = btnGetKey })
 
-local statusLabel = label({
-    Text = "Key link copied. Open it in your browser.",
-    TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Light,
-    AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 5, Parent = keyCard,
-})
-
 -- Linhas de informação no estilo do card Session (label cinza à esquerda, valor à direita)
-local keyStatusValue = infoRow(keyCard, 6, "Key status", "Not checked", 28)
-keyStatusValue.TextColor3 = COL.Muted
-
-local function setKeyStatus(text, color)
-    keyStatusValue.Text = text
-    keyStatusValue.TextColor3 = color or COL.Muted
-end
+-- "Key status" fica sempre ON, na cor verde do tema
+local keyStatusValue = infoRow(keyCard, 5, "Key status", "ON", 32)
+keyStatusValue.TextColor3 = COL.Success
 
 -- "Script version" usa a variável de versão do script (BRAND.Version)
-infoRow(keyCard, 7, "Script version", BRAND.Version, 28)
+infoRow(keyCard, 6, "Script version", BRAND.Version, 32)
 
 -- Card do Discord
 local discordCard = card(rightCol, { order = 1, gap = 14 })
@@ -1179,9 +1169,9 @@ local function log(message)
     end)
 end
 
+-- A linha de status do card Access key foi removida (o feedback agora fica no próprio botão
+-- e no Key status); a função continua como no-op para não mexer no resto da lógica.
 local function setStatus(text, color)
-    statusLabel.Text = text
-    statusLabel.TextColor3 = color or COL.Light
 end
 
 local function setBadge(text, activeColor)
@@ -1353,7 +1343,6 @@ local function startLoad()
             setLoadButton(false)
             log("key check failed: " .. tostring(keySet))
             setBadge("Key required", COL.Muted)
-            setKeyStatus("Not checked", COL.Muted)
             setStatus("Could not reach the key server. Try again.", COL.Error)
             return
         end
@@ -1362,7 +1351,6 @@ local function startLoad()
             setLoadButton(false)
             log("key rejected")
             setBadge("Invalid key", COL.Error)
-            setKeyStatus("Invalid", COL.Error)
             setStatus("Invalid key. Check the key and try again.", COL.Error)
             return
         end
@@ -1370,7 +1358,6 @@ local function startLoad()
         -- 2) key ok → baixa e executa o script do jogo (sem intro aqui)
         log("key accepted")
         setBadge("Key valid", COL.Light)
-        setKeyStatus("Valid", COL.Success)
         setStatus("Key accepted. Loading script…", COL.Light)
         setLoadButton(true, "Loading...")
         saveKey(key)
@@ -1425,7 +1412,6 @@ conn(textBox:GetPropertyChangedSignal("Text"), function()
     refreshMask()
     if not State.loading then
         setBadge("Key required", COL.Muted)
-        setKeyStatus("Not checked", COL.Muted)
     end
 end)
 
@@ -1446,16 +1432,30 @@ conn(btnDelete.MouseButton1Click, function()
     clearSavedKey()
     refreshMask()
     setBadge("Key required", COL.Muted)
-    setKeyStatus("Not checked", COL.Muted)
     setStatus("Key removed.", COL.Muted)
 end)
 hoverText(btnDelete, COL.Soft, COL.Light)
 pressFx(btnDelete, 0.94)
 
+local getKeyToken = 0
 conn(btnGetKey.MouseButton1Click, function()
     copyToClipboard(BRAND.KeyLink)
-    setStatus("Key link copied. Open it in your browser.", COL.Light)
     log("key link copied: " .. BRAND.KeyLink)
+    -- animação "Copied Link": texto muda + pulso no botão, volta para "Get a key" depois
+    getKeyToken = getKeyToken + 1
+    local token = getKeyToken
+    btnGetKey.Text = "Copied Link"
+    btnGetKey.TextColor3 = COL.Light
+    local scale = btnGetKey:FindFirstChildOfClass("UIScale")
+    if scale then
+        scale.Scale = 1.06
+        TweenService:Create(scale, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+    end
+    task.delay(1.4, function()
+        if token == getKeyToken and btnGetKey.Parent then
+            btnGetKey.Text = "Get a key"
+        end
+    end)
 end)
 hoverBg(btnGetKey, COL.Card, rgb(27, 27, 27), btnGetKey:FindFirstChildOfClass("UIStroke"))
 pressFx(btnGetKey, 0.97)
