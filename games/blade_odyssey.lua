@@ -1003,6 +1003,20 @@ local function farmStep()
         releaseMotion()
     end
 
+    -- Arena runs: only mobs spawned for the current run are valid targets. World mobs with
+    -- the same name (Colossal Titan, Giant Statue...) live on other islands and must never be
+    -- picked, otherwise the farm teleports the character out of the arena.
+    if S.targetModel and S.arena.on then
+        local attr = S.arena.kind == "rush" and "BossRush" or "Dungeon"
+        local own = S.targetModel:GetAttribute("OwnerId")
+        if S.targetModel:GetAttribute(attr) ~= true or (own ~= nil and own ~= P.UserId) then
+            S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+            S.lastHP = nil
+            S.stuckAt = os.clock()
+            releaseMotion()
+        end
+    end
+
     -- Watchdog: target HP not changing. At 1.5 s logs the diagnostics and, if stuck
     -- on the target with M1 on, blacklists the model (15 s) and drops it;
     -- at 3 s drops it anyway.
@@ -1045,19 +1059,36 @@ local function farmStep()
 
     if not S.targetModel then
         local list = priorityList()
-        if #list == 0 then
+        local m, th, tr, picked
+        -- Arena: target ONLY the mobs of the current run (by attribute), preferring the
+        -- nearest one; never fall back to a same-named world mob on another island.
+        if S.arena.on then
+            local bestD
+            for _, a in ipairs(RX.arenaMobList(S.arena.kind)) do
+                local r, ah = mobModelRoot(a.model)
+                if r and ah and not isTargetDead(a.model, ah) then
+                    local d = (r.Position - root.Position).Magnitude
+                    if not bestD or d < bestD then
+                        m, th, tr, picked = a.model, ah, r, a.name
+                        bestD = d
+                    end
+                end
+            end
+        end
+        if not m and #list == 0 then
             releaseMotion()
             S.status = "Select a target"
             S.reason = ""
             return
         end
         -- 1) highest-priority selected target that has a live model
-        local m, th, tr, picked
-        for _, tname in ipairs(list) do
-            m, th, tr = findAliveTarget(tname, root.Position)
-            if m then
-                picked = tname
-                break
+        if not m then
+            for _, tname in ipairs(list) do
+                m, th, tr = findAliveTarget(tname, root.Position)
+                if m then
+                    picked = tname
+                    break
+                end
             end
         end
         if picked then
@@ -1202,34 +1233,56 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     if not h or not root then return end
     ensureMotion(root)
 
-    local base = CFrame.new(tr.Position) * tr.CFrame.Rotation
+    -- Mobs with a server combat box (HitboxSize/HitboxOffset attributes, e.g. Giant Statue and
+    -- Colossal Titan): stand INSIDE that box and face its center. Standing S.distance behind
+    -- the root could leave the character just outside the narrow box, so skills (which test
+    -- against the box) missed while M1 still connected.
+    local anchorPos = tr.Position
+    local combatBox = false
+    local hbSize = m:GetAttribute("HitboxSize")
+    local hbOff = m:GetAttribute("HitboxOffset")
+    if typeof(hbSize) == "Vector3" and (hbSize.Y >= 30 or math.max(hbSize.X, hbSize.Z) >= 35) then
+        combatBox = true
+        if typeof(hbOff) == "CFrame" then
+            local c = (tr.CFrame * hbOff).Position
+            if (c - tr.Position).Magnitude < 120 then
+                anchorPos = c
+            end
+        end
+    end
+    local dist = S.distance
+    if combatBox then
+        local cap = math.max(2, math.min(hbSize.X, hbSize.Z) * 0.25)
+        dist = math.max(1, math.min(dist, cap))
+    end
+    local base = CFrame.new(anchorPos) * tr.CFrame.Rotation
     -- 1) Horizontal position (XZ) per TP mode
     local flatPos, lookFlat
 
     if S.farmType == "Orbit" then
         S.orbitAngle = (S.orbitAngle + math.rad(S.orbitSpeed) * dt) % (math.pi * 2)
-        local offset = Vector3.new(math.sin(S.orbitAngle) * S.distance, 0, math.cos(S.orbitAngle) * S.distance)
+        local offset = Vector3.new(math.sin(S.orbitAngle) * dist, 0, math.cos(S.orbitAngle) * dist)
         flatPos = base:PointToWorldSpace(offset)
-        lookFlat = tr.Position
+        lookFlat = anchorPos
     elseif S.farmType == "Above" then
-        flatPos = tr.Position
+        flatPos = anchorPos
         local flat = Vector3.new(tr.CFrame.LookVector.X, 0, tr.CFrame.LookVector.Z)
         if flat.Magnitude < 0.01 then flat = Vector3.new(0.01, 0, 0) end
-        lookFlat = tr.Position + flat.Unit * 0.5
+        lookFlat = anchorPos + flat.Unit * 0.5
     elseif S.farmType == "In front" then
-        flatPos = base:PointToWorldSpace(Vector3.new(0, 0, -S.distance))
-        lookFlat = tr.Position
+        flatPos = base:PointToWorldSpace(Vector3.new(0, 0, -dist))
+        lookFlat = anchorPos
     else
-        flatPos = base:PointToWorldSpace(Vector3.new(0, 0, S.distance))
-        lookFlat = tr.Position
+        flatPos = base:PointToWorldSpace(Vector3.new(0, 0, dist))
+        lookFlat = anchorPos
     end
 
     -- 2) Height: player chest (root) at the mob chest (root) height, with the real ground
     -- as minimum floor (bigger mobs no longer push the root under the terrain).
     -- On giant mobs the rise is limited to MAX_RISE above the floor.
     local rootAboveGround = h.HipHeight + root.Size.Y / 2
-    local ground = groundYAt(flatPos.X, flatPos.Z, tr.Position.Y, ch)
-    local y = tr.Position.Y
+    local ground = groundYAt(flatPos.X, flatPos.Z, anchorPos.Y, ch)
+    local y = anchorPos.Y
     if ground then
         y = math.max(y, ground + rootAboveGround + 0.5)
     end
