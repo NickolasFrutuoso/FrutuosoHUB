@@ -1966,7 +1966,7 @@ ui.relicTargetDropdown = RelicBox:AddDropdown("RelicTarget", {
     Searchable = true,
     Callback = function(v)
         local picked = tostring(v or "Bounties")
-        S.relicFarm.target = relicTargetName[picked] or picked
+        S.relicFarm.target = RX.targetName[picked] or picked
         S.relicFarm.next = 0
     end,
 })
