@@ -14,6 +14,7 @@ Biblioteca de interface em arquivo único (base para todos os nossos scripts), c
 | `Library.lua` | A biblioteca completa (arquivo único, ~772 KB, 23 mil linhas) |
 | `Example.lua` | Script de exemplo (Home, Automation, Quests, Shop, Teleport, Crafting, Settings, Discord) |
 | `Loader.lua` | Loader + sistema de keys (tela "Frutuoso | Loader") |
+| `Dispatcher.lua` | Intermediário: lê o PlaceId e executa o script do jogo certo (ou mostra o aviso de jogo não suportado) |
 | `keys.json` | Lista remota de keys válidas lida pelo Loader |
 | `LICENSE` | MIT (Obsidian + Frutuoso) |
 
@@ -126,14 +127,25 @@ SaveManager:BuildConfigSection(UISettings)
 ThemeManager:ApplyToTab(UISettings)
 ```
 
-## Loader / sistema de keys (`Loader.lua`)
+## Loader / sistema de keys (`Loader.lua` + `Dispatcher.lua`)
 
-Leva o script ao cliente; a pessoa cola a key, clica em `Load script` (ou ENTER) e o Loader valida a key no `keys.json` do GitHub, baixa a `Library.lua`, executa e fecha.
+Fluxo completo: o player executa o Loader → cola a key → `Load script` (ou ENTER) → o Loader valida a key no `keys.json`, baixa e executa o **`Dispatcher.lua`** (intermediário) e fecha.
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Loader.lua"))()
 -- local: loadstring(readfile("FrutuosoHUB/Loader.lua"), "=FrutuosoLoader")()
 ```
+
+**Intermediário (`Dispatcher.lua`):** lê `game.PlaceId` do jogo atual e decide:
+- jogo na tabela `GAMES` → baixa e executa o `ScriptUrl` daquele jogo (ex.: `games/blade_odyssey.lua`);
+- jogo fora da tabela → mostra o aviso **"This game isn't supported yet"** no mesmo tema do Loader (logo, header, rodapé, card do jogo com nome/ícone/Place ID + card do Discord ao lado para o player indicar o jogo);
+- jogo suportado mas script fora do ar (404) → mesmo aviso na variação **"Script temporarily unavailable"**.
+
+Para adicionar um jogo: suba o script em `games/<jogo>.lua` no repo e acrescente em `GAMES` no topo do `Dispatcher.lua`:
+```lua
+[136167497667219] = { Name = "Blade Odyssey", ScriptUrl = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/games/blade_odyssey.lua" },
+```
+O BLADE ODYSSEY já está mapeado para `games/blade_odyssey.lua` (basta subir o script nesse caminho — a ligação já funciona).
 
 - Tudo lido do cliente/jogo na hora: nome do jogo (`MarketplaceService:GetProductInfo(PlaceId).Name`, fallbacks `games.roblox.com` → `game.Name`), ícone do `universeId` (API de universos → `rbxthumb://type=GameIcon`), Place ID, usuário/avatar, executor + versão (`identifyexecutor()` → `getexecutorversion()`/`getexecutorname()`). `BRAND.GameTitle`/`BRAND.GameIcon` são só fallback.
 - Marca Frutuoso: logo no cabeçalho (`rbxassetid://98507253428744`, fallback em texto), logo quadrada do Discord igual à da Library (`rbxassetid://72895946939278`), textos `Frutuoso HUB` / `github.com/NickolasFrutuoso/FrutuosoHUB` / `© 2026 Frutuoso`, copyright e `discord.gg/frutuoso` (placeholder — trocar no `BRAND.DiscordInvite` pelo convite real).

@@ -335,16 +335,17 @@ local function showNotice(mode)
         Name = "Logo", Size = BRAND.LogoSize, BackgroundTransparency = 1, BorderSizePixel = 0,
         Image = BRAND.Logo, ScaleType = Enum.ScaleType.Fit, LayoutOrder = 1, Parent = titleRow,
     })
-    local logoFallback = label({ Text = BRAND.Title, TextSize = 16, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Visible = false, Parent = titleRow })
+    -- fallback em texto: filho do próprio logo (aparece se a imagem demorar/falhar e some quando carregar)
+    local logoFallback = label({ Text = BRAND.Title, TextSize = 16, FontFace = FONT_BOLD, TextColor3 = COL.Light, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Left, Visible = false, Parent = logoImage })
     task.spawn(function()
-        local waited = 0
-        while waited < 5 and not logoImage.IsLoaded do
-            task.wait(0.15)
-            waited = waited + 0.15
-        end
-        if not logoImage.IsLoaded then
-            logoImage.Visible = false
-            logoFallback.Visible = true
+        local started = os.clock()
+        while logoImage.Parent do
+            if logoImage.IsLoaded then
+                logoFallback.Visible = false
+                break
+            end
+            if os.clock() - started >= 0.8 then logoFallback.Visible = true end
+            task.wait(os.clock() - started < 10 and 0.2 or 1)
         end
     end)
     frame({ Size = UDim2.new(0, 1, 0, 16), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = titleRow })
@@ -499,7 +500,7 @@ local function showNotice(mode)
     end
 
     label({
-        Text = "Want a script for your game?\nJoin the server and tell us which game you'd like Frutuoso HUB to support.",
+        Text = "Want a script for your game?\nJoin the server and tell us which game\nyou'd like Frutuoso HUB to support.",
         TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
         AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = discordCard,
     })
@@ -564,7 +565,18 @@ local function fetchScript(url)
     return nil, lastErr
 end
 
+local function clearNotices()
+    for _, container in ipairs({ gethui(), game:GetService("CoreGui"), LocalPlayer:FindFirstChild("PlayerGui") }) do
+        if container then
+            for _, c in ipairs(container:GetChildren()) do
+                if c:IsA("ScreenGui") and c.Name == "FrutuosoNotice" then c:Destroy() end
+            end
+        end
+    end
+end
+
 local function main()
+    clearNotices()
     local entry = GAMES[placeId]
     if not entry then
         print("[Frutuoso Dispatcher] jogo não suportado: " .. tostring(placeId))

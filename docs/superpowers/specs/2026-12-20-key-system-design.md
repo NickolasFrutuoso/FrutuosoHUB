@@ -79,6 +79,11 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Place ID já era `game.PlaceId`.
 - Linha `online / members` do card do Discord: busca ao vivo em `discord.com/api/v10/invites/<código>?with_counts=true`; fica oculta se o convite não existir. `AddDiscordTab` da Library ganhou o mesmo comportamento quando `Online`/`Members` não são passados (pills só aparecem com resposta válida); defaults de `AddDiscordTab` e dos links de exemplo agora são do Frutuoso, e `Example.lua` aponta `LIB_URL` para o repo real.
 
+## Ajustes 3 (2026-12-20): intermediário (Dispatcher)
+- `Dispatcher.lua` (novo): carregado pelo Loader depois da key aceita. Lê `game.PlaceId`; se o jogo está em `GAMES` (Blade Odyssey 136167497667219 → `games/blade_odyssey.lua`) baixa e executa o script do jogo; senão mostra o aviso "This game isn't supported yet" (`FrutuosoNotice`, mesmo tema do Loader: janela 880×627, header com logo + X, rodapé, card do jogo com ícone/nome dinâmicos + badge "Unsupported game" + "Place ID <id>" + Game ID + Close, e card do Discord à direita com texto para indicar o jogo + Join the Discord). Jogo suportado com script 404 → mesma tela em "Script temporarily unavailable". `clearNotices()` no início do `main()` evita aviso antigo sobreposto.
+- Loader: `CONFIG.LibraryUrl` virou `CONFIG.DispatcherUrl`; o `Load script` baixa/roda o Dispatcher (`=FrutuosoDispatcher`) e fecha o Loader. `httpGetRetry` agora rejeita corpo começando com `404`.
+- Logo/fallback (Loader e Dispatcher): o fallback em texto virou filho do ImageLabel do logo e some quando `IsLoaded` vira true — antes o fallback após 5s escondia a imagem e ela nunca mais carregava em client desfocado (assets só carregam com a janela renderizando).
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.
