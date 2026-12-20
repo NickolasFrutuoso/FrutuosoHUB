@@ -225,7 +225,7 @@ local S = {
     relic = { auto = false, next = 0, data = nil, message = "", lastTp = 0, atDealer = false },
     -- relic farm cycle: buy -> upgrade -> equip -> farm -> open -> next (loop)
     relicFarm = {
-        auto = false, next = 0, upgrade = true, upgradeTier = 3, useBounties = true, target = "Bounties",
+        auto = false, next = 0, upgrade = true, upgradeTier = 3, useBounties = true, target = "",
         selected = {}, cursor = 0, activeId = nil, activeItem = nil,
         mode = "", phase = "idle", message = "",
         opened = 0, bought = 0, progress = 0, required = 0, traces = 0,
@@ -239,7 +239,7 @@ local S = {
         active = false, wasActive = false, wave = 0, keys = 0, coins = 0, clears = 0, best = 0, level = 0,
         finished = 0, info = nil, upgrades = nil, recipe = nil, lastTp = 0, lastNear = 0,
         startedAt = 0, clearsPrev = 0,
-        upMode = "Off", upSel = {}, upMsg = "", upBought = 0, upNext = 0,
+        upAuto = false, upSel = {}, upMsg = "", upBought = 0, upNext = 0,
         mAuto = false, mSel = {}, mMsg = "", mBought = 0, mNext = 0, mInfo = nil,
     },
     dungeon = {
@@ -695,29 +695,10 @@ local function fmtNum(n)
     return tostring(math.floor(n))
 end
 
+-- Farm tab has no status box (user request): updateLabels is kept as a no-op hook for the
+-- remaining call sites that used to refresh the old Farm labels.
 updateLabels = function()
-    if not S.alive then return end
-    local statusText = (S.status or "Idle")
-    if S.reason and S.reason ~= "" then statusText = statusText .. " · " .. S.reason end
-    if ui.statusLabel then ui.statusLabel:SetText("Status: " .. statusText) end
-    local t = S.selectedTarget
-    if t then
-        local entry = ROWS[t]
-        local lvl = entry and entry.level or "?"
-        local hp = ""
-        if S.targetHum and S.targetHum.Parent then
-            hp = string.format(" · HP %d/%d", math.floor(S.targetHum.Health), math.floor(S.targetHum.MaxHealth))
-        end
-        if ui.targetLabel then ui.targetLabel:SetText("Target: " .. t .. " · Lv. " .. tostring(lvl) .. hp) end
-    elseif ui.targetLabel then
-        ui.targetLabel:SetText("Target: none")
-    end
-    if ui.killLabel then ui.killLabel:SetText("Kills: " .. tostring(S.kills)) end
-    if ui.goldLabel then
-        local gold = 0
-        pcall(function() gold = P.Stats.Gold.Value end)
-        ui.goldLabel:SetText(string.format("Gold: %s · %s/h", fmtNum(gold), fmtNum(S.tracker.goldPerHour)))
-    end
+    return
 end
 
 local function resetFarmProgress()
@@ -1070,15 +1051,16 @@ local function farmStep()
         else
             releaseMotion()
             -- Arena run (Boss Rush / Dungeon): never hop islands or travel away;
-            -- just hold position until the next wave spawns.
-            if S.arena.on then
+            -- just hold position until the next wave spawns. Also applies while the
+            -- Boss Rush / Dungeon automation is on (the island guard owns the movement).
+            if S.arena.on or S.rush.auto or S.dungeon.auto then
                 if S.holdOn then
                     pcall(function() Hold.setAuto(false) end)
                     S.holdOn = false
                 end
                 S.waitingSince = nil
                 S.status = "Waiting for wave"
-                S.reason = S.arena.kind
+                S.reason = S.arena.on and S.arena.kind or ""
                 return
             end
             -- 2) no live target: hop the spawners of the selected targets in priority order
@@ -1150,58 +1132,37 @@ local function farmStep()
         S.holdOn = false
     end
 
-    -- Auto Skills: casts the selected skills of the chosen weapon (one per tick, skips cooldowns)
-    if S.weapon.auto and #S.weapon.skills > 0 and os.clock() >= S.weapon.next then
-        S.weapon.next = os.clock() + (tonumber(S.weapon.delay) or 0.6)
-        local tool = ch:FindFirstChildOfClass("Tool")
-        if tool and (S.weapon.current == "" or tool.Name == S.weapon.current) then
-            local cds = P:FindFirstChild("SkillsOnCooldown")
-            local now = os.time()
-            local n = #S.weapon.skills
-            local chosen
-            for _ = 1, n do
-                S.weapon.idx = (S.weapon.idx % n) + 1
-                local sk = S.weapon.skills[S.weapon.idx]
-                local onCd = false
-                if cds then
-                    local cd = cds:FindFirstChild(sk.name)
-                    if cd then
-                        local okv, v = pcall(function() return tonumber(cd.Value) end)
-                        onCd = true
-                        if okv and v then onCd = v > now end
-                    end
-                end
-                if not onCd then
-                    chosen = sk
-                    break
-                end
-            end
-            if chosen then
-                fire(Remotes.RequestSkillUse, chosen.name, true)
-                S.weapon.castCount = (S.weapon.castCount or 0) + 1
-            end
-        end
-    end
+    -- Auto Skills: the game's own per-skill auto toggle is used instead (RX.nativeSkillsTick)
 end
 
 table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
-    if not S.alive or not S.running then return end
-    -- Arena run: keep the character inside the arena (boss knockbacks / explosions
-    -- can throw it far away and the server ends the run after the leave grace).
-    if S.arena.on and RX and RX.arenaCenter then
+    if not S.alive then return end
+    -- Arena / island guard: while a Boss Rush or Dungeon automation is on, keep the character
+    -- inside the arena (during a run) or inside the Rush Altar island (between runs).
+    -- Boss knockbacks and explosions can throw it far away; leaving ends the run.
+    if RX and RX.arenaCenter and (S.arena.on or S.rush.auto or S.dungeon.auto) then
         local ch0, h0, root0 = body()
         if root0 then
-            local c = RX.arenaCenter(S.arena.kind)
+            local c, r, maxDy, reach
+            if S.arena.on then
+                c = RX.arenaCenter(S.arena.kind)
+                r, maxDy, reach = 60, 90, 10
+            else
+                c, r = RX.islandGuard()
+                maxDy = 220
+            end
             if c then
+                if not reach then reach = math.min(r * 0.5, 60) end
                 local flat = Vector3.new(root0.Position.X - c.X, 0, root0.Position.Z - c.Z)
                 local dy = root0.Position.Y - c.Y
-                if flat.Magnitude > 60 or dy > 70 or dy < -90 then
+                if flat.Magnitude > r or dy > maxDy or dy < -maxDy then
                     local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(1, 0, 0)
-                    simpleTeleport(Vector3.new(c.X + dir.X * 10, c.Y + 5, c.Z + dir.Z * 10), c)
+                    simpleTeleport(Vector3.new(c.X + dir.X * reach, c.Y + 5, c.Z + dir.Z * reach), c)
                 end
             end
         end
     end
+    if not S.running then return end
     local m, th, tr = S.targetModel, S.targetHum, S.targetRoot
     if not (m and m.Parent and th and th.Parent and tr and tr.Parent) or isTargetDead(m, th) then return end
     local ch, h, root = body()
@@ -1327,19 +1288,49 @@ local function refreshSkills()
     end
     if #names == 0 then names = { "—" } end
     if ui.skillsDropdown then pcall(function() ui.skillsDropdown:SetValues(names) end) end
-    if ui.weaponInfoLabel then
-        ui.weaponInfoLabel:SetText("Weapon: " .. (S.weapon.current ~= "" and S.weapon.current or "—"))
+    if ui.weaponInfoRow then
+        ui.weaponInfoRow:SetValue(S.weapon.current ~= "" and S.weapon.current or "—")
     end
-    if ui.weaponSkillsLabel then
-        ui.weaponSkillsLabel:SetText("Skills: " .. tostring(#S.weapon.skills))
+    if ui.weaponSkillsRow then
+        ui.weaponSkillsRow:SetValue(tostring(#S.weapon.skills))
     end
-    if ui.weaponMsgLabel then
+    if ui.weaponMsgRow then
         local msg = S.weapon.message or ""
-        ui.weaponMsgLabel:SetText(msg)
-        if ui.weaponMsgLabel.Visible ~= (msg ~= "") then
-            ui.weaponMsgLabel:SetVisible(msg ~= "")
+        ui.weaponMsgRow:SetValue(msg ~= "" and msg or "—", msg ~= "" and "Neutral" or "Muted")
+    end
+end
+
+-- Native Auto Skills: the game's HUD shows a per-skill "AutoToggle" button
+-- (PlayerGui.Main.Skills.Inner.Grid.<SkillName>.AutoToggle). Firing Activated turns it on/off;
+-- the game itself deactivates it after a death, so this watchdog keeps every skill toggle ON
+-- (the AutoAttack one is left alone: our Hold handles the M1 auto attack).
+function RX.nativeSkillsTick()
+    if not S.weapon.auto then return end
+    if os.clock() < (S.weapon.next or 0) then return end
+    S.weapon.next = os.clock() + 0.4
+    local pg = P:FindFirstChild("PlayerGui")
+    local main = pg and pg:FindFirstChild("Main")
+    local skills = main and main:FindFirstChild("Skills")
+    local grid = skills and (skills:FindFirstChild("Grid") or (skills:FindFirstChild("Inner") and skills.Inner:FindFirstChild("Grid")))
+    if not grid then return end
+    local on, turned = 0, 0
+    for _, frame in ipairs(grid:GetChildren()) do
+        if frame.Name ~= "AutoAttack" then
+            local btn = frame:FindFirstChild("AutoToggle")
+            if btn and btn:IsA("ImageButton") then
+                local icon = btn:FindFirstChild("Icon")
+                local isOn = icon ~= nil and (tonumber(icon.ImageTransparency) or 1) < 0.15
+                if isOn then
+                    on += 1
+                else
+                    pcall(function() firesignal(btn.Activated) end)
+                    turned += 1
+                end
+            end
         end
     end
+    S.weapon.castCount = on
+    if turned > 0 then S.weapon.message = "auto skills on" end
 end
 
 local function buildWeaponList()
@@ -1643,12 +1634,12 @@ ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
     Callback = function(v)
         S.weapon.auto = v == true
         S.weapon.next = 0
+        S.weapon.message = S.weapon.auto and "auto skills" or ""
     end,
 })
-ui.weaponInfoLabel = WeaponBox:AddLabel("Weapon: —")
-ui.weaponSkillsLabel = WeaponBox:AddLabel("Skills: 0")
-ui.weaponMsgLabel = WeaponBox:AddLabel("")
-ui.weaponMsgLabel:SetVisible(false)
+ui.weaponInfoRow = UI.Row(WeaponBox, { Label = "Weapon", Value = "—" })
+ui.weaponSkillsRow = UI.Row(WeaponBox, { Label = "Skills", Value = "0" })
+ui.weaponMsgRow = UI.Row(WeaponBox, { Label = "Status", Value = "—", Last = true })
 
 --// ===================== BOUNTIES TAB =====================
 local BountyTab = Window:AddTab("Bounties", "scroll")
@@ -1917,7 +1908,13 @@ ui.relicBountiesToggle = RelicBox:AddToggle("RelicBounties", {
     Text = "Bounties",
     Default = true,
     Callback = function(v)
-        S.relicFarm.useBounties = v == true
+        local on = v == true
+        S.relicFarm.useBounties = on
+        if on then
+            -- Bounties checked -> no mob target (the dropdown stays empty)
+            S.relicFarm.target = ""
+            pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(nil) end end)
+        end
         S.relicFarm.next = 0
     end,
 })
@@ -1942,9 +1939,9 @@ ui.relicSelect = RelicBox:AddDropdown("RelicPick", {
 })
 RX.targetName = {}
 RX.targetLabel = {}
-local relicTargets = { "Bounties" }
+local relicTargets = {}
 do
-    local seen = { Bounties = true }
+    local seen = {}
     local function addTarget(name, level)
         name = tostring(name or "")
         if name == "" or seen[name] then return end
@@ -1958,22 +1955,27 @@ do
     end
     for _, m in ipairs(MOBS or {}) do addTarget(m.name, m.level) end
     for _, b in ipairs(BOSSES or {}) do addTarget(b.name, b.level) end
+    if #relicTargets == 0 then relicTargets = { "—" } end
 end
 ui.relicTargetDropdown = RelicBox:AddDropdown("RelicTarget", {
     Text = "Farm Target",
     Values = relicTargets,
-    Default = 1,
     Searchable = true,
     Callback = function(v)
-        local picked = tostring(v or "Bounties")
+        if v == nil then return end
+        local picked = tostring(v)
+        if picked == "" or picked == "—" then return end
+        -- picking a mob target turns Bounties off
         S.relicFarm.target = RX.targetName[picked] or picked
+        S.relicFarm.useBounties = false
+        pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(false) end end)
         S.relicFarm.next = 0
     end,
 })
-ui.relicActiveLabel = RelicBox:AddLabel("Active: —")
-ui.relicProgressLabel = RelicBox:AddLabel("Progress: —")
-ui.relicStatusLabel = RelicBox:AddLabel("Status: —")
-ui.relicOpenedLabel = RelicBox:AddLabel("Opened: 0")
+ui.relicCard = UI.ProgressCard(RelicBox, { Title = "Relic", Right = "—", Progress = 0 })
+ui.relicActiveRow = UI.Row(RelicBox, { Label = "Active", Value = "—" })
+ui.relicOpenedRow = UI.Row(RelicBox, { Label = "Opened", Value = "0" })
+ui.relicStatusRow = UI.Row(RelicBox, { Label = "Status", Value = "—", Last = true })
 
 local DealerBox = RelicTab:AddRightGroupbox("Void Dealer", "skull")
 ui.relicTracesRow = UI.Row(DealerBox, { Label = "Traces", Value = "—", Tone = "Gold", Last = true })
@@ -2057,11 +2059,18 @@ ui.rushDiffDropdown = RushBox:AddDropdown("RushDifficulty", {
     Default = 1,
     Callback = function(v) S.rush.difficulty = tostring(v or "Easy") end,
 })
-ui.rushStatusLabel = RushBox:AddLabel("Status: —")
-ui.rushWaveLabel = RushBox:AddLabel("Wave: —")
-ui.rushInfoLabel = RushBox:AddLabel("Keys: — · Coins: —")
-ui.rushStatsLabel = RushBox:AddLabel("Clears: — · Best: —")
-ui.rushLastLabel = RushBox:AddLabel("Last: —")
+ui.rushTiles = UI.Tiles(RushBox, {
+    Columns = 4,
+    Items = {
+        { Key = "wave", Label = "Wave", Value = "—" },
+        { Key = "keys", Label = "Keys", Value = "0" },
+        { Key = "coins", Label = "Coins", Value = "0", Tone = "Gold" },
+        { Key = "clears", Label = "Clears", Value = "0" },
+    },
+})
+ui.rushBestRow = UI.Row(RushBox, { Label = "Best", Value = "0" })
+ui.rushStatusRow = UI.Row(RushBox, { Label = "Status", Value = "—" })
+ui.rushLastRow = UI.Row(RushBox, { Label = "Last", Value = "—", Last = true })
 
 local RushUpBox = RushTab:AddRightGroupbox("Rush Upgrades", "swords")
 local rushUpgNames = {}
@@ -2078,17 +2087,16 @@ ui.rushUpSelect = RushUpBox:AddDropdown("RushUpPick", {
         S.rush.upNext = 0
     end,
 })
-ui.rushUpMode = RushUpBox:AddDropdown("RushUpMode", {
-    Text = "Mode",
-    Values = { "Off", "One", "Multi" },
-    Default = 1,
+ui.rushUpAuto = RushUpBox:AddToggle("RushUpAuto", {
+    Text = "Auto Upgrade",
+    Default = false,
     Callback = function(v)
-        S.rush.upMode = tostring(v or "Off")
+        S.rush.upAuto = v == true
         S.rush.upNext = 0
     end,
 })
-ui.rushUpLabel = RushUpBox:AddLabel("Levels: —")
-ui.rushUpStatusLabel = RushUpBox:AddLabel("Upgrades: —")
+ui.rushUpChips = UI.Chips(RushUpBox, { Empty = "—" })
+ui.rushUpStatusRow = UI.Row(RushUpBox, { Label = "Status", Value = "—", Last = true })
 do
     S.rush.upSel = {}
     for _, u in ipairs(RX.upg) do S.rush.upSel[u.name] = true end
@@ -2119,8 +2127,8 @@ ui.rushMerchSelect = RushMerchBox:AddDropdown("RushMerchantPick", {
         S.rush.mNext = 0
     end,
 })
-ui.rushMerchInfoLabel = RushMerchBox:AddLabel("Buying: —")
-ui.rushMerchStatusLabel = RushMerchBox:AddLabel("Status: —")
+ui.rushMerchChips = UI.Chips(RushMerchBox, { Empty = "—" })
+ui.rushMerchStatusRow = UI.Row(RushMerchBox, { Label = "Status", Value = "—", Last = true })
 do
     S.rush.mSel = RX.merchantSelectAll(rushMerchNames)
     pcall(function() ui.rushMerchSelect:SetValue(S.rush.mSel) end)
@@ -2146,11 +2154,17 @@ ui.dungeonCraftToggle = DungeonBox:AddToggle("DungeonCraftKey", {
     Default = true,
     Callback = function(v) S.dungeon.craftKey = v == true end,
 })
-ui.dungeonStatusLabel = DungeonBox:AddLabel("Status: —")
-ui.dungeonWaveLabel = DungeonBox:AddLabel("Wave: —")
-ui.dungeonInfoLabel = DungeonBox:AddLabel("Keys: — · Runs: —")
-ui.dungeonStatsLabel = DungeonBox:AddLabel("Best: —")
-ui.dungeonLastLabel = DungeonBox:AddLabel("Last: —")
+ui.dungeonTiles = UI.Tiles(DungeonBox, {
+    Columns = 4,
+    Items = {
+        { Key = "wave", Label = "Wave", Value = "—" },
+        { Key = "keys", Label = "Keys", Value = "0" },
+        { Key = "runs", Label = "Runs", Value = "0" },
+        { Key = "best", Label = "Best", Value = "0" },
+    },
+})
+ui.dungeonStatusRow = UI.Row(DungeonBox, { Label = "Status", Value = "—" })
+ui.dungeonLastRow = UI.Row(DungeonBox, { Label = "Last", Value = "—", Last = true })
 
 local DungeonMerchBox = DungeonTab:AddRightGroupbox("Dungeon Merchant", "scroll")
 ui.dungeonMerchToggle = DungeonMerchBox:AddToggle("DungeonMerchantAuto", {
@@ -2177,8 +2191,8 @@ ui.dungeonMerchSelect = DungeonMerchBox:AddDropdown("DungeonMerchantPick", {
         S.dungeon.mNext = 0
     end,
 })
-ui.dungeonMerchInfoLabel = DungeonMerchBox:AddLabel("Buying: —")
-ui.dungeonMerchStatusLabel = DungeonMerchBox:AddLabel("Status: —")
+ui.dungeonMerchChips = UI.Chips(DungeonMerchBox, { Empty = "—" })
+ui.dungeonMerchStatusRow = UI.Row(DungeonMerchBox, { Label = "Status", Value = "—", Last = true })
 do
     S.dungeon.mSel = RX.merchantSelectAll(dungeonMerchNames)
     pcall(function() ui.dungeonMerchSelect:SetValue(S.dungeon.mSel) end)
@@ -2233,9 +2247,9 @@ ui.fishLimitSlider = FishBox:AddSlider("FishSellAt", {
     Rounding = 0,
     Callback = function(v) S.fish.limit = tonumber(v) or 100 end,
 })
-ui.fishBagLabel = FishBox:AddLabel("Fish in bag: —")
-ui.fishSoldLabel = FishBox:AddLabel("Sold: —")
-ui.fishStatusLabel = FishBox:AddLabel("Status: —")
+ui.fishBagCard = UI.ProgressCard(FishBox, { Title = "Fish in bag", Right = "—", Progress = 0 })
+ui.fishSoldRow = UI.Row(FishBox, { Label = "Sold", Value = "0" })
+ui.fishStatusRow = UI.Row(FishBox, { Label = "Status", Value = "—", Last = true })
 FishBox:AddButton({
     Text = "Sell Now",
     Func = function()
@@ -2258,7 +2272,7 @@ ui.islandDropdown = IslandsBox:AddDropdown("IslandSelect", {
     Default = 1,
     Searchable = true,
 })
-ui.tpStatusLabel = IslandsBox:AddLabel("Status: —")
+ui.tpStatusRow = UI.Row(IslandsBox, { Label = "Status", Value = "—", Last = true })
 IslandsBox:AddButton({
     Text = "Teleport",
     Func = function()
@@ -2268,7 +2282,7 @@ IslandsBox:AddButton({
         local portalName = portal and tostring(portal:GetAttribute("PortalName") or portal.Name) or name
         fire(Remotes.RequestTeleport, portalName)
         S.islandOf["__tp"] = name
-        if ui.tpStatusLabel then ui.tpStatusLabel:SetText("Status: traveling to " .. name) end
+        if ui.tpStatusRow then ui.tpStatusRow:SetValue("traveling to " .. name) end
     end,
 })
 
@@ -2304,7 +2318,7 @@ ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
     Default = 1,
     Searchable = true,
 })
-ui.npcStatusLabel = NpcsBox:AddLabel("Status: —")
+ui.npcStatusRow = UI.Row(NpcsBox, { Label = "Status", Value = "—", Last = true })
 
 -- NPC / station lookup: position of the nearest BasePart (nil when the island is not loaded)
 local NPC_ISLAND_FALLBACK = {
@@ -2357,7 +2371,7 @@ local function portalNameFor(island)
 end
 
 local function setNpcStatus(text)
-    if ui.npcStatusLabel then ui.npcStatusLabel:SetText("Status: " .. text) end
+    if ui.npcStatusRow then ui.npcStatusRow:SetValue(text) end
 end
 
 local function teleportNearPos(pos)
@@ -2477,7 +2491,7 @@ MenuBox:AddButton({
 })
 
 local InterfaceBox = ConfigTab:AddLeftGroupbox("Interface", "monitor")
-local SizeLabel = InterfaceBox:AddLabel("Size: - | Pos: -")
+local SizeRow = UI.Row(InterfaceBox, { Label = "Window", Value = "—" })
 local function RefreshSizeLabel()
     local Frame = Window.MainFrame
     if not Frame then
@@ -2485,9 +2499,9 @@ local function RefreshSizeLabel()
     end
     local Abs, Size = Frame.AbsolutePosition, Frame.AbsoluteSize
     pcall(function()
-        SizeLabel:SetText(
+        SizeRow:SetValue(
             string.format(
-                "Size: %d, %d | Pos: %d, %d",
+                "%d×%d @ %d,%d",
                 math.floor(Size.X / Library.DPIScale + 0.5),
                 math.floor(Size.Y / Library.DPIScale + 0.5),
                 math.floor(Abs.X + 0.5),
@@ -3445,8 +3459,8 @@ end
 
 local function relicApplyTarget()
     local mode = S.relicFarm.mode
-    local tgt = S.relicFarm.target
-    local wantBounties = S.relicFarm.useBounties ~= false and (mode == "wait" or tgt == "Bounties" or tgt == "" or tgt == "—")
+    local tgt = S.relicFarm.target or ""
+    local wantBounties = S.relicFarm.useBounties == true
     if wantBounties then
         if not S.bounty.auto then
             setBountyAuto(true)
@@ -3842,10 +3856,10 @@ function RX.recipeReady(recipe)
     return true, nil
 end
 
-function RX.arenaBegin(kind)
-    if S.arena.on then return end
-    S.arena.on = true
-    S.arena.kind = kind
+-- Suspends the user's farm / bounty automation while a Boss Rush or Dungeon automation owns
+-- the character (it has to stay on the Rush Altar island: nothing may travel away).
+function RX.farmSuspend()
+    if S.arena.snapshot ~= nil then return end
     S.arena.snapshot = {
         running = S.running,
         selected = copySet(S.selected),
@@ -3874,11 +3888,9 @@ function RX.arenaBegin(kind)
     pcall(updateLabels)
 end
 
-function RX.arenaEnd()
-    if not S.arena.on then return end
+function RX.farmRestore()
     local snap = S.arena.snapshot
-    S.arena.on = false
-    S.arena.kind = ""
+    if snap == nil then return end
     S.arena.snapshot = nil
     releaseMotion()
     if S.holdOn then
@@ -3913,6 +3925,57 @@ function RX.arenaEnd()
         S.status = "Idle"
         refreshRows()
     end
+    pcall(updateLabels)
+end
+
+-- Island bounds (Rush Altar: Boss Rush arena on one side, Dungeon Tower on the other).
+function RX.islandGuard()
+    local a = RX.rushAltarPos()
+    local t = RX.dungeonTowerPos()
+    if a and t then
+        local c = (a + t) * 0.5
+        return c, (a - t).Magnitude * 0.5 + 200
+    end
+    local p = a or t
+    return p, 700
+end
+
+function RX.arenaBegin(kind)
+    S.arena.on = true
+    S.arena.kind = kind
+    RX.farmSuspend()
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    S.selected = {}
+    S.selectedTarget = nil
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    setRunning(false)
+    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+end
+
+function RX.arenaEnd()
+    S.arena.on = false
+    S.arena.kind = ""
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    S.selected = {}
+    S.selectedTarget = nil
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    resetFarmProgress()
+    setRunning(false)
+    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    if not (S.rush.auto or S.dungeon.auto) then RX.farmRestore() end
+    refreshRows()
     pcall(updateLabels)
 end
 
@@ -4079,7 +4142,7 @@ end
 
 function RX.rushUpgradeTick()
     local R = S.rush
-    if R.upMode == "Off" or os.clock() < (R.upNext or 0) then return end
+    if not R.upAuto or os.clock() < (R.upNext or 0) then return end
     R.upNext = os.clock() + 0.6
     local up = R.upgrades or {}
     local coins = tonumber(R.coins) or 0
@@ -4112,7 +4175,7 @@ function RX.rushUpgradeTick()
         R.upMsg = string.format("upgraded %s %d→%d", best.name, bestLv, bestLv + 1)
         if type(R.upgrades) == "table" then R.upgrades[best.id] = bestLv + 1 end
         R.coins = math.max(0, coins - bestCost)
-        R.upNext = os.clock() + (R.upMode == "Multi" and 0.35 or 2.0)
+        R.upNext = os.clock() + 0.35
     else
         R.upMsg = "upgrade failed: " .. rs
         R.upNext = os.clock() + 1.5
@@ -4121,8 +4184,9 @@ end
 
 function RX.rushTick()
     local R = S.rush
-    if not (R.auto or R.upMode ~= "Off" or R.mAuto) then
+    if not (R.auto or R.upAuto or R.mAuto) then
         if S.arena.on and S.arena.kind == "rush" then RX.arenaEnd() end
+        if not (S.rush.auto or S.dungeon.auto) then RX.farmRestore() end
         return
     end
     if os.clock() < R.next then return end
@@ -4134,6 +4198,7 @@ function RX.rushTick()
     RX.merchantAutoTick("rush", R)
     if not R.auto then
         if S.arena.on and S.arena.kind == "rush" then RX.arenaEnd() end
+        if not (S.rush.auto or S.dungeon.auto) then RX.farmRestore() end
         return
     end
     if R.active then
@@ -4178,16 +4243,17 @@ function RX.rushTick()
         R.message = "traveling to Rush Altar"
         return
     end
-    local pos = RX.rushAltarPos()
+    -- stand inside the arena (the server refuses Start from outside: "NotInArena")
+    local pos = RX.arenaCenter("rush") or RX.rushAltarPos()
     if pos then
         local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
-        if flat.Magnitude > 16 then
+        if flat.Magnitude > 30 then
             if os.clock() - (R.lastNear or 0) > 2 then
                 R.lastNear = os.clock()
                 teleportNearPos(pos)
             end
             R.phase = "prepare"
-            R.message = "going to the altar"
+            R.message = "going to the arena"
             return
         end
     end
@@ -4233,6 +4299,7 @@ function RX.dungeonTick()
     local D = S.dungeon
     if not (D.auto or D.mAuto) then
         if S.arena.on and S.arena.kind == "dungeon" then RX.arenaEnd() end
+        if not (S.rush.auto or S.dungeon.auto) then RX.farmRestore() end
         return
     end
     if os.clock() < D.next then return end
@@ -4243,6 +4310,7 @@ function RX.dungeonTick()
     RX.merchantAutoTick("dungeon", D)
     if not D.auto then
         if S.arena.on and S.arena.kind == "dungeon" then RX.arenaEnd() end
+        if not (S.rush.auto or S.dungeon.auto) then RX.farmRestore() end
         return
     end
     if D.active then
@@ -4369,6 +4437,7 @@ setRushAuto = function(v)
         R.lastNear = 0
         R.waitActiveUntil = nil
         R.clearsPrev = tonumber(R.clears) or 0
+        RX.farmSuspend()
     else
         R.auto = false
         R.phase = "idle"
@@ -4379,6 +4448,7 @@ setRushAuto = function(v)
             RX.arenaEnd()
             if R.active then RX.leaveRun("rush") end
         end
+        if not (S.rush.auto or S.dungeon.auto) then RX.farmRestore() end
     end
 end
 
@@ -4408,6 +4478,7 @@ setDungeonAuto = function(v)
         D.lastNear = 0
         D.waitActiveUntil = nil
         D.runsPrev = tonumber(D.runs) or 0
+        RX.farmSuspend()
     else
         D.auto = false
         D.phase = "idle"
@@ -4418,6 +4489,7 @@ setDungeonAuto = function(v)
             RX.arenaEnd()
             if D.active then RX.leaveRun("dungeon") end
         end
+        if not (S.rush.auto or S.dungeon.auto) then RX.farmRestore() end
     end
 end
 
@@ -4541,52 +4613,86 @@ local function refreshInfo()
             end
             ui.relicStockList:SetItems(stockItems)
         end
-        if ui.relicStatusLabel then
-            ui.relicStatusLabel:SetText("Status: " .. (S.relicFarm.message ~= "" and S.relicFarm.message or "—"))
+        if ui.relicStatusRow then
+            local rmsg = S.relicFarm.message
+            ui.relicStatusRow:SetValue(rmsg ~= "" and rmsg or "—", rmsg ~= "" and "Neutral" or "Muted")
         end
     end
-    if ui.relicActiveLabel then
-        ui.relicActiveLabel:SetText("Active: " .. tostring(S.relicFarm.activeItem or S.relicFarm.activeId or "—"))
+    if ui.relicActiveRow then
+        local act = S.relicFarm.activeItem or S.relicFarm.activeId
+        ui.relicActiveRow:SetValue(act ~= nil and tostring(act) or "—", act ~= nil and "Neutral" or "Muted")
     end
-    if ui.relicProgressLabel then
+    if ui.relicCard then
         if S.relicFarm.auto and (tonumber(S.relicFarm.required) or 0) > 0 then
-            ui.relicProgressLabel:SetText(string.format("Progress: %d/%d", tonumber(S.relicFarm.progress) or 0, tonumber(S.relicFarm.required) or 0))
+            local title = S.relicFarm.activeItem or S.relicFarm.activeId or "Relic"
+            ui.relicCard:Set(tostring(title), tonumber(S.relicFarm.progress) or 0, tonumber(S.relicFarm.required) or 0)
         else
-            ui.relicProgressLabel:SetText("Progress: —")
+            ui.relicCard:Set("Relic", nil, nil)
         end
     end
-    if ui.relicOpenedLabel then
-        ui.relicOpenedLabel:SetText("Opened: " .. tostring(tonumber(S.relicFarm.opened) or 0))
+    if ui.relicOpenedRow then
+        ui.relicOpenedRow:SetValue(tostring(tonumber(S.relicFarm.opened) or 0))
     end
     -- Boss Rush
     RX.rushRefreshInfo()
     local R = S.rush
-    if ui.rushStatusLabel then ui.rushStatusLabel:SetText("Status: " .. (R.message ~= "" and R.message or "—")) end
-    if ui.rushWaveLabel then ui.rushWaveLabel:SetText(R.active and string.format("Wave: %d", tonumber(R.wave) or 0) or "Wave: —") end
-    if ui.rushInfoLabel then ui.rushInfoLabel:SetText(string.format("Keys: %d · Coins: %s", tonumber(R.keys) or 0, fmtNum(tonumber(R.coins) or 0))) end
-    if ui.rushStatsLabel then ui.rushStatsLabel:SetText(string.format("Clears: %d · Best: %d", tonumber(R.clears) or 0, tonumber(R.best) or 0)) end
-    if ui.rushLastLabel then ui.rushLastLabel:SetText("Last: " .. (R.lastResult ~= "" and R.lastResult or "—")) end
-    if ui.rushUpLabel then
-        local parts = {}
+    if ui.rushTiles then
+        ui.rushTiles:Set("wave", R.active and tostring(tonumber(R.wave) or 0) or "—")
+        ui.rushTiles:Set("keys", tostring(tonumber(R.keys) or 0))
+        ui.rushTiles:Set("coins", fmtNum(tonumber(R.coins) or 0), "Gold")
+        ui.rushTiles:Set("clears", tostring(tonumber(R.clears) or 0))
+    end
+    if ui.rushBestRow then ui.rushBestRow:SetValue(tostring(tonumber(R.best) or 0)) end
+    if ui.rushStatusRow then
+        ui.rushStatusRow:SetValue(R.message ~= "" and R.message or "—", R.message ~= "" and "Neutral" or "Muted")
+    end
+    if ui.rushLastRow then
+        ui.rushLastRow:SetValue(R.lastResult ~= "" and R.lastResult or "—", R.lastResult ~= "" and "Neutral" or "Muted")
+    end
+    if ui.rushUpChips then
+        local chips = {}
         for _, u in ipairs(RX.upg) do
             local lv = tonumber(R.upgrades and R.upgrades[u.id]) or 0
-            parts[#parts + 1] = u.name .. " " .. tostring(lv)
+            chips[#chips + 1] = { Text = u.name, Value = tostring(lv), Tone = (lv >= RX.upgMax) and "Success" or (lv > 0 and "Neutral" or "Muted") }
         end
-        ui.rushUpLabel:SetText("Levels: " .. table.concat(parts, " · "))
+        ui.rushUpChips:SetItems(chips)
     end
-    if ui.rushUpStatusLabel then ui.rushUpStatusLabel:SetText("Upgrades: " .. (R.upMsg ~= "" and R.upMsg or "—")) end
-    if ui.rushMerchInfoLabel then ui.rushMerchInfoLabel:SetText("Buying: " .. RX.nameList(R.mSel, 3)) end
-    if ui.rushMerchStatusLabel then ui.rushMerchStatusLabel:SetText("Status: " .. (R.mMsg ~= "" and R.mMsg or "—")) end
+    if ui.rushUpStatusRow then
+        ui.rushUpStatusRow:SetValue(R.upMsg ~= "" and R.upMsg or "—", R.upMsg ~= "" and "Neutral" or "Muted")
+    end
+    if ui.rushMerchChips then
+        local chips = {}
+        for k in pairs(R.mSel or {}) do chips[#chips + 1] = { Text = tostring(k) } end
+        table.sort(chips, function(a, b) return a.Text < b.Text end)
+        ui.rushMerchChips:SetItems(chips)
+    end
+    if ui.rushMerchStatusRow then
+        ui.rushMerchStatusRow:SetValue(R.mMsg ~= "" and R.mMsg or "—", R.mMsg ~= "" and "Neutral" or "Muted")
+    end
     -- Dungeon
     RX.dungeonRefreshInfo()
     local D = S.dungeon
-    if ui.dungeonStatusLabel then ui.dungeonStatusLabel:SetText("Status: " .. (D.message ~= "" and D.message or "—")) end
-    if ui.dungeonWaveLabel then ui.dungeonWaveLabel:SetText(D.active and string.format("Wave: %d", tonumber(D.wave) or 0) or "Wave: —") end
-    if ui.dungeonInfoLabel then ui.dungeonInfoLabel:SetText(string.format("Keys: %d · Runs: %d", tonumber(D.keys) or 0, tonumber(D.runs) or 0)) end
-    if ui.dungeonStatsLabel then ui.dungeonStatsLabel:SetText(string.format("Best: %d", tonumber(D.best) or 0)) end
-    if ui.dungeonLastLabel then ui.dungeonLastLabel:SetText("Last: " .. (D.lastResult ~= "" and D.lastResult or "—")) end
-    if ui.dungeonMerchInfoLabel then ui.dungeonMerchInfoLabel:SetText("Buying: " .. RX.nameList(D.mSel, 3)) end
-    if ui.dungeonMerchStatusLabel then ui.dungeonMerchStatusLabel:SetText("Status: " .. (D.mMsg ~= "" and D.mMsg or "—")) end
+    if ui.dungeonTiles then
+        ui.dungeonTiles:Set("wave", D.active and tostring(tonumber(D.wave) or 0) or "—")
+        ui.dungeonTiles:Set("keys", tostring(tonumber(D.keys) or 0))
+        ui.dungeonTiles:Set("runs", tostring(tonumber(D.runs) or 0))
+        ui.dungeonTiles:Set("best", tostring(tonumber(D.best) or 0))
+    end
+    if ui.dungeonStatusRow then
+        ui.dungeonStatusRow:SetValue(D.message ~= "" and D.message or "—", D.message ~= "" and "Neutral" or "Muted")
+    end
+    if ui.dungeonLastRow then
+        ui.dungeonLastRow:SetValue(D.lastResult ~= "" and D.lastResult or "—", D.lastResult ~= "" and "Neutral" or "Muted")
+    end
+    if ui.dungeonMerchChips then
+        local chips = {}
+        for k in pairs(D.mSel or {}) do chips[#chips + 1] = { Text = tostring(k) } end
+        table.sort(chips, function(a, b) return a.Text < b.Text end)
+        ui.dungeonMerchChips:SetItems(chips)
+    end
+    if ui.dungeonMerchStatusRow then
+        ui.dungeonMerchStatusRow:SetValue(D.mMsg ~= "" and D.mMsg or "—", D.mMsg ~= "" and "Neutral" or "Muted")
+    end
 end
 
 local function refreshAllLabels()
@@ -4638,12 +4744,12 @@ local function refreshAllLabels()
         ui.raceBadge:Set(S.race.message ~= "" and S.race.message or "idle", badgeTone)
     end
     -- Fishing
-    if ui.fishBagLabel then
-        ui.fishBagLabel:SetText(string.format("Fish in bag: %d / %d", tonumber(S.fish.bag) or 0, tonumber(S.fish.limit) or 100))
+    if ui.fishBagCard then
+        ui.fishBagCard:Set("Fish in bag", tonumber(S.fish.bag) or 0, tonumber(S.fish.limit) or 100)
     end
-    if ui.fishSoldLabel then ui.fishSoldLabel:SetText("Sold: " .. tostring(tonumber(S.fish.sold) or 0)) end
-    if ui.fishStatusLabel then
-        ui.fishStatusLabel:SetText("Status: " .. (S.fish.message ~= "" and S.fish.message or "—"))
+    if ui.fishSoldRow then ui.fishSoldRow:SetValue(tostring(tonumber(S.fish.sold) or 0)) end
+    if ui.fishStatusRow then
+        ui.fishStatusRow:SetValue(S.fish.message ~= "" and S.fish.message or "—", S.fish.message ~= "" and "Neutral" or "Muted")
     end
     -- Player
     local level = tonumber(statValue("Level")) or 0
@@ -4700,11 +4806,15 @@ local function unload()
         pcall(function() relicFarmRestore(true) end)
     end
     S.rush.auto = false
-    S.rush.upMode = "Off"
+    S.rush.upAuto = false
     S.rush.mAuto = false
     S.dungeon.auto = false
     S.dungeon.mAuto = false
+    S.arena.snapshot = nil
     if S.arena.on then pcall(RX.arenaEnd) end
+    S.selected = {}
+    S.selectedTarget = nil
+    S.running = false
     releaseMotion()
     pcall(function() Hold.setAuto(false) end)
     S.holdOn = false
@@ -4806,7 +4916,7 @@ local function statusTable()
             auto = S.rush.auto, phase = S.rush.phase, message = S.rush.message, lastResult = S.rush.lastResult,
             active = S.rush.active, wave = S.rush.wave, keys = S.rush.keys, coins = S.rush.coins,
             clears = S.rush.clears, best = S.rush.best, difficulty = S.rush.difficulty, craftKey = S.rush.craftKey,
-            upMode = S.rush.upMode, upMsg = S.rush.upMsg, upBought = S.rush.upBought,
+            upAuto = S.rush.upAuto, upMsg = S.rush.upMsg, upBought = S.rush.upBought,
             upSel = (function() local arr = {} for k in pairs(S.rush.upSel or {}) do arr[#arr + 1] = k end table.sort(arr) return arr end)(),
             upgrades = S.rush.upgrades,
             mAuto = S.rush.mAuto, mMsg = S.rush.mMsg, mBought = S.rush.mBought,
@@ -5009,13 +5119,30 @@ control.OnInvoke = function(action, data)
             end
             if rf.target then
                 local tg = tostring(rf.target)
-                S.relicFarm.target = RX.targetName[tg] or tg
-                local label = RX.targetLabel[S.relicFarm.target] or tg
-                pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(label) end end)
+                if tg == "" or tg == "Bounties" or tg == "—" then
+                    -- empty / "Bounties" means: no mob target (Bounties mode)
+                    if tg == "Bounties" then S.relicFarm.useBounties = true end
+                    S.relicFarm.target = ""
+                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(nil) end end)
+                    if tg == "Bounties" then
+                        pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(true) end end)
+                    end
+                else
+                    S.relicFarm.target = RX.targetName[tg] or tg
+                    S.relicFarm.useBounties = false
+                    local label = RX.targetLabel[S.relicFarm.target] or tg
+                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(label) end end)
+                    pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(false) end end)
+                end
             end
             if rf.useBounties ~= nil then
-                S.relicFarm.useBounties = rf.useBounties ~= false
-                pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(S.relicFarm.useBounties) end end)
+                local on = rf.useBounties ~= false
+                S.relicFarm.useBounties = on
+                if on then
+                    S.relicFarm.target = ""
+                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(nil) end end)
+                end
+                pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(on) end end)
             end
             if rf.upgradeTier ~= nil or rf.upgrade ~= nil then
                 local tier = tonumber(rf.upgradeTier)
@@ -5053,13 +5180,16 @@ control.OnInvoke = function(action, data)
                 S.rush.difficulty = tostring(r.difficulty)
                 pcall(function() if ui.rushDiffDropdown then ui.rushDiffDropdown:SetValue(S.rush.difficulty) end end)
             end
-            if r.upMode then
-                local m = tostring(r.upMode)
-                local low = m:lower()
-                if low == "off" then m = "Off" elseif low == "one" then m = "One" elseif low == "multi" or low == "multiple" then m = "Multi" end
-                S.rush.upMode = m
+            if r.autoUpgrade ~= nil or r.upMode ~= nil then
+                local onAu
+                if r.autoUpgrade ~= nil then
+                    onAu = r.autoUpgrade == true
+                else
+                    onAu = tostring(r.upMode) ~= "Off"
+                end
+                S.rush.upAuto = onAu
                 S.rush.upNext = 0
-                pcall(function() if ui.rushUpMode then ui.rushUpMode:SetValue(S.rush.upMode) end end)
+                pcall(function() if ui.rushUpAuto then ui.rushUpAuto:SetValue(S.rush.upAuto) end end)
             end
             if type(r.upgrades) == "table" then
                 S.rush.upSel = {}
@@ -5269,6 +5399,7 @@ task.spawn(function()
         pcall(relicTick)
         pcall(RX.rushTick)
         pcall(RX.dungeonTick)
+        pcall(RX.nativeSkillsTick)
         pcall(trackerTick)
         task.wait(0.05)
     end

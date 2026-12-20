@@ -25,6 +25,7 @@ Biblioteca de interface em arquivo único (base para todos os nossos scripts), c
 | [`docs/LIBRARY_GUIDE.md`](docs/LIBRARY_GUIDE.md) | Guia completo da Library: carregar, `CreateWindow`, Window/Tab/Groupbox, todos os elementos (Toggle, Dropdown, Slider, Button, Label, Input, KeyPicker, ColorPicker, Viewport…), métodos, `Notify`, temas (`ThemeManager`), configs (`SaveManager`), `AddHomeTab`, `AddDiscordTab`, armadilhas |
 | [`docs/SCRIPT_DEV_GUIDE.md`](docs/SCRIPT_DEV_GUIDE.md) | Tudo que aprendemos criando scripts de jogo: arquitetura do `games/blade_odyssey.lua`, estado `S`, controle headless, regras do projeto, conhecimento do jogo (farm, armas/skills, bounties, traits, races, relics, fishing, teleporte, NPCs), armadilhas e checklist de teste |
 | [`docs/WORKFLOW.md`](docs/WORKFLOW.md) | Ciclo editar → sync → compile → reload → testar → commit |
+| [`UIKit.md`](UIKit.md) | UIKit — kit de componentes de exibição (`Row`, `Tiles`, `ProgressCard`, `ValueList`, `Chips`, `Badge`, `Caption`, `Footer`, `ButtonRow`), tons, formatação, quando usar cada um, composição de painel e como adicionar componente (demo em `examples/UIKit_Demo.luau`) |
 
 ## Como carregar
 
@@ -137,7 +138,7 @@ ThemeManager:ApplyToTab(UISettings)
 
 ## Loader / sistema de keys (`Loader.lua` + `Dispatcher.lua`)
 
-Fluxo completo: o player executa o Loader → cola a key → `Load script` (ou ENTER) → o Loader valida a key no `keys.json`, baixa e executa o **`Dispatcher.lua`** (intermediário) e fecha.
+Fluxo completo: o player executa o Loader → cola a key → `Load script` (ou ENTER) → o Loader valida a key no worker do site (`CONFIG.KeyApiUrl`, se preenchido) e no `keys.json` (fallback/premium), baixa e executa o **`Dispatcher.lua`** (intermediário) e fecha.
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Loader.lua"))()
@@ -165,7 +166,16 @@ O BLADE ODYSSEY já está mapeado para `games/blade_odyssey.lua` (basta subir o 
 - Cabeçalho com a logo do Frutuoso e botão **X** que abre um popup de confirmação (`Close loader?` / Cancel / Close) antes de fechar.
 - Console: tecla **F2** (log da checagem de key e erros).
 - `Get a key` copia `BRAND.KeyLink` (hoje `https://discord.gg/frutuoso` — TODO: link próprio de como conseguir a key); `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
-- Keys válidas ficam em `keys.json`:
+- Validação da key (`CONFIG.KeyApiUrl` em `Loader.lua`):
+  - se preenchido (`https://<worker>/api/key/validate`), o Loader chama
+    `GET <KeyApiUrl>?key=FRUTU-...` e aceita quando `{ "valid": true }`
+    (é o worker de keys em `FrutuosoSite/worker/`, que emite keys de 24 h);
+  - se o worker não existir/estiver vazio, disser `valid: false` ou estiver fora do ar,
+    o Loader cai no fallback `keys.json` (lista estática, ex.: `FRUTU-TEST-0001`,
+    keys premium);
+  - só mostra "Could not reach the key server" quando worker e `keys.json` falham
+    por rede/servidor; key rejeitada pelos dois mostra "Invalid key".
+- Keys válidas ficam em `keys.json` (fallback/lista estática):
 
 ```json
 { "keys": ["FRUTU-TEST-0001", { "key": "FRUTU-YYYY-YYYY", "expires": 1790000000 }] }
@@ -194,7 +204,9 @@ Config. Controle headless: `ScreenGui FrutuosoBladeState > BindableFunction Frut
   melhora).
 - `Bounties` (checkbox, padrão ligado): na espera da loja farma Bounties; desligado, fica
   farmando o `Farm Target` (ou só espera, se o alvo for `Bounties`).
-- `Farm Target`: `Bounties` ou um mob/boss do catálogo com o nível ao lado (`Redmane · Lv. 2000`).
+- `Farm Target`: um mob/boss do catálogo com o nível ao lado (`Redmane · Lv. 2000`) — o
+  dropdown não lista "Bounties". `Bounties` e `Farm Target` são excludentes: marcar `Bounties`
+  limpa o `Farm Target`; escolher um `Farm Target` desmarca `Bounties`.
 - Ciclo por relíquia selecionada (em rodízio, em loop): se já tem no inventário usa/equipa;
   senão compra no Void Dealer (slot da rotação atual, 8 min) → melhora até o tier escolhido →
   equipa (tira outra relíquia equipada; se não houver, desequipa o último acessório e guarda
@@ -224,16 +236,20 @@ Config. Controle headless: `ScreenGui FrutuosoBladeState > BindableFunction Frut
   e o farm normal (M1/Hold/skills) é reaproveitado com o alvo trocado dinamicamente. Durante a
   run o script não viaja nem faz hop e mantém o personagem dentro da arena (clamp no heartbeat)
   para não tomar a penalidade de "fora da arena".
-- `Craft Key` (checkbox), `Difficulty` (dropdown), labels: `Status`, `Wave`, `Keys/Coins`,
-  `Clears/Best`, `Last` (resultado da última run vindo do evento `Ended` do remote `BossRush`:
-  `cleared 15/15`, `died 9/15`, `left 4/15`...).
-- `Rush Upgrades`: `Upgrades` (multi: Damage, Health, Gold Gain, XP Gain) e `Mode`
-  (`Off`/`One`/`Multi`) — com `One` compra 1 nível por vez (a cada 2 s) e com `Multi` compra o
-  máximo seguido enquanto houver Rush Coins; sempre o selecionado de menor nível; labels
-  `Levels` e `Upgrades`.
+- `Craft Key` (checkbox), `Difficulty` (dropdown), tiles `Wave/Keys/Coins/Clears` e linhas
+  `Best`, `Status`, `Last` (resultado da última run vindo do evento `Ended` do remote
+  `BossRush`: `cleared 15/15`, `died 9/15`, `left 4/15`...).
+- `Rush Upgrades`: `Upgrades` (multi: Damage, Health, Gold Gain, XP Gain) + checkbox
+  `Auto Upgrade` — ligado, compra o selecionado de menor nível sempre que há Rush Coins
+  (a cada ~0,35 s), sem precisar da run ativa; níveis nos chips e mensagem em `Status`.
 - `Rush Merchant`: `Auto Buy` + `Items` (multi: Experience Candy 8, Essence of Rebirth 25,
-  Divine Beauty 900, Stellar Grace 1000 — tudo em Rush Coin) compra quando dá; labels `Buying`
-  e `Status` (ex.: `waiting: Essence of Rebirth needs Rush Coin 10/25`).
+  Divine Beauty 900, Stellar Grace 1000 — tudo em Rush Coin) compra quando dá; chips com o que
+  está selecionado e `Status` (ex.: `waiting: Essence of Rebirth needs Rush Coin 10/25`).
+- Área: o script só fica dentro da ilha do Rush Altar (`RX.islandGuard`, clamp no heartbeat) e,
+  durante a run, preso à arena (`RX.arenaCenter("rush")`, raio 60 studs) — bosses como o
+  Colossal Titan arremessam o player para longe e sair da arena encerra a run (perde-se a run).
+  Ao ligar, o farm/Bounties do usuário é suspenso (`RX.farmSuspend`) e restaurado ao desligar
+  (`RX.farmRestore`).
 - Ao desligar o `Auto Boss Rush` com run ativa o script sai da run
   (`BossRush:FireServer("Quit")`).
 
@@ -245,19 +261,34 @@ Config. Controle headless: `ScreenGui FrutuosoBladeState > BindableFunction Frut
   (mobs com atributo `Dungeon` no `workspace.Mobs`, `DungeonWave`, `OwnerId`; usam o mesmo drive
   de arena do Boss Rush). Quando morre/termina → volta, refaz a key e recomeça (loop). A torre
   não tem upgrades (só o Boss Rush tem).
-- Labels: `Status`, `Wave`, `Keys/Runs`, `Best`, `Last`.
+- Labels: tiles `Wave/Keys/Runs/Best` e linhas `Status`, `Last`.
+- Mesma guarda de área do Boss Rush (ilha do Rush Altar + arena do Dungeon no heartbeat) e o
+  mesmo suspender/restaurar do farm do usuário.
 - `Dungeon Merchant`: `Auto Buy` + `Items` (multi: High IQ Glasses, Dwarf Helmet, Elvish Scarf,
   Elvish Plushie, Elvish Earrings, Elven Mage, Hero's Cape, Heroic Warrior — custam Gold +
   Dungeon Shard, Undead Dust, Grimoire Page, Mimic Fang, Demon Horn, Boss Essence); compra
   quando há todos os materiais e mostra o que falta no `Status`.
-- `Configure` aceita `{ rush = { enabled, difficulty, craftKey, upMode = "Off"|"One"|"Multi",
+- `Configure` aceita `{ rush = { enabled, difficulty, craftKey, autoUpgrade = true,
   upgrades = {...}, merchantAuto, merchantItems = {...} }, dungeon = { enabled, craftKey,
-  merchantAuto, merchantItems = {...} } }`; `Status.rush` / `Status.dungeon` / `Status.arena`
+  merchantAuto, merchantItems = {...} }, skillsAuto = true }` (o antigo `upMode` continua
+  aceito: `"Off"` desliga o Auto Upgrade); `Status.rush` / `Status.dungeon` / `Status.arena`
   expõem o estado (fase, wave, active, keys, upgrades, mensagens etc.).
 - `BossRush:FireServer("Quit")` / `Dungeon:FireServer("Quit")` saem da run (o `Leave` do
   `BossRushRequest` não encerra a run de Boss Rush); o remote `BossRush` envia
   `Started/Wave/WaveCleared/Break/Outside/Inside/Ended` (o `Ended` traz `Cleared`, `Reason`,
   `WavesCleared`, `Message`).
+
+**Auto Skills (nativo do jogo)**: o toggle `Auto Skills` (aba Farm → Weapons & Skills) usa o
+auto ataque de skills do próprio jogo — `PlayerGui.Main.Skills.Inner.Grid.<Skill>.AutoToggle`
+(`firesignal(btn.Activated)`), ignorando o frame `AutoAttack` (o M1 é do `Auto Attack (M1)`).
+Um watchdog (`RX.nativeSkillsTick`, a cada 0,4 s) religa todos os `AutoToggle` que o jogo
+desligar — o jogo limpa o estado no `Humanoid.Died` e os frames só voltam após o respawn,
+quando o watchdog os liga de novo. `Status.weaponCasts` = quantidade de skills ligadas.
+
+**UI (UIKit)**: as abas usam os componentes de `UIKit.luau` — `UI.Row`, `UI.Tiles`,
+`UI.Chips`, `UI.ProgressCard`, `UI.Badge`, `UI.CopyRow` (ex.: Relics com `UI.ProgressCard` do
+progresso + linhas `Active/Opened/Status`; Rush/Dungeon com tiles + linhas; Fishing com card +
+linhas; Weapon, Teleport e Config com linhas).
 
 ## Subir para o Git
 
