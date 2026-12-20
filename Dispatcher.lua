@@ -64,6 +64,7 @@ local COL = {
     Dim      = rgb(92, 92, 92),     -- #5C5C5C
     Soft     = rgb(170, 170, 170),  -- #AAAAAA
     Dark     = rgb(12, 12, 12),     -- #0C0C0C
+    Error    = rgb(224, 108, 108),  -- #E06C6C (tom de alerta)
 }
 local WHITE = Color3.new(1, 1, 1)
 
@@ -329,7 +330,7 @@ local function showNotice(mode)
     local header = frame({ Name = "Header", Size = UDim2.new(1, 0, 0, 60), Parent = win })
     frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundTransparency = 0, BackgroundColor3 = COL.Line, Parent = header })
 
-    local titleRow = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(1, -80, 1, 0), Parent = header })
+    local titleRow = frame({ Position = UDim2.new(0, 20, 0, 0), Size = UDim2.new(1, -160, 1, 0), Parent = header })
     list(titleRow, "Horizontal", 12, "Left", "Center")
     local logoImage = new("ImageLabel", {
         Name = "Logo", Size = BRAND.LogoSize, BackgroundTransparency = 1, BorderSizePixel = 0,
@@ -351,8 +352,22 @@ local function showNotice(mode)
     frame({ Size = UDim2.new(0, 1, 0, 16), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = titleRow })
     label({ Text = BRAND.Kind, TextSize = 14, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = titleRow })
 
+    -- selo "Connected" (ponto verde = conexão ativa)
+    local connBadge = frame({
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -66, 0.5, 0),
+        Size = UDim2.new(0, 0, 0, 22), AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = header,
+    })
+    round(connBadge, 11)
+    outline(connBadge, COL.Stroke, 0, 1)
+    pad(connBadge, 4, 10, 4, 8)
+    list(connBadge, "Horizontal", 6, "Left", "Center")
+    local onlineDot = frame({ Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0, BackgroundColor3 = rgb(126, 201, 155), Parent = connBadge })
+    round(onlineDot, 3)
+    label({ Text = "Connected", TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = connBadge })
+
     local btnClose = button({
-        Name = "CloseButton", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0),
+        Name = "CloseButton", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -22, 0.5, 0),
         Size = UDim2.fromOffset(31, 31), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = header,
     })
     round(btnClose, 6)
@@ -385,27 +400,15 @@ local function showNotice(mode)
     label({ Text = BRAND.HubName, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = footerLeft })
     frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 1, Parent = footerLeft })
     label({ Text = BRAND.HubUrl, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = footerLeft })
-
-    local btnFooterDiscord = button({
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
-        Size = UDim2.new(0, 0, 0, 32), AutomaticSize = Enum.AutomaticSize.X,
-        BackgroundTransparency = 0, BackgroundColor3 = COL.Pill,
-        Text = BRAND.DiscordInvite, TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Muted, Parent = footer,
+    label({
+        Text = "Supported games load automatically", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Dim,
+        AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -22, 0.5, 0), Parent = footer,
     })
-    round(btnFooterDiscord, 8)
-    outline(btnFooterDiscord, COL.Stroke, 0, 1)
-    pad(btnFooterDiscord, 0, 12, 0, 12)
-    new("UIScale", { Scale = 1, Parent = btnFooterDiscord })
 
-    -- Conteúdo (2 colunas) ---------------------------------------------------------
-    local content = frame({ Position = UDim2.new(0, 0, 0, 60), Size = UDim2.new(1, 0, 1, -112), Parent = win })
-    pad(content, 16, 16, 16, 16)
-    local columns = frame({ Size = UDim2.fromScale(1, 1), Parent = content })
-    list(columns, "Horizontal", 12, "Left", "Top")
-    local leftCol = frame({ Size = UDim2.new(0.6, -6, 1, 0), Parent = columns })
-    list(leftCol, "Vertical", 12, "Left", "Top")
-    local rightCol = frame({ Size = UDim2.new(0.4, -6, 1, 0), LayoutOrder = 1, Parent = columns })
-    list(rightCol, "Vertical", 12, "Left", "Top")
+    -- Conteúdo (cards absolutos, iguais à referência) ---------------------------------
+    local content = frame({ Name = "Content", Position = UDim2.new(0, 0, 0, 60), Size = UDim2.new(1, 0, 1, -112), Parent = win })
+    pad(content, 21, 23, 22, 23)
 
     local unsupported = mode ~= "unavailable"
     local badgeText = unsupported and "Unsupported game" or "Script unavailable"
@@ -417,98 +420,162 @@ local function showNotice(mode)
         descText = "We couldn't load the script for this game right now.\nTry again in a moment or let us know in our Discord."
     end
 
-    -- Card da esquerda: aviso
-    local noticeCard = card(leftCol, { order = 1, gap = 12 })
-    local gameRow = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = noticeCard })
-    list(gameRow, "Horizontal", 16, "Left", "Center")
-    local iconBox = frame({ Size = UDim2.fromOffset(64, 64), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, ClipsDescendants = true, Parent = gameRow })
-    round(iconBox, 10)
+    -- CARD ESQUERDO: jogo + aviso + infos + ações
+    local leftCard = frame({ Name = "NoticeCard", Size = UDim2.new(0, 517, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content })
+    round(leftCard, 10)
+    outline(leftCard, COL.Stroke, 0, 1)
+    gradient(leftCard, 115, WHITE, rgb(199, 199, 199))
+
+    -- topo: ícone + nome + pills
+    local gameRow = frame({ Position = UDim2.new(0, 26, 0, 26), Size = UDim2.new(1, -52, 0, 80), Parent = leftCard })
+    list(gameRow, "Horizontal", 18, "Left", "Center")
+    local iconBox = frame({ Size = UDim2.fromOffset(80, 80), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, ClipsDescendants = true, Parent = gameRow })
+    round(iconBox, 12)
     if gameIconUrl then
         new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = gameIconUrl, ScaleType = Enum.ScaleType.Crop, Parent = iconBox })
     end
-    local gameInfo = frame({ Size = UDim2.new(1, -120, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameRow })
-    list(gameInfo, "Vertical", 8, "Left", "Top")
-    label({ Text = gameTitle, TextSize = 22, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = gameInfo })
+    local gameInfo = frame({ Size = UDim2.new(1, -98, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameRow })
+    list(gameInfo, "Vertical", 10, "Left", "Top")
+    label({ Text = gameTitle, TextSize = 20, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = gameInfo })
+
     local pillsRow = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = gameInfo })
-    list(pillsRow, "Horizontal", 6, "Left", "Top")
-    pill({ LayoutOrder = 1, Parent = pillsRow }, badgeText, COL.Muted)
-    pill({ LayoutOrder = 2, Parent = pillsRow }, "Place ID " .. tostring(placeId), COL.Muted)
-
-    label({ Text = headingText, TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = noticeCard })
-    label({
-        Text = descText, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
-        AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = noticeCard,
+    list(pillsRow, "Horizontal", 6, "Left", "Center")
+    -- pill de status: ponto + texto na cor de alerta do Loader
+    local statePill = frame({
+        Size = UDim2.new(0, 0, 0, 22), AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = pillsRow,
     })
+    round(statePill, 11)
+    outline(statePill, COL.Stroke, 0, 1)
+    pad(statePill, 4, 10, 4, 8)
+    list(statePill, "Horizontal", 6, "Left", "Center")
+    local stateDot = frame({ Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0, BackgroundColor3 = COL.Error, Parent = statePill })
+    round(stateDot, 3)
+    label({ Text = badgeText, TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Error, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = statePill })
+    pill({ LayoutOrder = 1, Parent = pillsRow }, "Roblox", COL.Soft)
 
-    local infoRow = frame({ Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 4, Parent = noticeCard })
-    frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, Parent = infoRow })
-    label({ Text = "Game ID", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 4), Parent = infoRow })
-    label({ Text = tostring(placeId), TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 4), TextXAlignment = Enum.TextXAlignment.Right, Parent = infoRow })
+    -- caixa de aviso
+    local noticeBox = frame({ Position = UDim2.new(0, 26, 0, 125), Size = UDim2.new(1, -52, 0, 94), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = leftCard })
+    round(noticeBox, 8)
+    outline(noticeBox, COL.Stroke, 0, 1)
+    pad(noticeBox, 15, 18, 14, 18)
+    list(noticeBox, "Vertical", 8, "Left", "Top")
+    label({ Text = headingText, TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = noticeBox })
+    label({ Text = descText, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = noticeBox })
 
-    local btnRow = frame({ Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 5, Parent = noticeCard })
-    list(btnRow, "Horizontal", 8, "Left", "Top")
+    -- divisor + linha Place ID (com botão Copy)
+    frame({ Position = UDim2.new(0, 26, 0, 239), Size = UDim2.new(1, -52, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, Parent = leftCard })
+
+    local placeRow = frame({ Position = UDim2.new(0, 26, 0, 240), Size = UDim2.new(1, -52, 0, 47), Parent = leftCard })
+    label({ Text = "Place ID", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Parent = placeRow })
+    label({ Text = tostring(placeId), TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -74, 0.5, 0), TextXAlignment = Enum.TextXAlignment.Right, Parent = placeRow })
+
+    local btnCopyID = button({
+        Name = "CopyPlaceId", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(64, 26), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = placeRow,
+    })
+    round(btnCopyID, 6)
+    outline(btnCopyID, COL.Stroke, 0, 1)
+    new("UIScale", { Scale = 1, Parent = btnCopyID })
+    local copyIcon = frame({ AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(10, 10), Parent = btnCopyID })
+    local copySquareBack = frame({ Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(7, 7), Parent = copyIcon })
+    round(copySquareBack, 1.5)
+    outline(copySquareBack, COL.Muted, 0, 1.2)
+    local copySquareFront = frame({ Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(7, 7), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = copyIcon })
+    round(copySquareFront, 1.5)
+    outline(copySquareFront, COL.Muted, 0, 1.2)
+    local copyText = label({ Text = "Copy", TextSize = 12, FontFace = FONT_MED, TextColor3 = COL.Muted, Position = UDim2.new(0, 25, 0, 0), Size = UDim2.new(1, -30, 1, 0), Parent = btnCopyID })
+    pressFx(btnCopyID, 0.94)
+    hoverBg(btnCopyID, COL.Pill, rgb(35, 35, 35), btnCopyID:FindFirstChildOfClass("UIStroke"))
+    conn(btnCopyID.MouseButton1Click, function()
+        pcall(function()
+            if type(setclipboard) == "function" then setclipboard(tostring(placeId)) end
+        end)
+        print("[Frutuoso Dispatcher] Place ID copiado: " .. tostring(placeId))
+        copyText.Text = "Copied!"
+        task.delay(1.2, function()
+            if copyText.Parent then copyText.Text = "Copy" end
+        end)
+    end)
+
+    -- divisor + linha Script status
+    frame({ Position = UDim2.new(0, 26, 0, 287), Size = UDim2.new(1, -52, 0, 1), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, Parent = leftCard })
+
+    local statusRow = frame({ Position = UDim2.new(0, 26, 0, 288), Size = UDim2.new(1, -52, 0, 60), Parent = leftCard })
+    label({ Text = "Script status", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Parent = statusRow })
+    label({ Text = "Unavailable", TextSize = 13, FontFace = FONT_MED, TextColor3 = COL.Error, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), TextXAlignment = Enum.TextXAlignment.Right, Parent = statusRow })
+
+    -- ações (rodapé do card)
+    local actionsRow = frame({ Position = UDim2.new(0, 26, 0, 405), Size = UDim2.new(1, -52, 0, 42), Parent = leftCard })
+    list(actionsRow, "Horizontal", 8, "Left", "Top")
+
+    local btnRequest = button({
+        Text = "Request this game", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
+        BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
+        Size = UDim2.new(1, -124, 1, 0), Parent = actionsRow,
+    })
+    round(btnRequest, 8)
+    gradient(btnRequest, 90, WHITE, rgb(204, 204, 204))
+    new("UIScale", { Scale = 1, Parent = btnRequest })
+    pressFx(btnRequest, 0.97)
+    hoverBg(btnRequest, COL.Light, rgb(222, 222, 222))
+
     local btnCloseNotice = button({
         Text = "Close", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Light,
         BackgroundTransparency = 0, BackgroundColor3 = COL.Pill,
-        Size = UDim2.new(0, 140, 1, 0), Parent = btnRow,
+        Size = UDim2.new(0, 116, 1, 0), LayoutOrder = 1, Parent = actionsRow,
     })
     round(btnCloseNotice, 8)
     outline(btnCloseNotice, COL.Stroke, 0, 1)
     new("UIScale", { Scale = 1, Parent = btnCloseNotice })
     conn(btnCloseNotice.MouseButton1Click, function() cleanup() end)
-    hoverBg(btnCloseNotice, COL.Pill, rgb(35, 35, 35), btnCloseNotice:FindFirstChildOfClass("UIStroke"))
     pressFx(btnCloseNotice, 0.97)
+    hoverBg(btnCloseNotice, COL.Pill, rgb(35, 35, 35), btnCloseNotice:FindFirstChildOfClass("UIStroke"))
 
-    -- Card da direita: Discord (indicar o jogo)
-    local discordCard = card(rightCol, { order = 1, gap = 14 })
-    local discordHeader = frame({ Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = discordCard })
+    -- CARD DIREITO: comunidade / Discord
+    local rightCard = frame({ Name = "CommunityCard", Position = UDim2.new(0, 537, 0, 0), Size = UDim2.new(0, 297, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = COL.Card, Parent = content })
+    round(rightCard, 10)
+    outline(rightCard, COL.Stroke, 0, 1)
+    gradient(rightCard, 115, WHITE, rgb(199, 199, 199))
+
+    local discordHeader = frame({ Position = UDim2.new(0, 25, 0, 25), Size = UDim2.new(1, -50, 0, 44), Parent = rightCard })
     list(discordHeader, "Horizontal", 12, "Left", "Center")
     local discordIconBox = frame({ Size = UDim2.fromOffset(44, 44), ClipsDescendants = true, Parent = discordHeader })
     round(discordIconBox, 22)
     new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = BRAND.DiscordLogo, ScaleType = Enum.ScaleType.Crop, Parent = discordIconBox })
     local discordTexts = frame({ Size = UDim2.new(0, 0, 0, 0), AutomaticSize = AUTO_XY, LayoutOrder = 1, Parent = discordHeader })
     list(discordTexts, "Vertical", 2, "Left", "Top")
-    label({ Text = BRAND.Brand, TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = discordTexts })
+    label({ Text = "Frutuoso Community", TextSize = 15, FontFace = FONT_BOLD, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = discordTexts })
     label({ Text = BRAND.DiscordInvite, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = discordTexts })
-
-    -- linha online/membros ao vivo (oculta se o convite não existir)
-    local discordStats = frame({ Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, Visible = false, Parent = discordCard })
-    list(discordStats, "Horizontal", 8, "Left", "Center")
-    local onlineDot = frame({ Size = UDim2.fromOffset(6, 6), BackgroundTransparency = 0, BackgroundColor3 = COL.Light, Parent = discordStats })
-    round(onlineDot, 3)
-    local discordOnlineLabel = label({ Text = "", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 1, Parent = discordStats })
-    frame({ Size = UDim2.new(0, 1, 0, 12), BackgroundTransparency = 0, BackgroundColor3 = COL.Stroke, LayoutOrder = 2, Parent = discordStats })
-    local discordMembersLabel = label({ Text = "", TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 3, Parent = discordStats })
-
-    do
-        local inviteCode = BRAND.DiscordInvite:match("discord%.gg/([%w%-_]+)") or BRAND.DiscordInvite:match("discord%.com/invite/([%w%-_]+)") or BRAND.DiscordInvite:match("^([%w%-_]+)$")
-        if inviteCode then
-            task.spawn(function()
-                local ok, body = pcall(function()
-                    return game:HttpGet("https://discord.com/api/v10/invites/" .. inviteCode .. "?with_counts=true")
-                end)
-                if not ok or type(body) ~= "string" then return end
-                local okD, data = pcall(function() return HttpService:JSONDecode(body) end)
-                if not okD or type(data) ~= "table" or type(data.code) ~= "string" then return end
-                local online = tonumber(data.approximate_presence_count)
-                local members = tonumber(data.approximate_member_count)
-                if online then discordOnlineLabel.Text = formatCount(online) .. " online" end
-                if members then discordMembersLabel.Text = formatCount(members) .. " members" end
-                discordStats.Visible = (online ~= nil) or (members ~= nil)
-            end)
-        end
-    end
 
     label({
         Text = "Want a script for your game?\nJoin the server and tell us which game\nyou'd like Frutuoso HUB to support.",
         TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Muted,
-        AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), LayoutOrder = 2, Parent = discordCard,
+        AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0),
+        Position = UDim2.new(0, 25, 0, 85), Parent = rightCard,
     })
+
+    local steps = frame({ Position = UDim2.new(0, 25, 0, 148), Size = UDim2.new(1, -50, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = rightCard })
+    list(steps, "Vertical", 12, "Left", "Top")
+    local stepTexts = {
+        "Join the Discord server",
+        "Send the game name and Place ID",
+        "We'll let you know when the script lands",
+    }
+    for i, text in ipairs(stepTexts) do
+        local row = frame({ Size = UDim2.new(1, 0, 0, 20), LayoutOrder = i, Parent = steps })
+        list(row, "Horizontal", 10, "Left", "Center")
+        local circle = frame({ Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 0, BackgroundColor3 = COL.Pill, Parent = row })
+        round(circle, 10)
+        outline(circle, COL.Stroke, 0, 1)
+        label({ Text = tostring(i), TextSize = 11, FontFace = FONT_BOLD, TextColor3 = COL.Light, Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Parent = circle })
+        label({ Text = text, TextSize = 13, FontFace = FONT_REG, TextColor3 = COL.Light, AutomaticSize = AUTO_XY, Size = UDim2.new(0, 0, 0, 0), Parent = row })
+    end
 
     local btnJoin = button({
         Text = "Join the Discord", TextSize = 15, FontFace = FONT_MED, TextColor3 = COL.Dark,
         BackgroundTransparency = 0, BackgroundColor3 = COL.Light,
-        Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 3, Parent = discordCard,
+        Position = UDim2.new(0, 25, 0, 405), Size = UDim2.new(1, -50, 0, 42), Parent = rightCard,
     })
     round(btnJoin, 8)
     gradient(btnJoin, 90, WHITE, rgb(204, 204, 204))
@@ -516,27 +583,20 @@ local function showNotice(mode)
     pressFx(btnJoin, 0.97)
     hoverBg(btnJoin, COL.Light, rgb(222, 222, 222))
 
-    local function copyDiscord()
+    local function copyDiscord(btn, normalText)
         local url = BRAND.DiscordInvite
         if not url:match("^https?://") then url = "https://" .. url end
         pcall(function()
             if type(setclipboard) == "function" then setclipboard(url) end
         end)
         print("[Frutuoso Dispatcher] discord link copiado: " .. url)
-        btnJoin.Text = "Link copied!"
+        btn.Text = "Link copied!"
         task.delay(1.4, function()
-            if btnJoin.Parent then btnJoin.Text = "Join the Discord" end
+            if btn.Parent and btn.Text == "Link copied!" then btn.Text = normalText end
         end)
     end
-    conn(btnJoin.MouseButton1Click, copyDiscord)
-    conn(btnFooterDiscord.MouseButton1Click, copyDiscord)
-    hoverBg(btnFooterDiscord, COL.Pill, rgb(35, 35, 35), btnFooterDiscord:FindFirstChildOfClass("UIStroke"))
-    pressFx(btnFooterDiscord, 0.96)
-    do
-        local ti = TweenInfo.new(0.12, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-        conn(btnFooterDiscord.MouseEnter, function() TweenService:Create(btnFooterDiscord, ti, { TextColor3 = COL.Light }):Play() end)
-        conn(btnFooterDiscord.MouseLeave, function() TweenService:Create(btnFooterDiscord, ti, { TextColor3 = COL.Muted }):Play() end)
-    end
+    conn(btnJoin.MouseButton1Click, function() copyDiscord(btnJoin, "Join the Discord") end)
+    conn(btnRequest.MouseButton1Click, function() copyDiscord(btnRequest, "Request this game") end)
 
     -- Intro (fade + escala, igual ao Loader)
     local ti = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)

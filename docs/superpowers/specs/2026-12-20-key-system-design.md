@@ -84,6 +84,15 @@ Também aceita array simples ou mapa `{"CHAVE": true}`.
 - Loader: `CONFIG.LibraryUrl` virou `CONFIG.DispatcherUrl`; o `Load script` baixa/roda o Dispatcher (`=FrutuosoDispatcher`) e fecha o Loader. `httpGetRetry` agora rejeita corpo começando com `404`.
 - Logo/fallback (Loader e Dispatcher): o fallback em texto virou filho do ImageLabel do logo e some quando `IsLoaded` vira true — antes o fallback após 5s escondia a imagem e ela nunca mais carregava em client desfocado (assets só carregam com a janela renderizando).
 
+## Ajustes 4 (2026-12-20): tela "Unsupported game" refeita pela referência (Downloads\Loader - Unsupported game.png)
+- Layout replicado no tema Frutuoso (BuilderSans, #161616/#131313/#1B1B1B/#242424/#ECECEC/#8C8C8C + tom de alerta #E06C6C): header com logo | Loader, selo `Connected` (ponto #7EC99B) e X (31px, margem 22); sem abas.
+- Conteúdo: padding 21/23/22/23; card esquerdo 517px e card direito 297px (gap 20), altura total (447→472 no nosso 627).
+  - Esquerdo: ícone 80 (raio 12) + nome do jogo 20 Bold + pills (status com ponto + `Roblox`), caixa de aviso (#1B1B1B, raio 8, pad 15/18) com título 15 Bold e descrição 13 em 2 linhas, divisor + linha `Place ID` (valor 13 Medium + botão `Copy` 64×26 com ícone de dois quadradinhos), divisor + linha `Script status` (`Unavailable` em #E06C6C), botões na base: `Request this game` (claro, 341×42) e `Close` (escuro, 116×42).
+  - Direito: `Frutuoso Community` (logo F 44 redondo), convite, parágrafo em 3 linhas, 3 passos numerados (círculos 20px), botão `Join the Discord` claro 247×42 na base.
+  - Rodapé: `Frutuoso HUB | github.com/...` + `Supported games load automatically` à direita.
+- `Request this game` e `Join the Discord` copiam o convite (texto vira "Link copied!" por 1,4s); `Copy` copia o Place ID ("Copied!"); X e Close fecham.
+- Sem linha de online/membros neste card (a referência não tem).
+
 ## Arquivos
 - `Loader.lua` (novo), `keys.json` (novo), `README.md` (seção nova).
 - Cópia local no workspace do Real: `FrutuosoHUB/Loader.lua`.

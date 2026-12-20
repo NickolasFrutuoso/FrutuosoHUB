@@ -138,8 +138,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/Frut
 
 **Intermediário (`Dispatcher.lua`):** lê `game.PlaceId` do jogo atual e decide:
 - jogo na tabela `GAMES` → baixa e executa o `ScriptUrl` daquele jogo (ex.: `games/blade_odyssey.lua`);
-- jogo fora da tabela → mostra o aviso **"This game isn't supported yet"** no mesmo tema do Loader (logo, header, rodapé, card do jogo com nome/ícone/Place ID + card do Discord ao lado para o player indicar o jogo);
-- jogo suportado mas script fora do ar (404) → mesmo aviso na variação **"Script temporarily unavailable"**.
+- jogo fora da tabela → mostra a tela **"Unsupported game"** no tema Frutuoso (layout da referência): header com selo `Connected` (ponto verde) + X, card esquerdo com ícone/nome do jogo, pills `Unsupported game` (ponto/texto no tom de alerta) e `Roblox`, caixa de aviso, linha `Place ID` com botão `Copy`, linha `Script status: Unavailable` e botões `Request this game` (copia o convite do Discord) e `Close`; card direito `Frutuoso Community` com convite, texto, 3 passos numerados e botão `Join the Discord`; rodapé com "Supported games load automatically";
+- jogo suportado mas script fora do ar (404) → a mesma tela na variação **"Script unavailable" / "Script temporarily unavailable"**.
 
 Para adicionar um jogo: suba o script em `games/<jogo>.lua` no repo e acrescente em `GAMES` no topo do `Dispatcher.lua`:
 ```lua
