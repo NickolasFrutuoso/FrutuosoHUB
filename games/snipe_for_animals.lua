@@ -94,8 +94,9 @@ local S = {
     autoScope = true,
     autoLeaveAfk = true,
     useLucky = false,
-    targetMode = "Near",
-    shotDelay = 0.45,
+    targetMode = "Rarity",
+    minTier = "Any",
+    shotDelay = 0.42,
     autoGun = true,
     autoFarm = true,
     autoDummy = false,
@@ -138,7 +139,7 @@ local S = {
 }
 
 local PREF_KEYS = {
-    "autoSnipe", "autoScope", "autoLeaveAfk", "useLucky", "targetMode", "shotDelay",
+    "autoSnipe", "autoScope", "autoLeaveAfk", "useLucky", "targetMode", "minTier", "shotDelay",
     "autoGun", "autoFarm", "autoDummy", "autoEquipBest", "autoSell", "autoTrail",
     "autoChest", "autoOffline", "autoAfkTrain", "antiAfk", "walkSpeed", "jumpPower",
 }
@@ -310,43 +311,106 @@ RX.send = function(action, id)
     return ok == true
 end
 
---// ===================== REFUSAL LISTENER =====================
-RX.hookRefused = function()
-    local r = RX.remote("HerdRefused")
-    if not r or S.refusedConn then return end
-    S.refusedConn = r.OnClientEvent:Connect(function(a1, a2)
-        S.refusals = S.refusals + 1
-        S.lastRefused = tostring(a2 or "?")
-        S.lastRefusedAt = os.clock()
-        if type(a1) == "number" then
-            S.lastRefusedId = a1
-            local locked = S.lockUntil ~= nil and os.clock() < S.lockUntil
-            if not locked then
-                S.blocked = S.blocked or {}
-                S.blocked[a1] = os.clock() + 3.5
-                -- recusa "Wait" e transitoria (kill-lock / fora da linha): pausa curta global
-                S.lockUntil = os.clock() + 1.1
+--// ===================== REBANHO / RARIDADE =====================
+-- Cada bicho tem um tier (Common..Event) e um stage; o rank vem de Eggs.TierRank.
+RX.buildTiers = function()
+    if S.tiers then return S.tiers end
+    local M = RX.mod()
+    local map = {}
+    if M.AnimalIndex and M.AnimalIndex.stages then
+        local oks, stages = pcall(M.AnimalIndex.stages)
+        if oks and type(stages) == "table" then
+            for si, st in ipairs(stages) do
+                for _, an in ipairs(st.Animals or {}) do
+                    if type(an) == "table" and an.name then
+                        local tier = tostring(an.tier or "Common")
+                        local rank = 1
+                        if M.Eggs and type(M.Eggs.TierRank) == "table" and M.Eggs.TierRank[tier] then
+                            rank = tonumber(M.Eggs.TierRank[tier]) or 1
+                        end
+                        map[tostring(an.name)] = {
+                            tier = tier,
+                            rank = rank,
+                            stage = si,
+                            stageName = tostring(st.name or ""),
+                            shown = tostring(an.shown or an.name),
+                            name = tostring(an.name),
+                        }
+                    end
+                end
             end
         end
-    end)
+    end
+    if next(map) ~= nil then S.tiers = map end
+    return S.tiers or {}
+end
+
+RX.tierOf = function(name)
+    local tiers = RX.buildTiers()
+    local info = tiers[tostring(name)]
+    if info then return info end
+    local n = tostring(name)
+    for k, v in pairs(tiers) do
+        if #k < #n and n:sub(-#k) == k then return v end
+    end
+    return { tier = "?", rank = 0, stage = 0, stageName = "?", shown = tostring(name) }
+end
+
+RX.minRank = function()
+    local map = { ["Any"] = 0, ["Uncommon+"] = 2, ["Rare+"] = 3, ["Epic+"] = 4, ["Legendary+"] = 5 }
+    return map[tostring(S.minTier or "Any")] or 0
+end
+
+--// ===================== EVENTOS DO REBANHO =====================
+RX.hookRefused = function()
+    local r = RX.remote("HerdRefused")
+    if r and not S.refusedConn then
+        S.refusedConn = r.OnClientEvent:Connect(function(a1, a2)
+            local now = os.clock()
+            S.refusals = S.refusals + 1
+            S.lastRefused = tostring(a2 or "?")
+            S.lastRefusedAt = now
+            if type(a1) == "number" then
+                S.lastRefusedId = a1
+                S.refusedAt = S.refusedAt or {}
+                S.refusedAt[a1] = now
+                -- fora da janela do kill-lock, um id recusado com "Wait" e fantasma
+                -- (ja morto por outro jogador) ou inalcancavel: nao insistir nele.
+                local sinceKill = now - (tonumber(S.lastKillAt) or -999)
+                if sinceKill > 9.0 then
+                    S.dead = S.dead or {}
+                    S.dead[a1] = now
+                end
+            end
+            local pause = tostring(a2) == "Wait" and 1.1 or 1.5
+            S.lockUntil = math.max(S.lockUntil or 0, now + pause)
+            S.phase = "refused"
+        end)
+    end
     local k = RX.remote("HerdKill")
     if k and not S.killConn then
         S.killConn = k.OnClientEvent:Connect(function(a1, a2, a3, a4, a5)
+            local now = os.clock()
             if type(a1) == "number" then
                 S.dead = S.dead or {}
-                S.dead[a1] = os.clock()
+                S.dead[a1] = now
             end
-            S.kills = (S.kills or 0) + 1
-            S.lastKill = tostring(a3 or "")
-            -- kill-lock do servidor: apos cada abate ha uma espera (~5s) antes do proximo tiro
-            S.lockUntil = os.clock() + 5.2
+            if a2 == nil or a2 == P.UserId then
+                S.kills = (S.kills or 0) + 1
+                S.lastKill = tostring(a3 or "")
+                local info = RX.tierOf(a3)
+                local mut = (a5 ~= nil and a5 ~= false and tostring(a5) ~= "None") and (" " .. tostring(a5)) or ""
+                S.lastCatch = string.format("%s%s [%s]", tostring(info.shown or a3), mut, tostring(info.tier))
+                -- kill-lock do rebanho (Herd.KillLock = 4s no modulo; medido ~6-7s na pratica)
+                S.lockUntil = now + 6.6
+                S.lastKillAt = now
+            end
         end)
     end
 end
 
--- remove ids mortos que ja sairam do HerdView (evita acumular)
+-- remove ids mortos/recusados que ja sairam do HerdView (evita acumular)
 RX.pruneHerd = function()
-    if not S.dead then return end
     local hv = RX.herd()
     if not hv then return end
     local alive = {}
@@ -354,62 +418,70 @@ RX.pruneHerd = function()
         local id = m:GetAttribute("HerdId")
         if id then alive[id] = true end
     end
-    for id in pairs(S.dead) do
-        if not alive[id] then S.dead[id] = nil end
-    end
+    if S.dead then for id in pairs(S.dead) do if not alive[id] then S.dead[id] = nil end end end
+    if S.refusedAt then for id in pairs(S.refusedAt) do if not alive[id] then S.refusedAt[id] = nil end end end
 end
 
 --// ===================== SNIPE =====================
--- Escolhe o animal dentro do alcance (ScopeReach.edge) na ordem pedida.
-RX.pickTarget = function(limit, lucky, skipId, skipUntil)
+-- Escolhe o bicho dentro do alcance (parede MAX RANGE = ScopeReach.edge do zoom atual).
+-- Modos: Rarity (tier maior primeiro, empate = mais perto), Near, Far.
+RX.pickTarget = function(limit)
     local hv = RX.herd()
     if not hv then return nil end
-    local best, bestZ, bestId = nil, nil, nil
     local now = os.clock()
-    local recent = S.recent or {}
     local dead = S.dead or {}
+    local refusedAt = S.refusedAt or {}
+    local recent = S.recent or {}
+    local minRank = RX.minRank()
+    local mode = tostring(S.targetMode or "Rarity")
+    local best, bestZ, bestId, bestRank, bestScore
     for _, m in ipairs(hv:GetChildren()) do
         local id = m:GetAttribute("HerdId")
-        if id and m:FindFirstChild("Hitbox") and not dead[id] then
-            local pos = m:GetPivot().Position
-            local z = pos.Z
-            local blocked = skipId ~= nil and id == skipId and os.clock() < (skipUntil or 0)
-            local shotAt = recent[id]
-            local hot = shotAt ~= nil and (now - shotAt) < 4.5
-            local refused = S.blocked and S.blocked[id] ~= nil and now < S.blocked[id]
-            if refused then hot = true end
-            if not blocked and not hot and z < limit then
-                local better
-                if not bestZ then
-                    better = true
-                elseif S.targetMode == "Far" then
-                    better = z > bestZ
-                else
-                    better = z < bestZ
+        local hb = id and m:FindFirstChild("Hitbox")
+        if hb and not dead[id] then
+            local z = m:GetPivot().Position.Z
+            local tRef = refusedAt[id]
+            local tShot = recent[id]
+            local blocked = (tRef ~= nil and now - tRef < 1.6) or (tShot ~= nil and now - tShot < 1.0)
+            if not blocked and z < limit then
+                local info = RX.tierOf(m.Name)
+                local rank = tonumber(info.rank) or 0
+                if rank >= minRank then
+                    local score
+                    if mode == "Near" then
+                        score = -z
+                    elseif mode == "Far" then
+                        score = z
+                    else
+                        score = rank * 100000 - z
+                    end
+                    if not bestScore or score > bestScore then
+                        best, bestZ, bestId, bestRank, bestScore = m, z, id, rank, score
+                    end
                 end
-                if better then best, bestZ, bestId = m, z, id end
             end
         end
     end
-    return best, bestZ, bestId
+    return best, bestZ, bestId, bestRank
 end
 
 RX.shoot = function(model, lucky)
     local hb = model:FindFirstChild("Hitbox")
     if not hb then return false end
+    local id = model:GetAttribute("HerdId")
     S.recent = S.recent or {}
-    S.recent[model:GetAttribute("HerdId")] = os.clock()
+    S.recent[id] = os.clock()
     S.recentN = (S.recentN or 0) + 1
     if S.recentN > 150 then
         S.recentN = 0
         local now = os.clock()
-        for id, t in pairs(S.recent) do
-            if now - t > 10 then S.recent[id] = nil end
+        for k, t in pairs(S.recent) do
+            if now - t > 10 then S.recent[k] = nil end
         end
     end
     S.seq = S.seq + 1
     RX.fire("ShotFx", hb.Position)
-    RX.fire("HerdShoot", model:GetAttribute("HerdId"), lucky == true, tostring(S.seq))
+    RX.fire("HerdShoot", id, lucky == true, tostring(S.seq))
     S.shots = S.shots + 1
     S.lastShot = os.clock()
     return true
@@ -421,12 +493,10 @@ RX.ensureLine = function()
     local Scope = M.Scope
     if P:GetAttribute("OnScopeLine") ~= true then return false end
     if Scope and Scope.isActive and Scope.isActive() then return true end
-    if S.autoScope or true then
-        local ok, err = pcall(function()
-            if Scope and Scope.enter then return Scope.enter({ yaw = 0, pitch = 0, introDelay = 0.1 }) end
-        end)
-        if ok then task.wait(0.25) end
-    end
+    pcall(function()
+        if Scope and Scope.enter then return Scope.enter({ yaw = 0, pitch = 0, introDelay = 0.1 }) end
+    end)
+    task.wait(0.25)
     return Scope and Scope.isActive and Scope.isActive() or false
 end
 
@@ -464,7 +534,7 @@ RX.snipeStep = function()
             local z = RX.zone()
             if z and (not onLine or (z.Position - root.Position).Magnitude > 6) then
                 RX.tp(z.Position, 3)
-                task.wait(0.4)
+                task.wait(0.45)
             end
             if not (Scope and Scope.isActive and Scope.isActive()) then
                 pcall(function() Scope.enter({ yaw = 0, pitch = 0, introDelay = 0.1 }) end)
@@ -474,25 +544,27 @@ RX.snipeStep = function()
         return
     end
 
-    local delay = math.clamp(tonumber(S.shotDelay) or 0.45, 0.3, 3)
-    if os.clock() - S.lastShot < delay then S.phase = "cooldown"; return end
-    if S.lockUntil and os.clock() < S.lockUntil then
+    local now = os.clock()
+    if S.lockUntil and now < S.lockUntil then
         S.phase = "kill lock"
         return
     end
+    local delay = math.clamp(tonumber(S.shotDelay) or 0.42, 0.3, 3)
+    if now - (S.lastShot or 0) < delay then S.phase = "cooldown"; return end
 
     RX.pruneHerd()
     local edge = RX.edge()
     if not edge then S.phase = "loading"; return end
-    local limit = edge - 15
-    local model, z = RX.pickTarget(limit, nil, S.lastRefusedId, S.lastRefusedAt + 1.2)
-    if not model then S.phase = "no target"; return end
+    local limit = edge - 5
+    local model, z, id, rank = RX.pickTarget(limit)
+    if not model then S.phase = "waiting"; return end
 
     local tickets = tonumber(P:GetAttribute("LuckySnipes")) or 0
     local lucky = S.useLucky and tickets > 0
     RX.shoot(model, lucky)
+    local info = RX.tierOf(model.Name)
+    S.targetName = string.format("%s [%s] z=%.0f", tostring(model.Name), tostring(info.tier), z or 0)
     S.phase = "shot"
-    S.targetName = tostring(model.Name)
 end
 
 --// ===================== GUN SHOP =====================
@@ -930,7 +1002,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.1")
+Window:SetVersion("v0.2")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -969,10 +1041,17 @@ ui.autoLeaveToggle = SnipeBox:AddToggle("AutoLeaveAfk", {
 })
 ui.targetDropdown = SnipeBox:AddDropdown("TargetMode", {
     Text = "Target",
-    Values = { "Near", "Far" },
+    Values = { "Rarity", "Near", "Far" },
     Default = S.targetMode,
     Multi = false,
     Callback = function(v) S.targetMode = tostring(v); RX.savePrefs() end,
+})
+ui.minTierDropdown = SnipeBox:AddDropdown("MinTier", {
+    Text = "Min Tier",
+    Values = { "Any", "Uncommon+", "Rare+", "Epic+", "Legendary+" },
+    Default = S.minTier,
+    Multi = false,
+    Callback = function(v) S.minTier = tostring(v); RX.savePrefs() end,
 })
 ui.delaySlider = SnipeBox:AddSlider("ShotDelay", {
     Text = "Delay",
@@ -981,7 +1060,7 @@ ui.delaySlider = SnipeBox:AddSlider("ShotDelay", {
     Max = 3,
     Rounding = 1,
     Suffix = "s",
-    Callback = function(v) S.shotDelay = tonumber(v) or 0.45; RX.savePrefs() end,
+    Callback = function(v) S.shotDelay = tonumber(v) or 0.42; RX.savePrefs() end,
 })
 UI.ButtonRow(SnipeBox, {
     { Text = "Snipe Now", Func = function() S.lastShot = 0; RX.notify("snipe") end },
@@ -1006,6 +1085,9 @@ ui.fTarget = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
 ui.fShots = UI.Row(FarmStatus, { Label = "Shots", Value = "0" })
 ui.fKills = UI.Row(FarmStatus, { Label = "Kills", Value = "0" })
 ui.fRefused = UI.Row(FarmStatus, { Label = "Refused", Value = "0" })
+ui.fReach = UI.Row(FarmStatus, { Label = "Reach", Value = "—" })
+ui.fGun = UI.Row(FarmStatus, { Label = "Gun", Value = "—" })
+ui.fLastCatch = UI.Row(FarmStatus, { Label = "Last catch", Value = "—" })
 ui.fIncome = UI.Row(FarmStatus, { Label = "Income", Value = "—" })
 ui.fMessage = UI.Row(FarmStatus, { Label = "Message", Value = "—", Last = true })
 
@@ -1269,13 +1351,25 @@ RX.refreshLabels = function()
     if ui.fPhase then
         local tone = "Neutral"
         if S.phase == "shot" then tone = "Success"
-        elseif S.phase == "no target" or S.phase == "leaving afk" then tone = "Warning" end
+        elseif S.phase == "refused" or S.phase == "leaving afk" or S.phase == "kill lock" then tone = "Warning" end
         ui.fPhase:SetValue(tostring(S.phase), tone)
     end
     if ui.fTarget then ui.fTarget:SetValue(tostring(S.targetName or "—")) end
     if ui.fShots then ui.fShots:SetValue(tostring(S.shots)) end
     if ui.fKills then ui.fKills:SetValue(tostring(S.kills or 0)) end
     if ui.fRefused then ui.fRefused:SetValue(tostring(S.refusals)) end
+    if ui.fReach then
+        local edge = RX.edge()
+        local zoom = tonumber(P:GetAttribute("ScopeZoom")) or 1
+        ui.fReach:SetValue(edge and string.format("z %.0f · zoom %.2f", edge, zoom) or "—")
+    end
+    if ui.fGun then
+        local GunShop = M.GunShop
+        local gunId = tonumber(P:GetAttribute("GunId")) or 0
+        local g = GunShop and GunShop.ById and GunShop.ById[gunId]
+        ui.fGun:SetValue(g and tostring(g.Name) or ("#" .. tostring(gunId)))
+    end
+    if ui.fLastCatch then ui.fLastCatch:SetValue(S.lastCatch or "—") end
     if ui.fIncome then ui.fIncome:SetValue(earning) end
     if ui.fMessage then ui.fMessage:SetValue(S.message ~= "" and S.message or "—") end
 
@@ -1406,6 +1500,7 @@ RX.statusTable = function()
         autoLeaveAfk = S.autoLeaveAfk,
         useLucky = S.useLucky,
         targetMode = S.targetMode,
+        minTier = S.minTier,
         shotDelay = S.shotDelay,
         autoGun = S.autoGun,
         autoFarm = S.autoFarm,
@@ -1488,7 +1583,11 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "autoAfkTrain" then setToggle("autoAfkTrain", "autoAfkToggle", v)
                     elseif k == "antiAfk" then setToggle("antiAfk", "antiAfkToggle", v)
                     elseif k == "shotDelay" then S.shotDelay = math.clamp(tonumber(v) or 0.45, 0.3, 3)
-                    elseif k == "targetMode" then S.targetMode = tostring(v) == "Far" and "Far" or "Near"
+                    elseif k == "targetMode" then
+                        local m = tostring(v)
+                        if m ~= "Rarity" and m ~= "Far" then m = "Near" end
+                        S.targetMode = m
+                    elseif k == "minTier" then S.minTier = tostring(v)
                     elseif k == "walkSpeed" then S.walkSpeed = tonumber(v) or 16
                     elseif k == "jumpPower" then S.jumpPower = tonumber(v) or 50
                     end
@@ -1556,6 +1655,7 @@ setToggle("autoAfkTrain", "autoAfkToggle", S.autoAfkTrain)
 setToggle("antiAfk", "antiAfkToggle", S.antiAfk)
 pcall(function()
     if ui.targetDropdown then ui.targetDropdown:SetValue(S.targetMode) end
+    if ui.minTierDropdown then ui.minTierDropdown:SetValue(S.minTier) end
     if ui.delaySlider then ui.delaySlider:SetValue(S.shotDelay) end
     if ui.speedSlider then ui.speedSlider:SetValue(S.walkSpeed) end
     if ui.jumpSlider then ui.jumpSlider:SetValue(S.jumpPower) end

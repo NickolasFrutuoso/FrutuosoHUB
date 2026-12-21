@@ -93,6 +93,41 @@ painel e dummy no pad, e coletar trails/chest/offline.
 - **Player**: Anti AFK, Auto AFK Train (fica no pad), Speed/Jump, teleportes (linha, farm, estação).
 - **Config**: prefs em `FrutuosoSnipe/prefs.json`, Save, Reload UI, Unload, copiar URL do script.
 
+## Auto Snipe refeito (v0.2)
+
+O que estava errado na v0.1:
+- mira só por proximidade (Near) e sem noção de raridade;
+- marcava bichos como "mortos" para sempre (perdia alvos bons);
+- ignorava que o rebanho é **compartilhado** e que o "Wait" é transitório;
+- não calculava a parede/alcance do zoom atual nem mostrava arma/alcance.
+
+Como o jogo funciona de verdade (medido ao vivo):
+- Você vai na linha (`Workspace.Spawn.Part`, tag `ScopeZone`) e o Scope entra sozinho.
+- A **parede MAX RANGE** fica em `ScopeReach.edge(ScopeZoom)`. O alcance cresce com o stat
+  `Range`/`ScopePoints` pelo `GunVisuals.Scope.Ladder` (ex.: 324 pontos → zoom 4,18 → parede em
+  z≈188). A **arma** não muda o alcance: ela dá `Dice` (mutação/tamanho do bicho) e a lente; o
+  script equipa a melhor arma e compra a próxima sozinho.
+- Bichos **passam** em 3 faixas (`HerdView`, 77 surgem e 37 saem em 16 s). Cada um tem tier
+  (`Common..Event`, rank em `Eggs.TierRank`) e stage (`AnimalIndex.stages()` → 200 bichos).
+- Tiro: `ShotFx:FireServer(hitbox.Pos)` + `HerdShoot:FireServer(HerdId, lucky, tostring(seq))`.
+  O servidor responde `HerdKill(id, userId, nome, escala, mutação, ...)` ou
+  `HerdRefused(id, "Wait")`.
+- `Wait` é **transitório** (kill-lock do rebanho — `Herd.KillLock = 4`, medido ~5–6 s — e cooldown
+  de 0,3 s). Alguns ids recusados são "fantasmas" (bicho já abatido/inalcançável) e continuam
+  recusando até sair do HerdView.
+
+Como o novo Auto Snipe funciona:
+- fase `scoping`: teleporta para a linha, entra no Scope, reentra se cair;
+- fase `kill lock`: depois de cada abate espera 6,6 s (sem desperdiçar tiros);
+- fase `waiting`: entre 6 e 30 bichos na tela, escolhe o alvo por **raridade** (Rarity), Near ou Far,
+  respeitando o filtro "Min Tier" (Any / Uncommon+ / Rare+ / Epic+ / Legendary+) e o alcance
+  `edge - 5` (atrás da parede o tiro é recusado);
+- recusa: pausa 0,85 s, marca o id como fantasma se foi fora da janela de lock e escolhe outro;
+- `HerdKill`: conta o abate, mostra "Last catch" com tier e mutação e inicia o kill-lock;
+- Status mostra: Phase, Target, Shots, Kills, Refused, Reach (`z` da parede + zoom), Gun,
+  Last catch, Income, Message; tiles: Cash, Range, Pets.
+- Testes ao vivo: 45 s → 12 tiros, 7 abates (7 pets), 3 recusas; antes 16 tiros / 8 abates / 8 recusas.
+
 ## Testes ao vivo (cliente Real, NoliarHXH, 21/12/2026)
 
 - Carregamento via `loadstring` e via Dispatcher real (`/dl/Dispatcher.lua`) → `control=true`, janela
