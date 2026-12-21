@@ -116,7 +116,8 @@ local S = {
     startedAt = os.time(),
     shots = 0,
     hides = 0,
-    esp = { gofan = true, players = false, drawers = false, parts = true, stations = false, hides = false, distance = 250 },
+    esp = { gofan = true, players = false, drawers = false, parts = true, stations = false, hides = false, distance = 250,
+        aura = true, mode = "aura+name", customColor = false, auraColor = Color3.fromRGB(255, 255, 255), auraSize = 1, auraThickness = 2 },
     speed = 0,
     jump = 0,
     fullbright = false,
@@ -974,7 +975,7 @@ RX.clearEsp = function()
 end
 
 RX.espText = function(text, pos, color)
-    if type(Drawing) ~= "table" or #S.drawings > 95 then return end
+    if type(Drawing) ~= "table" or #S.drawings > 290 then return end
     local cam = workspace.CurrentCamera
     if not cam then return end
     local ok, sp = pcall(function() return cam:WorldToViewportPoint(pos) end)
@@ -989,8 +990,47 @@ RX.espText = function(text, pos, color)
     S.drawings[#S.drawings + 1] = t
 end
 
+RX.espCircle = function(pos, worldRadius, color)
+    if type(Drawing) ~= "table" or #S.drawings > 290 then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local ok, sp = pcall(function() return cam:WorldToViewportPoint(pos) end)
+    if not ok or sp.Z <= 0 then return end
+    local vp = cam.ViewportSize
+    local radius = (math.max(worldRadius, 0.35) * (vp.Y * 0.5)) / (math.max(sp.Z, 1) * math.tan(math.rad(cam.FieldOfView * 0.5)))
+    radius = math.clamp(radius, 5, 420)
+    local center = Vector2.new(sp.X, sp.Y)
+    local fill = Drawing.new("Circle")
+    fill.Filled = true
+    fill.NumSides = 28
+    fill.Radius = radius
+    fill.Thickness = 1
+    fill.Color = color
+    fill.Transparency = 0.9
+    fill.Position = center
+    fill.Visible = true
+    S.drawings[#S.drawings + 1] = fill
+    local ring = Drawing.new("Circle")
+    ring.Filled = false
+    ring.NumSides = 40
+    ring.Radius = radius
+    ring.Thickness = math.max(1, tonumber(S.esp.auraThickness) or 2)
+    ring.Color = color
+    ring.Transparency = 0.95
+    ring.Position = center
+    ring.Visible = true
+    S.drawings[#S.drawings + 1] = ring
+end
+
 RX.espTick = function()
     local cfg = S.esp
+    local rawMode = tostring(cfg.mode or "aura+name")
+    local mode = "aura+name"
+    if rawMode == "Aura only" or rawMode == "aura" then mode = "aura"
+    elseif rawMode == "Name only" or rawMode == "name" then mode = "name"
+    elseif rawMode == "Aura + Name" or rawMode == "aura+name" then mode = "aura+name" end
+    local showAura = cfg.aura ~= false and mode ~= "name"
+    local showName = mode ~= "aura"
     local any = cfg.gofan or cfg.players or cfg.drawers or cfg.parts or cfg.stations or cfg.hides
     if not any then
         if #S.drawings > 0 then RX.clearEsp() end
@@ -1002,7 +1042,7 @@ RX.espTick = function()
     if not root then return end
     local origin = root.Position
     local maxDist = tonumber(cfg.distance) or 250
-    local cols = {
+    local baseCols = {
         gofan = Color3.fromRGB(255, 90, 80),
         player = Color3.fromRGB(120, 200, 255),
         drawer = Color3.fromRGB(215, 200, 160),
@@ -1010,6 +1050,17 @@ RX.espTick = function()
         station = Color3.fromRGB(140, 255, 150),
         hide = Color3.fromRGB(180, 140, 255),
     }
+    local custom = cfg.customColor == true and typeof(cfg.auraColor) == "Color3"
+    local sizeMul = tonumber(cfg.auraSize) or 1
+    local function colorFor(key)
+        if custom then return cfg.auraColor end
+        return baseCols[key] or Color3.new(1, 1, 1)
+    end
+    local function mark(center, radius, key, text, textPos)
+        local col = colorFor(key)
+        if showAura then RX.espCircle(center, radius * sizeMul, col) end
+        if showName and text then RX.espText(text, textPos or (center + Vector3.new(0, radius + 1.8, 0)), col) end
+    end
     if cfg.gofan then
         local monster = workspace:FindFirstChild("Monster")
         if monster then
@@ -1021,7 +1072,7 @@ RX.espTick = function()
                         local dist = math.floor((gr.Position - origin).Magnitude)
                         if dist <= maxDist then
                             local target = g:GetAttribute("ChaseTarget") == P.UserId and " [YOU]" or ""
-                            RX.espText("Gofan " .. st .. target .. " — " .. dist .. "m", gr.Position + Vector3.new(0, 3.6, 0), cols.gofan)
+                            mark(gr.Position, 3.4, "gofan", "Gofan " .. st .. target .. " — " .. dist .. "m", gr.Position + Vector3.new(0, 3.6, 0))
                         end
                     end
                 end
@@ -1035,7 +1086,7 @@ RX.espTick = function()
                 if r then
                     local dist = math.floor((r.Position - origin).Magnitude)
                     if dist <= maxDist then
-                        RX.espText(pl.DisplayName .. " — " .. dist .. "m", r.Position + Vector3.new(0, 3.2, 0), cols.player)
+                        mark(r.Position, 3.2, "player", pl.DisplayName .. " — " .. dist .. "m", r.Position + Vector3.new(0, 3.2, 0))
                     end
                 end
             end
@@ -1050,7 +1101,7 @@ RX.espTick = function()
                     local dist = math.floor((boxPos - origin).Magnitude)
                     if dist <= maxDist and count < 28 then
                         count = count + 1
-                        RX.espText("Drawer — " .. dist .. "m", boxPos + Vector3.new(0, 1.4, 0), cols.drawer)
+                        mark(boxPos, 1.15, "drawer", "Drawer — " .. dist .. "m", boxPos + Vector3.new(0, 1.4, 0))
                     end
                 end
             end
@@ -1062,7 +1113,8 @@ RX.espTick = function()
                 local main = m:FindFirstChild("Main") or m:FindFirstChildWhichIsA("BasePart", true)
                 if main then
                     local dist = math.floor((main.Position - origin).Magnitude)
-                    RX.espText("Part " .. tostring(m:GetAttribute("GunPart") or "") .. " — " .. dist .. "m", main.Position + Vector3.new(0, 1.8, 0), cols.part)
+                    local rad = math.max(0.8, main.Size.Magnitude * 0.32)
+                    mark(main.Position, rad, "part", "Part " .. tostring(m:GetAttribute("GunPart") or "") .. " — " .. dist .. "m", main.Position + Vector3.new(0, 1.8, 0))
                 end
             end
         end
@@ -1074,7 +1126,7 @@ RX.espTick = function()
             if body then
                 local dist = math.floor((body.Position - origin).Magnitude)
                 if dist <= maxDist then
-                    RX.espText(workspace:GetAttribute("SafeOpened") and "Safe (open)" or "Safe — " .. dist .. "m", body.Position + Vector3.new(0, 2.2, 0), cols.station)
+                    mark(body.Position, 2.2, "station", workspace:GetAttribute("SafeOpened") and "Safe (open)" or "Safe — " .. dist .. "m", body.Position + Vector3.new(0, 2.2, 0))
                 end
             end
         end
@@ -1083,7 +1135,7 @@ RX.espTick = function()
             local dist = math.floor((bpos - origin).Magnitude)
             if dist <= maxDist then
                 local bc = RX.bench() and RX.bench():GetAttribute("PartCount") or 0
-                RX.espText("Workbench " .. tostring(bc) .. "/5 — " .. dist .. "m", bpos + Vector3.new(0, 2.2, 0), cols.station)
+                mark(bpos, 2.2, "station", "Workbench " .. tostring(bc) .. "/5 — " .. dist .. "m", bpos + Vector3.new(0, 2.2, 0))
             end
         end
         local scw = workspace:FindFirstChild("SafeCodeWriting")
@@ -1091,14 +1143,14 @@ RX.espTick = function()
             local dist = math.floor((scw.Position - origin).Magnitude)
             if dist <= maxDist then
                 local code = RX.readCode()
-                RX.espText("Code " .. tostring(code or "?") .. " — " .. dist .. "m", scw.Position + Vector3.new(0, 1, 0), cols.part)
+                mark(scw.Position, 2.6, "station", "Code " .. tostring(code or "?") .. " — " .. dist .. "m", scw.Position + Vector3.new(0, 1, 0))
             end
         end
         local ez = workspace:FindFirstChild("EscapeZone", true)
         if ez and workspace:GetAttribute("ElevatorOpen") then
             local dist = math.floor((ez.Position - origin).Magnitude)
             if dist <= maxDist then
-                RX.espText("Escape Elevator — " .. dist .. "m", ez.Position + Vector3.new(0, 3, 0), cols.station)
+                mark(ez.Position, 2.4, "station", "Escape Elevator — " .. dist .. "m", ez.Position + Vector3.new(0, 3, 0))
             end
         end
     end
@@ -1111,7 +1163,7 @@ RX.espTick = function()
                     local dist = math.floor((part.Position - origin).Magnitude)
                     if dist <= math.min(maxDist, 120) and count < 20 then
                         count = count + 1
-                        RX.espText("Hide " .. d.ObjectText .. " — " .. dist .. "m", part.Position + Vector3.new(0, 1.6, 0), cols.hide)
+                        mark(part.Position, 1.8, "hide", "Hide " .. d.ObjectText .. " — " .. dist .. "m", part.Position + Vector3.new(0, 1.6, 0))
                     end
                 end
             end
@@ -1340,6 +1392,48 @@ if S.isMatch then
         Rounding = 0,
         Callback = function(v) S.esp.distance = tonumber(v) or 250 end,
     })
+    ui.espAura = EspBox:AddToggle("EspAura", {
+        Text = "Aura",
+        Default = true,
+        Callback = function(v) S.esp.aura = v == true end,
+    })
+    ui.espMode = EspBox:AddDropdown("EspMode", {
+        Text = "Display",
+        Values = { "Aura + Name", "Aura only", "Name only" },
+        Default = 1,
+        Callback = function(v)
+            local pick = v
+            if type(pick) == "table" then for k in pairs(pick) do pick = k break end end
+            if type(pick) == "string" then S.esp.mode = pick end
+        end,
+    })
+    ui.espCustomColor = EspBox:AddToggle("EspCustomColor", {
+        Text = "Custom Color",
+        Default = false,
+        Callback = function(v) S.esp.customColor = v == true end,
+    })
+    EspBox:AddLabel("Aura Color"):AddColorPicker("EspAuraColor", {
+        Default = Color3.fromRGB(255, 255, 255),
+        Title = "Aura Color",
+        Callback = function(Color) S.esp.auraColor = Color end,
+    })
+    ui.espAuraSize = EspBox:AddSlider("EspAuraSize", {
+        Text = "Aura Size",
+        Default = 100,
+        Min = 40,
+        Max = 250,
+        Rounding = 0,
+        Suffix = "%",
+        Callback = function(v) S.esp.auraSize = (tonumber(v) or 100) / 100 end,
+    })
+    ui.espAuraThick = EspBox:AddSlider("EspAuraThickness", {
+        Text = "Aura Thickness",
+        Default = 2,
+        Min = 1,
+        Max = 8,
+        Rounding = 0,
+        Callback = function(v) S.esp.auraThickness = tonumber(v) or 2 end,
+    })
 
     local EspStatus = UI:StatusBox(EspTab, "Right", "Info", "activity")
     ui.espGofanRow = UI.Row(EspStatus, { Label = "Gofan", Right = "Badge", Value = "patrol", Tone = "Neutral" })
@@ -1377,27 +1471,42 @@ if S.isMatch then
     UI.ButtonRow(ActBox, {
         { Text = "Search", Func = function() task.spawn(function() RX.searchDrawerNow() end) end },
         { Text = "Open Safe", Func = function() task.spawn(function() RX.openSafeNow() end) end },
+    })
+    UI.ButtonRow(ActBox, {
         { Text = "Craft", Func = function() task.spawn(function() RX.depositOrCraftNow() end) end },
         { Text = "Shoot Gofan", Func = function() task.spawn(function() RX.shootGofanNow() end) end },
+    })
+    UI.ButtonRow(ActBox, {
         { Text = "Whistle", Func = function() RX.whistleNow() end },
         { Text = "Drink Cola", Func = function() RX.drinkColaNow() end },
-        { Text = "Taser Gofan", Func = function() task.spawn(function() RX.taserNow() end) end },
-        { Text = "Boogie Gofan", Func = function() task.spawn(function() RX.boogieNow() end) end },
-        { Text = "Become Gofan", Func = function() RX.becomeGofanNow() end },
+    })
+    UI.ButtonRow(ActBox, {
         { Text = "Leave Hide", Func = function() RX.leaveHideNow() end },
         { Text = "Play Again", Func = function() RX.playAgainNow() end },
     })
-    ui.autoBreathToggle = ActBox:AddToggle("AutoBreath", {
+
+    local GofanBox = UI:ControlBox(ToolsTab, "Left", "Gofan", "ghost")
+    UI.ButtonRow(GofanBox, {
+        { Text = "Taser Gofan", Func = function() task.spawn(function() RX.taserNow() end) end },
+        { Text = "Boogie Gofan", Func = function() task.spawn(function() RX.boogieNow() end) end },
+    })
+    GofanBox:AddButton({
+        Text = "Become Gofan",
+        Func = function() RX.becomeGofanNow() end,
+    })
+
+    local AutoBox = UI:ControlBox(ToolsTab, "Left", "Automation", "zap")
+    ui.autoBreathToggle = AutoBox:AddToggle("AutoBreath", {
         Text = "Auto Breath",
         Default = S.autoBreath,
         Callback = function(v) S.autoBreath = v == true; RX.savePrefs() end,
     })
-    ui.autoTaserToggle = ActBox:AddToggle("AutoTaser", {
+    ui.autoTaserToggle = AutoBox:AddToggle("AutoTaser", {
         Text = "Auto Taser",
         Default = S.autoTaser,
         Callback = function(v) S.autoTaser = v == true; RX.savePrefs() end,
     })
-    ui.autoHideToggle = ActBox:AddToggle("AutoHide", {
+    ui.autoHideToggle = AutoBox:AddToggle("AutoHide", {
         Text = "Auto Hide",
         Default = S.autoHide,
         Callback = function(v) S.autoHide = v == true; RX.savePrefs() end,
@@ -1855,7 +1964,7 @@ RX.statusTable = function()
         chasingMe = info.chasingMe,
         hiding = info.hiding,
         visited = (function() local n = 0; for _ in pairs(S.visited) do n = n + 1 end; return n end)(),
-        esp = { gofan = S.esp.gofan, players = S.esp.players, drawers = S.esp.drawers, parts = S.esp.parts, stations = S.esp.stations, hides = S.esp.hides, distance = S.esp.distance },
+        esp = { gofan = S.esp.gofan, players = S.esp.players, drawers = S.esp.drawers, parts = S.esp.parts, stations = S.esp.stations, hides = S.esp.hides, distance = S.esp.distance, aura = S.esp.aura, mode = S.esp.mode, customColor = S.esp.customColor, auraSize = S.esp.auraSize, auraThickness = S.esp.auraThickness },
         reloadQueued = S.reloadQueued,
     }
 end
