@@ -1316,14 +1316,14 @@ Window:AddHomeTab({
     GameName = "Blade Odyssey",
     Creator = "TaleSun Studios",
     Links = {
-        { Title = "Community", Url = "discord.gg/ePd7VcXYX", Icon = "message-circle" },
+        { Title = "Community", Url = "discord.gg/nhHCZ2NqA", Icon = "message-circle" },
     },
 })
 
 -- Discord tab (hidden from the tab bar; opened by the Discord button in the sidebar/footer)
 Window:AddDiscordTab({
     Title = "Frutuoso",
-    Invite = "discord.gg/ePd7VcXYX",
+    Invite = "discord.gg/nhHCZ2NqA",
     Website = "github.com/NickolasFrutuoso/FrutuosoHUB",
     Description = "Updates, support and new releases all land in the server first.",
 })
@@ -2919,6 +2919,18 @@ setBountyAuto = function(v)
     end
 end
 
+-- Auto Bounties assume o farm quando a bounty ativa/oferta nao e um alvo escolhido pelo usuario;
+-- guarda a selecao original para restaurar ao desligar.
+local function bountyTakeover()
+    if S.bounty.autoSet then return end
+    local copy = {}
+    for k in pairs(S.selected or {}) do copy[k] = true end
+    S.bounty.prevSel = copy
+    S.bounty.prevTarget = S.selectedTarget
+    S.bounty.prevRunning = S.running
+    S.bounty.autoSet = true
+end
+
 local function bountyTick()
     if not S.bounty.auto or os.clock() < S.bounty.next then return end
     S.bounty.next = os.clock() + 2.5
@@ -2988,8 +3000,27 @@ local function bountyTick()
                         setRunning(true)
                         pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
                     end
+                else
+                    -- user selected other mobs: Auto Bounties takes over the farm for the active bounty
+                    -- (original selection is restored when the toggle turns off)
+                    bountyTakeover()
+                    if S.selectedTarget ~= mob then
+                        S.selected = { [mob] = true }
+                        S.selectedTarget = mob
+                        releaseMotion()
+                        resetFarmProgress()
+                        S.status = S.running and "Searching target" or "Ready"
+                        S.reason = mob
+                        refreshRows()
+                        pcall(updateLabels)
+                    end
+                    if not S.running then
+                        S.bounty.boardPause = nil
+                        S.bounty.boardWasRunning = nil
+                        setRunning(true)
+                        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+                    end
                 end
-                -- else: the user selected other mobs -> never hijack the farm target
             end
         end
     else
@@ -2998,20 +3029,27 @@ local function bountyTick()
         local picked = selectedMobSet()
         local manual = hasSelection() and not S.bounty.autoSet
         local bestIdx, bestGold
+        local fallbackIdx, fallbackGold
         for i, off in ipairs(offers) do
             local key = type(off) == "table" and (off.Key or off.Mob) or off
             local cfg = BOUNTY_BY_KEY[key]
             if cfg and bountyAllowed(key) then
                 local mob = tostring(cfg.Mob or cfg.Name or key)
-                -- with a manual selection only offers for the selected mob(s) are taken
+                local gold = tonumber(cfg.Gold) or 0
+                if not fallbackGold or gold > fallbackGold then
+                    fallbackIdx, fallbackGold = i, gold
+                end
+                -- prefer an offer that matches the user's farm selection
                 if (not manual) or picked[mob] then
-                    local gold = tonumber(cfg.Gold) or 0
                     if not bestGold or gold > bestGold then
                         bestIdx, bestGold = i, gold
                     end
                 end
             end
         end
+        -- no offer matches the manual selection: take the best allowed offer anyway
+        -- (the active bounty branch will take over the farm and restore the selection on off)
+        if not bestIdx and fallbackIdx then bestIdx, bestGold = fallbackIdx, fallbackGold end
         if bestIdx then
             -- Aceitar bounty exige estar junto ao board (Mushroom Village): viaja primeiro.
             if currentIslandName() ~= "Mushroom Village" then
@@ -3051,13 +3089,16 @@ local function bountyTick()
                     end
                 end
             end
-        elseif S.bounty.boardPause then
-            local was = S.bounty.boardWasRunning
-            S.bounty.boardPause = nil
-            S.bounty.boardWasRunning = nil
-            if was and hasSelection() and not S.running then
-                setRunning(true)
-                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        else
+            S.bounty.lastMsg = (#offers > 0) and "No wanted offer" or "No offers"
+            if S.bounty.boardPause then
+                local was = S.bounty.boardWasRunning
+                S.bounty.boardPause = nil
+                S.bounty.boardWasRunning = nil
+                if was and hasSelection() and not S.running then
+                    setRunning(true)
+                    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+                end
             end
         end
     end
