@@ -253,8 +253,8 @@ local S = {
     merchant = { name = "", info = nil, message = "" },
     -- esp
     esp = { mobs = false, bosses = false, drawings = {} },
-    -- tracker
-    tracker = { gold0 = 0, t0 = os.clock(), goldPerHour = 0 },
+    -- tracker (gold/h: conta apenas o ouro GANHO, ignorando gastos)
+    tracker = { goldPrev = nil, t0 = os.clock(), earned = 0, goldPerHour = 0 },
     -- weapons & skills
     weapon = { list = {}, current = "", skills = {}, selected = {}, auto = false, next = 0, idx = 0, delay = 0.6, castCount = 0, message = "" },
     -- misc
@@ -265,6 +265,8 @@ local S = {
 }
 
 local ROWS = {}
+local FARM_TARGET_LABELS = {}   -- nome do mob/boss -> rotulo do dropdown ("Nome · Lv. N")
+local FARM_TARGET_NAMES = {}    -- rotulo -> nome
 local MOB_NAMES, BOSS_NAMES = {}, {}
 local ui = {}
 local selectTarget, toggleTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog, setBountyAuto
@@ -697,13 +699,16 @@ end
 
 --// ===================== FARM: SELECTION / LOOP =====================
 local function refreshRows()
-    for name, entry in pairs(ROWS) do
-        local selected = S.selected[name] == true
-        entry.row.BackgroundColor3 = selected and Scheme.TabActiveColor or Scheme.MainColor
-        entry.stroke.Transparency = selected and 0 or 1
-        entry.accent.Visible = selected
-        entry.nameLabel.TextColor3 = selected and Scheme.WhiteColor or Scheme.FontColor
-        entry.levelLabel.TextColor3 = selected and Scheme.FontColor or Scheme.MutedColor
+    -- A selecao de mobs/bosses vive num dropdown multi-select dentro de Auto Farm.
+    if ui.farmTargetsDropdown then
+        local chosen = {}
+        for name in pairs(S.selected or {}) do
+            local label = FARM_TARGET_LABELS[name]
+            if label then chosen[label] = true end
+        end
+        S.farmTargetsSilent = true
+        pcall(function() ui.farmTargetsDropdown:SetValue(chosen) end)
+        S.farmTargetsSilent = false
     end
 end
 
@@ -943,7 +948,7 @@ local function diagStuck(model, hum, tr, proot)
     local tool = ch and ch:FindFirstChildOfClass("Tool")
     local parentName = tostring(model.Parent and model.Parent.Name or "?")
     local dist = (proot and tr) and (proot.Position - tr.Position).Magnitude or -1
-    local okH, isAuto = pcall(function() return Hold.isAuto() end)
+    local okH, isAuto = true, (S.autoM1 == true)
     local line = string.format("[Frutuoso Farm][diag] %s (%s) hp=%s/%s state=%s tool=%s holdOn=%s isAuto=%s dist=%.1f cfgDist=%.0f cfgHeight=%.0f | %s",
         tostring(model.Name), parentName,
         tostring(math.floor(hum.Health)), tostring(math.floor(hum.MaxHealth)),
@@ -1033,7 +1038,7 @@ local function farmStep()
                 local _, _, proot = body()
                 local tr = S.targetRoot
                 local dist = diagStuck(S.targetModel, S.targetHum, tr, proot)
-                if S.holdOn and dist <= S.distance + 3 then
+                if (S.autoM1 or S.weapon.auto) and dist <= S.distance + 3 then
                     S.badTargets[S.targetModel] = os.clock() + 15
                     S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
                     S.lastHP = nil
@@ -1106,12 +1111,7 @@ local function farmStep()
             S.stuckAt = os.clock()
             S.waitingSince = nil
             S.stuckLogged = false
-            if S.reholdOnSwitch then
-                pcall(function() Hold.setAuto(false) end)
-                task.wait(0.05)
-                pcall(function() Hold.setAuto(true) end)
-                S.holdOn = true
-            end
+
         else
             releaseMotion()
             -- Arena run (Boss Rush / Dungeon): never hop islands or travel away;
@@ -1185,18 +1185,7 @@ local function farmStep()
         end
     end
 
-    if S.autoM1 then
-        if not S.holdOn or os.clock() >= S.nextHold then
-            S.nextHold = os.clock() + 1
-            local ok = pcall(function() Hold.setAuto(true) end)
-            if ok then S.holdOn = true end
-        end
-    elseif S.holdOn then
-        pcall(function() Hold.setAuto(false) end)
-        S.holdOn = false
-    end
-
-    -- Auto Skills: the game's own per-skill auto toggle is used instead (RX.nativeSkillsTick)
+    -- Auto Attack e Auto Skills usam os toggles nativos do jogo (RX.nativeSkillsTick).
 end
 
 table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
@@ -1391,7 +1380,6 @@ end
 -- the game itself deactivates it after a death, so this watchdog keeps every skill toggle ON
 -- (the AutoAttack one is left alone: our Hold handles the M1 auto attack).
 function RX.nativeSkillsTick()
-    if not S.weapon.auto then return end
     if os.clock() < (S.weapon.next or 0) then return end
     S.weapon.next = os.clock() + 0.4
     local pg = P:FindFirstChild("PlayerGui")
@@ -1399,40 +1387,42 @@ function RX.nativeSkillsTick()
     local skills = main and main:FindFirstChild("Skills")
     local grid = skills and (skills:FindFirstChild("Grid") or (skills:FindFirstChild("Inner") and skills.Inner:FindFirstChild("Grid")))
     if not grid then return end
+    -- Auto Attack: usa o AutoToggle "AutoAttack" do jogo (ativo so enquanto o farm roda)
+    local wantAttack = S.autoM1 == true and S.running == true
+    local wantSkills = S.weapon.auto == true
     local on, turned = 0, 0
     for _, frame in ipairs(grid:GetChildren()) do
-        if frame.Name ~= "AutoAttack" then
-            local btn = frame:FindFirstChild("AutoToggle")
-            if btn and btn:IsA("ImageButton") then
-                local icon = btn:FindFirstChild("Icon")
-                local isOn = icon ~= nil and (tonumber(icon.ImageTransparency) or 1) < 0.15
-                if isOn then
-                    on += 1
-                else
-                    pcall(function() firesignal(btn.Activated) end)
-                    turned += 1
-                end
+        local btn = frame:FindFirstChild("AutoToggle")
+        if btn and btn:IsA("ImageButton") then
+            local icon = btn:FindFirstChild("Icon")
+            local isOn = icon ~= nil and (tonumber(icon.ImageTransparency) or 1) < 0.15
+            local want
+            if frame.Name == "AutoAttack" then
+                want = wantAttack
+            else
+                want = wantSkills
+            end
+            if isOn ~= want then
+                pcall(function() firesignal(btn.Activated) end)
+                turned += 1
+            elseif isOn then
+                on += 1
             end
         end
     end
     S.weapon.castCount = on
-    if turned > 0 then S.weapon.message = "auto skills on" end
+    if turned > 0 and wantSkills then S.weapon.message = "auto skills on" end
 end
 
 local function buildWeaponList()
     local set, list = {}, {}
-    local inv = P:FindFirstChild("Inventory")
     local function add(nm)
-        if not nm or nm == "" or set[nm] then return end
+        if type(nm) ~= "string" or nm == "" or nm == "—" or set[nm] then return end
         if SkillsFolder and not SkillsFolder:FindFirstChild(nm) then return end
         set[nm] = true
         list[#list + 1] = nm
     end
-    if SkillsFolder then
-        for _, c in ipairs(SkillsFolder:GetChildren()) do
-            if (inv and inv:FindFirstChild(c.Name)) or P.Backpack:FindFirstChild(c.Name) then add(c.Name) end
-        end
-    end
+    -- somente o que esta EQUIPADO (weapon, fruit e power atuais); inventario nao entra
     for _, statName in ipairs({ "CurrentWeapon", "CurrentFruit", "CurrentPower" }) do
         local ok, v = pcall(function() return P.Stats[statName].Value end)
         if ok then add(v) end
@@ -1506,10 +1496,7 @@ end
 -- Auto Attack (M1) checkbox (single toggle in the Farm box; mirrored from headless Configure)
 local function setAutoM1(v, from)
     S.autoM1 = v == true
-    if not S.autoM1 and S.holdOn then
-        pcall(function() Hold.setAuto(false) end)
-        S.holdOn = false
-    end
+    S.weapon.next = 0
     if S._syncM1 then return end
     S._syncM1 = true
     if from ~= "m1" and ui.m1Toggle then pcall(function() ui.m1Toggle:SetValue(S.autoM1) end) end
@@ -1632,12 +1619,68 @@ end
 
 --// ===================== FARM TAB =====================
 local FarmTab = Window:AddTab("Farm", "crosshair")
-local MobsBox = UI:ControlBox(FarmTab, "Left", "Mobs", "swords")
-buildTargetList(MobsBox, MOBS, 188, ROWS)
-local BossBox = UI:ControlBox(FarmTab, "Left", "Bosses", "crown")
-buildTargetList(BossBox, BOSSES, 188, ROWS)
+-- catalogo de alvos (mobs + bosses) para o dropdown de Auto Farm
+do
+    local function addRow(item)
+        if not item or not item.name then return end
+        if not ROWS[item.name] then ROWS[item.name] = { level = item.level } end
+        if not FARM_TARGET_LABELS[item.name] then
+            local label = tostring(item.name) .. " · Lv. " .. tostring(item.level)
+            FARM_TARGET_NAMES[label] = item.name
+            FARM_TARGET_LABELS[item.name] = label
+        end
+    end
+    for _, item in ipairs(MOBS) do addRow(item) end
+    for _, item in ipairs(BOSSES) do addRow(item) end
+end
+local farmTargetChoices = {}
+do
+    local seenLabel = {}
+    for _, item in ipairs(MOBS) do
+        local label = FARM_TARGET_LABELS[item.name]
+        if label and not seenLabel[label] then seenLabel[label] = true; farmTargetChoices[#farmTargetChoices + 1] = label end
+    end
+    for _, item in ipairs(BOSSES) do
+        local label = FARM_TARGET_LABELS[item.name]
+        if label and not seenLabel[label] then seenLabel[label] = true; farmTargetChoices[#farmTargetChoices + 1] = label end
+    end
+    if #farmTargetChoices == 0 then farmTargetChoices = { "—" } end
+end
 
 local FarmBox = UI:ControlBox(FarmTab, "Left", "Auto Farm", "crosshair")
+ui.farmTargetsDropdown = FarmBox:AddDropdown("FarmTargets", {
+    Text = "Targets",
+    Values = farmTargetChoices,
+    Multi = true,
+    Searchable = true,
+    Callback = function(v)
+        if S.farmTargetsSilent then return end
+        S.bounty.autoSet = false
+        S.selected = {}
+        if type(v) == "table" then
+            for label in pairs(v) do
+                local nm = FARM_TARGET_NAMES[tostring(label)]
+                if nm and ROWS[nm] then S.selected[nm] = true end
+            end
+        end
+        releaseMotion()
+        S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+        S.travel = nil
+        S.tried = {}
+        if next(S.selected) == nil then
+            if S.running then setRunning(false); pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end) end
+            S.selectedTarget = nil
+            S.status = "Select a target"
+            S.reason = ""
+        else
+            resetFarmProgress()
+            if not S.selectedTarget or not S.selected[S.selectedTarget] then S.selectedTarget = nil end
+            S.status = S.running and "Searching target" or "Ready"
+            S.reason = ""
+        end
+        pcall(updateLabels)
+    end,
+})
 ui.farmToggle = FarmBox:AddToggle("FarmEnabled", {
     Text = "Auto Farm",
     Default = false,
@@ -1736,10 +1779,7 @@ ui.farmTiles = UI.Tiles(FarmStatus, {
 })
 ui.farmTargetRow = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
 ui.farmStateRow = UI.Row(FarmStatus, { Label = "State", Right = "Badge", Value = "Idle", Tone = "Neutral" })
-ui.farmWeaponCaption = UI.Caption(FarmStatus, "Weapon & Skills")
-ui.weaponInfoRow = UI.Row(FarmStatus, { Label = "Weapon", Value = "—" })
-ui.weaponSkillsRow = UI.Row(FarmStatus, { Label = "Skills", Value = "0" })
-ui.weaponMsgRow = UI.Row(FarmStatus, { Label = "Status", Value = "—", Last = true })
+ui.weaponSkillsRow = UI.Row(FarmStatus, { Label = "Skills", Value = "0", Last = true })
 
 --// ===================== BOUNTIES TAB =====================
 local BountyTab = Window:AddTab("Bounties", "scroll")
@@ -1831,16 +1871,6 @@ ui.bountyFooter = UI.Footer(BountyStatus, {
         { Icon = "clock", Text = "New offer in: —" },
     },
 })
-ui.questsCaption = UI.Caption(BountyStatus, "Golden Quests")
-ui.questsTiles = UI.Tiles(BountyStatus, {
-    Columns = 3,
-    Items = {
-        { Key = "daily", Label = "Daily", Value = "0" },
-        { Key = "weekly", Label = "Weekly", Value = "0" },
-        { Key = "claimed", Label = "Claimed", Value = "0" },
-    },
-})
-ui.passRow = UI.Row(BountyStatus, { Label = "Battle Pass", Right = "Badge", Value = "manual", Tone = "Neutral", Last = true })
 
 --// ===================== PROGRESS TAB =====================
 local ProgTab = Window:AddTab("Progress", "bar-chart-3")
@@ -1977,14 +2007,7 @@ ui.traitsCaption = UI.Caption(ProgStatus, "Traits")
 ui.traitCrystalsRow = UI.Row(ProgStatus, { Label = "Crystals", Value = "0" })
 ui.traitGoldRow = UI.Row(ProgStatus, { Label = "Gold", Value = "0", Tone = "Gold" })
 ui.traitPityRow = UI.Row(ProgStatus, { Label = "Pity", Right = "Chips" })
-ui.traitTile = UI.Tiles(ProgStatus, {
-    Columns = 1,
-    Items = { { Key = "trait", Label = "Trait", Value = "—" } },
-})
-ui.traitStatusRow = UI.Row(ProgStatus, { Label = "Status", Value = "—" })
 ui.raceCaption = UI.Caption(ProgStatus, "Race")
-ui.raceRow = UI.Row(ProgStatus, { Label = "Race", Value = "—" })
-ui.raceEssencesRow = UI.Row(ProgStatus, { Label = "Essences", Value = "0" })
 ui.raceBadge = UI.Row(ProgStatus, { Label = "State", Right = "Badge", Value = "idle", Tone = "Neutral", Last = true })
 
 --// ===================== RELICS TAB =====================
@@ -2262,17 +2285,11 @@ ui.rushTiles = UI.Tiles(RushStatus, {
         { Key = "clears", Label = "Clears", Value = "0" },
     },
 })
+ui.rushUpCaption = UI.Caption(RushStatus, "Upgrades")
+ui.rushUpChips = UI.Chips(RushStatus, { Empty = "—" })
 ui.rushBestRow = UI.Row(RushStatus, { Label = "Best", Value = "0" })
 ui.rushStatusRow = UI.Row(RushStatus, { Label = "Status", Value = "—" })
 ui.rushLastRow = UI.Row(RushStatus, { Label = "Last", Value = "—", Last = true })
-
-local RushStore = UI:StatusBox(RushTab, "Right", "Status · Loja", "activity")
-ui.rushUpCaption = UI.Caption(RushStore, "Upgrades")
-ui.rushUpChips = UI.Chips(RushStore, { Empty = "—" })
-ui.rushUpStatusRow = UI.Row(RushStore, { Label = "Status", Value = "—" })
-ui.rushMerchCaption = UI.Caption(RushStore, "Merchant")
-ui.rushMerchChips = UI.Chips(RushStore, { Empty = "—" })
-ui.rushMerchStatusRow = UI.Row(RushStore, { Label = "Status", Value = "—", Last = true })
 
 end
 
@@ -2337,10 +2354,7 @@ ui.dungeonTiles = UI.Tiles(DungeonStatus, {
     },
 })
 ui.dungeonStatusRow = UI.Row(DungeonStatus, { Label = "Status", Value = "—" })
-ui.dungeonLastRow = UI.Row(DungeonStatus, { Label = "Last", Value = "—" })
-ui.dungeonMerchCaption = UI.Caption(DungeonStatus, "Merchant")
-ui.dungeonMerchChips = UI.Chips(DungeonStatus, { Empty = "—" })
-ui.dungeonMerchStatusRow = UI.Row(DungeonStatus, { Label = "Status", Value = "—", Last = true })
+ui.dungeonLastRow = UI.Row(DungeonStatus, { Label = "Last", Value = "—", Last = true })
 
 end
 
@@ -2464,12 +2478,6 @@ ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
     Searchable = true,
 })
 
-local TpStatus = UI:StatusBox(TPTab, "Right", "Status", "activity")
-ui.tpCaption = UI.Caption(TpStatus, "Islands")
-ui.tpStatusRow = UI.Row(TpStatus, { Label = "Status", Value = "—" })
-ui.npcCaption = UI.Caption(TpStatus, "NPCs")
-ui.npcStatusRow = UI.Row(TpStatus, { Label = "Status", Value = "—", Last = true })
-
 --// ===================== PLAYER TAB =====================
 local PlayerTab = Window:AddTab("Player", "activity")
 local EspBox = UI:ControlBox(PlayerTab, "Left", "ESP & Utilities", "monitor")
@@ -2490,14 +2498,19 @@ ui.antiAfkToggle = EspBox:AddToggle("AntiAfk", {
 })
 
 local StatsBox2 = UI:StatusBox(PlayerTab, "Right", "Status", "activity")
-ui.pLevelRow = UI.Row(StatsBox2, { Label = "Level", Value = "—" })
-ui.pGoldRow = UI.Row(StatsBox2, { Label = "Gold", Value = "—", Tone = "Gold" })
-ui.pGoldRateRow = UI.Row(StatsBox2, { Label = "Gold/h", Value = "—" })
+ui.playerTiles = UI.Tiles(StatsBox2, {
+    Columns = 2,
+    Items = {
+        { Key = "level", Label = "Level", Value = "—" },
+        { Key = "gold", Label = "Gold", Value = "—", Tone = "Gold" },
+        { Key = "goldh", Label = "Gold/h", Value = "—" },
+        { Key = "kills", Label = "Kills", Value = "0" },
+    },
+})
 ui.pRaceRow = UI.Row(StatsBox2, { Label = "Race", Value = "—" })
 ui.pWeaponRow = UI.Row(StatsBox2, { Label = "Weapon", Value = "—" })
 ui.pFruitRow = UI.Row(StatsBox2, { Label = "Fruit", Value = "—" })
 ui.pPowerRow = UI.Row(StatsBox2, { Label = "Power", Value = "—" })
-ui.pKillRow = UI.Row(StatsBox2, { Label = "Kills", Value = "0" })
 ui.pTimeRow = UI.Row(StatsBox2, { Label = "Session", Value = "0 min", Last = true })
 
 --// ===================== CONFIG TAB =====================
@@ -4692,23 +4705,7 @@ local function refreshInfo()
         end
         ui.rushUpChips:SetItems(chips)
     end
-    if ui.rushUpStatusRow then
-        ui.rushUpStatusRow:SetValue(R.upMsg ~= "" and R.upMsg or "—", R.upMsg ~= "" and "Neutral" or "Muted")
-    end
-    do
-        local minfo = R.mInfo
-        if not minfo or (os.clock() - (R.mInfoAt or 0)) > 5 then
-            minfo = RX.merchantInfo("Rush Merchant")
-            if minfo then
-                R.mInfo = minfo
-                R.mInfoAt = os.clock()
-            end
-        end
-        if ui.rushMerchChips then ui.rushMerchChips:SetItems(RX.merchantStockChips(minfo)) end
-    end
-    if ui.rushMerchStatusRow then
-        ui.rushMerchStatusRow:SetValue(R.mMsg ~= "" and R.mMsg or "—", R.mMsg ~= "" and "Neutral" or "Muted")
-    end
+
     -- Dungeon
     RX.dungeonRefreshInfo()
     local D = S.dungeon
@@ -4724,20 +4721,7 @@ local function refreshInfo()
     if ui.dungeonLastRow then
         ui.dungeonLastRow:SetValue(D.lastResult ~= "" and D.lastResult or "—", D.lastResult ~= "" and "Neutral" or "Muted")
     end
-    do
-        local minfo = D.mInfo
-        if not minfo or (os.clock() - (D.mInfoAt or 0)) > 5 then
-            minfo = RX.merchantInfo("Dungeon Merchant")
-            if minfo then
-                D.mInfo = minfo
-                D.mInfoAt = os.clock()
-            end
-        end
-        if ui.dungeonMerchChips then ui.dungeonMerchChips:SetItems(RX.merchantStockChips(minfo)) end
-    end
-    if ui.dungeonMerchStatusRow then
-        ui.dungeonMerchStatusRow:SetValue(D.mMsg ~= "" and D.mMsg or "—", D.mMsg ~= "" and "Neutral" or "Muted")
-    end
+
 end
 
 local function refreshAllLabels()
@@ -4799,14 +4783,16 @@ local function refreshAllLabels()
     -- Player
     local level = tonumber(statValue("Level")) or 0
     local gold = tonumber(statValue("Gold")) or 0
-    if ui.pLevelRow then ui.pLevelRow:SetValue(tostring(level)) end
-    if ui.pGoldRow then ui.pGoldRow:SetValue(fmtNum(gold)) end
-    if ui.pGoldRateRow then ui.pGoldRateRow:SetValue(fmtNum(S.tracker.goldPerHour)) end
+    if ui.playerTiles then
+        ui.playerTiles:Set("level", tostring(level))
+        ui.playerTiles:Set("gold", fmtNum(gold), "Gold")
+        ui.playerTiles:Set("goldh", fmtNum(S.tracker.goldPerHour))
+        ui.playerTiles:Set("kills", tostring(S.kills or 0))
+    end
     if ui.pRaceRow then ui.pRaceRow:SetValue(race) end
     if ui.pWeaponRow then ui.pWeaponRow:SetValue(tostring(statValue("CurrentWeapon") or "—")) end
     if ui.pFruitRow then ui.pFruitRow:SetValue(tostring(statValue("CurrentFruit") or "—")) end
     if ui.pPowerRow then ui.pPowerRow:SetValue(tostring(statValue("CurrentPower") or "—")) end
-    if ui.pKillRow then ui.pKillRow:SetValue(tostring(S.kills)) end
     if ui.pTimeRow then
         local mins = math.floor((os.clock() - S.tracker.t0) / 60)
         ui.pTimeRow:SetValue(tostring(mins) .. " min")
@@ -4828,10 +4814,21 @@ getgenv().__frutuosoBladeDebug = {
 local function trackerTick()
     local now = os.clock()
     local gold = tonumber(statValue("Gold")) or 0
-    if gold < S.tracker.gold0 then S.tracker.gold0 = gold end
-    local elapsed = now - S.tracker.t0
+    local T = S.tracker
+    if T.goldPrev == nil then
+        -- primeira leitura: usa o gold atual como baseline (antes ficava 0 e o total virava "gold/h")
+        T.goldPrev = gold
+        T.t0 = now
+        T.earned = 0
+        T.goldPerHour = 0
+        return
+    end
+    local delta = gold - T.goldPrev
+    T.goldPrev = gold
+    if delta > 0 then T.earned += delta end
+    local elapsed = now - T.t0
     if elapsed > 5 then
-        S.tracker.goldPerHour = (gold - S.tracker.gold0) / elapsed * 3600
+        T.goldPerHour = T.earned / elapsed * 3600
     end
 end
 
