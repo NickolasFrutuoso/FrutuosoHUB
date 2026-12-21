@@ -207,6 +207,7 @@ local S = {
     nextTool = 0,
     nextHold = 0,
     nextUI = 0,
+    castSince = nil, invisSince = nil, visForce = false, respawnFixAt = 0,
     -- bounties
     bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil,
         autoSet = false, prevSel = nil, prevTarget = nil, prevRunning = false, silent = false, lastMsg = "",
@@ -220,13 +221,14 @@ local S = {
         rawBp = nil, rawGolden = nil, snapshot = nil, forceFetch = false,
         bpDefs = nil, seasonId = nil, bpPremium = false, restartCost = 5000,
         resetText = "", combatReady = false, weaponSnap = nil, restartTry = {},
+        stopPending = false, startPending = false, castWait = false,
     },
     -- collectibles (map items, E prompt)
     collect = {
         auto = false, set = {}, silent = false, next = 0, uiNext = 0, currentKey = nil, activeKey = nil,
         phase = "idle", message = "", collected = 0, nodes = 0, fired = 0, cursor = 0,
         fireAt = 0, pending = nil, promptAt = {}, invPrev = nil, keyCount = 0, lastTp = -100,
-        snapshot = nil,
+        snapshot = nil, stopPending = false, startPending = false,
     },
     -- traits
     trait = { auto = false, next = 0, target = "", keep = {}, data = nil, rolled = 0, message = "",
@@ -984,6 +986,7 @@ end
 
 local function farmStep()
     if not S.alive or not S.running then return end
+    if RX and RX.castBusy and RX.castBusy() then return end
     local ch, h, root = body()
     if not h or not root then
         S.status = "No character"
@@ -1222,6 +1225,10 @@ end
 
 table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     if not S.alive then return end
+    -- While the game is casting a skill (e.g. Judgment Cut cutscene), never move the root or
+    -- change its state; teleporting/moving during a cast leaves the character invisible and
+    -- stuck in CastingSkill. Also recovers leftover Vanish loops / stuck casts.
+    if RX and RX.castGuard and RX.castGuard() then return end
     -- Arena / island guard: while a Boss Rush or Dungeon automation is on, keep the character
     -- inside the arena (during a run) or inside the Rush Altar island (between runs).
     -- Boss knockbacks and explosions can throw it far away; leaving ends the run.
@@ -5290,6 +5297,7 @@ local function unload()
         getgenv().__frutuosoBladeDebug = nil
     end
     if stateGui then pcall(function() stateGui:Destroy() end) end
+    pcall(function() RunService:UnbindFromRenderStep("FrutuosoBladeVisFix") end)
     pcall(function() Library:Unload() end)
     return true
 end
@@ -5889,10 +5897,144 @@ function RX.collectUpdateStatus()
     end
 end
 
+function RX.castBusy()
+    local st = P:FindFirstChild("Stats")
+    local cs = st and st:FindFirstChild("CastingSkill")
+    return cs ~= nil and cs.Value == true
+end
+
+function RX.clearCharInvisibility()
+    local ch = P.Character
+    if not ch then return 0 end
+    local cleared = 0
+    for _, d in ipairs(ch:GetDescendants()) do
+        if d:IsA("BasePart") or d:IsA("Decal") then
+            if (d.LocalTransparencyModifier or 0) > 0.5 then
+                d.LocalTransparencyModifier = 0
+                cleared += 1
+            end
+        end
+    end
+    return cleared
+end
+
+function RX.forceRespawnFix(reason)
+    local now = os.clock()
+    if (S.respawnFixAt or 0) > 0 and now - S.respawnFixAt < 6 then return end
+    S.respawnFixAt = now
+    S.castSince = nil
+    S.invisSince = nil
+    S.visForce = false
+    local ch, h, root = body()
+    if root then
+        pcall(releaseMotion)
+        S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+        S.travel = nil
+        S.tried = {}
+        pcall(function()
+            root.CFrame = CFrame.new(root.Position.X, -800, root.Position.Z)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+    if S.quests then S.quests.message = "recovering character" end
+    S.status = "Recovering"
+    pcall(updateLabels)
+end
+
+function RX.castGuard()
+    local now = os.clock()
+    local st = P:FindFirstChild("Stats")
+    local cs = st and st:FindFirstChild("CastingSkill")
+    local castBusy = cs ~= nil and cs.Value == true
+    if castBusy then
+        S.castSince = S.castSince or now
+        if now - S.castSince >= 15 then
+            RX.forceRespawnFix("cast")
+        end
+        return true
+    end
+    S.castSince = nil
+    if (S.respawnFixAt or 0) > 0 and now - S.respawnFixAt < 3 then
+        return true
+    end
+    local ch = P.Character
+    if ch then
+        local total, hidden = 0, 0
+        for _, d in ipairs(ch:GetChildren()) do
+            if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+                total += 1
+                if (d.LocalTransparencyModifier or 0) >= 0.99 then hidden += 1 end
+            end
+        end
+        if total >= 4 and hidden == total then
+            S.invisSince = S.invisSince or now
+            if now - S.invisSince > 0.6 then S.visForce = true end
+        else
+            S.invisSince = nil
+        end
+    end
+    if S.visForce then
+        local cleared = RX.clearCharInvisibility()
+        if cleared and cleared > 0 then
+            -- keep the character visible over the game's leftover Vanish loop
+        end
+    end
+    return false
+end
+
+pcall(function()
+    RunService:BindToRenderStep("FrutuosoBladeVisFix", Enum.RenderPriority.Last.Value, function()
+        if not S.alive or not S.visForce then return end
+        local st = P:FindFirstChild("Stats")
+        local cs = st and st:FindFirstChild("CastingSkill")
+        if cs and cs.Value == true then return end
+        RX.clearCharInvisibility()
+    end)
+end)
+
 function RX.setCollectAuto(v)
     local C, Q = S.collect, S.quests
     v = v == true
-    if C.auto == v then return end
+    if v then
+        if C.startPending then return end
+        if RX.castBusy() then
+            C.startPending = true
+            C.message = "starting after cast"
+            S.weapon.auto = false
+            S.weapon.next = 0
+            pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(false) end end)
+            RX.collectUpdateStatus()
+            return
+        end
+    else
+        if C.startPending then
+            C.startPending = false
+            C.message = ""
+            pcall(function()
+                S.collect.silent = true
+                if ui.collectToggle then ui.collectToggle:SetValue(false) end
+                S.collect.silent = false
+            end)
+            RX.collectUpdateStatus()
+            return
+        end
+        if RX.castBusy() then
+            if C.auto then
+                C.auto = false
+                C.stopPending = true
+                C.message = "stopping after cast"
+                pcall(function()
+                    S.collect.silent = true
+                    if ui.collectToggle then ui.collectToggle:SetValue(false) end
+                    S.collect.silent = false
+                end)
+                RX.collectUpdateStatus()
+            end
+            return
+        end
+    end
+    if C.auto == v and not (not v and (C.stopPending or C.snapshot ~= nil)) then return end
     if v then
         if Q.complete then
             C.message = "Auto Complete is on"
@@ -5956,6 +6098,7 @@ function RX.setCollectAuto(v)
         end
     else
         C.auto = false
+        C.stopPending = false
         C.pending = nil
         C.phase = "idle"
         C.message = ""
@@ -5996,8 +6139,32 @@ end
 
 function RX.collectTick()
     local C, Q = S.collect, S.quests
+    if C.startPending then
+        if RX.castBusy() then
+            if os.clock() >= (C.uiNext or 0) then C.uiNext = os.clock() + 0.5; RX.collectUpdateStatus() end
+            return
+        end
+        C.startPending = false
+        RX.setCollectAuto(true)
+        return
+    end
+    if C.stopPending then
+        if RX.castBusy() then
+            if os.clock() >= (C.uiNext or 0) then C.uiNext = os.clock() + 0.5; RX.collectUpdateStatus() end
+            return
+        end
+        C.stopPending = false
+        RX.setCollectAuto(false)
+        return
+    end
     local active = C.auto or Q.collectKey ~= nil
     if not active or not S.alive then return end
+    if RX.castBusy() then
+        local nowC = os.clock()
+        C.message = "waiting cast"
+        if nowC >= (C.uiNext or 0) then C.uiNext = nowC + 0.5; RX.collectUpdateStatus() end
+        return
+    end
     local now = os.clock()
     local inv = P:FindFirstChild("Inventory")
     if inv then
@@ -6304,7 +6471,6 @@ end
 
 function RX.questsEnsureCombat()
     local Q = S.quests
-    if Q.combatReady then return end
     Q.combatReady = true
     if not S.autoM1 then
         S.autoM1 = true
@@ -6318,14 +6484,32 @@ function RX.questsEnsureCombat()
         S.weapon.auto = true
         pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(true) end end)
     end
+    -- Fast skills only: skip the Judgment Cut cutscene (it hides the character and locks
+    -- the cast for several seconds; teleports/movement during it can hang the VFX).
     local names, n, m, same = {}, 0, 0, true
-    for _, sk in ipairs(S.weapon.skills or {}) do names[sk.name] = true; n += 1 end
+    for _, sk in ipairs(S.weapon.skills or {}) do
+        if sk.name ~= "Judgment Cut" then names[sk.name] = true; n += 1 end
+    end
+    if n == 0 then
+        for _, sk in ipairs(S.weapon.skills or {}) do names[sk.name] = true; n += 1 end
+    end
+    for k in pairs(names) do if not (S.weapon.selected or {})[k] then same = false end end
     for k in pairs(S.weapon.selected or {}) do m += 1; if not names[k] then same = false end end
     if not same or n ~= m then
         S.weapon.selected = names
         pcall(function() if ui.skillsDropdown then ui.skillsDropdown:SetValue(names) end end)
     end
     S.weapon.next = 0
+end
+
+function RX.questsCombatOff()
+    local Q = S.quests
+    Q.combatReady = false
+    if S.weapon.auto then
+        S.weapon.auto = false
+        S.weapon.next = 0
+        pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(false) end end)
+    end
 end
 
 function RX.questsRestoreCombat()
@@ -6348,6 +6532,7 @@ end
 
 function RX.questsStartFarm(target, now)
     local Q = S.quests
+    if RX.castBusy() then return false end
     if not ROWS[target] then return false end
     Q.collectKey = nil
     S.collect.pending = nil
@@ -6381,8 +6566,10 @@ end
 
 function RX.questsStartCollect(t, now)
     local Q = S.quests
+    if RX.castBusy() then return false end
     local key = tostring(t.target or "")
     if not RX.collectCfg.items[key] then return false end
+    RX.questsCombatOff()
     Q.mode = "collect"
     Q.collectKey = key
     Q.farmTarget = nil
@@ -6424,6 +6611,8 @@ end
 
 function RX.questsStopActions()
     local Q = S.quests
+    if RX.castBusy() then return end
+    RX.questsCombatOff()
     if S.running then
         setRunning(false)
         pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
@@ -6657,7 +6846,49 @@ end
 function RX.setQuestsAuto(v)
     local Q = S.quests
     v = v == true
-    if Q.complete == v then return end
+    if v then
+        if Q.startPending then return end
+        if RX.castBusy() then
+            Q.startPending = true
+            Q.message = "starting after cast"
+            S.weapon.auto = false
+            S.weapon.next = 0
+            pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(false) end end)
+            RX.questsUpdateStatus()
+            return
+        end
+    else
+        if Q.startPending then
+            Q.startPending = false
+            Q.message = ""
+            pcall(function()
+                S.quests.silent = true
+                if ui.questsAutoToggle then ui.questsAutoToggle:SetValue(false) end
+                S.quests.silent = false
+            end)
+            RX.questsUpdateStatus()
+            return
+        end
+        if RX.castBusy() then
+            if Q.complete then
+                Q.complete = false
+                Q.stopPending = true
+                Q.forceFetch = false
+                Q.message = "stopping after cast"
+                S.weapon.auto = false
+                S.weapon.next = 0
+                pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(false) end end)
+                pcall(function()
+                    S.quests.silent = true
+                    if ui.questsAutoToggle then ui.questsAutoToggle:SetValue(false) end
+                    S.quests.silent = false
+                end)
+                RX.questsUpdateStatus()
+            end
+            return
+        end
+    end
+    if Q.complete == v and not (not v and (Q.stopPending or Q.snapshot ~= nil)) then return end
     if v then
         Q.complete = true
         Q.forceFetch = true
@@ -6719,6 +6950,8 @@ function RX.setQuestsAuto(v)
         pcall(updateLabels)
     else
         Q.complete = false
+        Q.stopPending = false
+        Q.castWait = false
         Q.forceFetch = false
         if S.collect.message == "Auto Complete is on" then S.collect.message = "" end
         Q.task = nil
@@ -6794,7 +7027,38 @@ end
 
 function RX.questsAutoTick()
     local Q = S.quests
+    if Q.startPending then
+        if RX.castBusy() then
+            if os.clock() >= (Q.uiNext or 0) then Q.uiNext = os.clock() + 0.5; RX.questsUpdateStatus() end
+            return
+        end
+        Q.startPending = false
+        RX.setQuestsAuto(true)
+        return
+    end
+    if Q.stopPending then
+        if RX.castBusy() then
+            if os.clock() >= (Q.uiNext or 0) then Q.uiNext = os.clock() + 0.5; RX.questsUpdateStatus() end
+            return
+        end
+        Q.stopPending = false
+        RX.setQuestsAuto(false)
+        return
+    end
     if not Q.complete or not S.alive then return end
+    if RX.castBusy() then
+        local nowCast = os.clock()
+        Q.castWait = true
+        Q.message = "waiting cast"
+        if nowCast >= (Q.uiNext or 0) then Q.uiNext = nowCast + 0.5; RX.questsUpdateStatus() end
+        return
+    end
+    if Q.castWait then
+        Q.castWait = false
+        Q.forceFetch = true
+        Q.dataNext = 0
+        Q.cNext = 0
+    end
     local now = os.clock()
     if Q.forceFetch or now >= (Q.dataNext or 0) then
         Q.forceFetch = false
