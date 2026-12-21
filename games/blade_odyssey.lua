@@ -37,18 +37,30 @@ unloadPrevious()
 task.wait(3)
 
 --// ===================== LOADS THE FRUTUOSO HUB =====================
-local LIB_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"
-local librarySource
-do
-    local okGet, fetched = pcall(function() return game:HttpGet(LIB_URL .. "?t=" .. os.time()) end)
-    if okGet and type(fetched) == "string" and #fetched > 10000 and not fetched:find("^404") then
-        librarySource = fetched
-    elseif typeof(readfile) == "function" then
-        local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/Library.lua") end)
-        if okRead and type(localSource) == "string" and #localSource > 1000 then librarySource = localSource end
+-- Library/UIKit vem primeiro do worker /dl (KV + cache de borda) e cai para
+-- o GitHub raw / copia local se o worker falhar (evita depender so do GitHub).
+local WORKER_BASE = "https://frutuoso-keys.frutuosohub.workers.dev"
+local function fetchRemoteSource(urls, minBytes)
+    for _, url in ipairs(urls or {}) do
+        local sep = url:find("?") and "&" or "?"
+        local okGet, fetched = pcall(function() return game:HttpGet(url .. sep .. "t=" .. os.time()) end)
+        if okGet and type(fetched) == "string" and #fetched > minBytes and not fetched:find("^404") then
+            return fetched
+        end
     end
-    assert(librarySource, "[Frutuoso HUB] failed to load the Library")
+    return nil
 end
+
+local LIB_URLS = {
+    WORKER_BASE .. "/dl/Library.lua",
+    "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua",
+}
+local librarySource = fetchRemoteSource(LIB_URLS, 10000)
+if not librarySource and typeof(readfile) == "function" then
+    local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/Library.lua") end)
+    if okRead and type(localSource) == "string" and #localSource > 1000 then librarySource = localSource end
+end
+assert(librarySource, "[Frutuoso HUB] failed to load the Library")
 local libFn, libErr = loadstring(librarySource, "=FrutuosoHUB")
 assert(libFn, "Failed to compile Frutuoso HUB: " .. tostring(libErr))
 local Library = libFn()
@@ -56,13 +68,13 @@ assert(Library and Library.CreateWindow, "Frutuoso HUB did not load")
 local Scheme = Library.Scheme
 
 --// ===================== UI KIT (UIKit.luau) =====================
-local UIKIT_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/UIKit.luau"
+local UIKIT_URLS = {
+    WORKER_BASE .. "/dl/games/ui_kit.lua",
+    "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/UIKit.luau",
+}
 local function loadUIKit()
-    local source
-    local okGet, fetched = pcall(function() return game:HttpGet(UIKIT_URL .. "?t=" .. os.time()) end)
-    if okGet and type(fetched) == "string" and #fetched > 1000 and not fetched:find("^404") then
-        source = fetched
-    elseif typeof(readfile) == "function" then
+    local source = fetchRemoteSource(UIKIT_URLS, 1000)
+    if not source and typeof(readfile) == "function" then
         local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/UIKit.luau") end)
         if okRead and type(localSource) == "string" and #localSource > 1000 then source = localSource end
     end
