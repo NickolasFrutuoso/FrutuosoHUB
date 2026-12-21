@@ -23,7 +23,7 @@ local Library = getgenv().FrutuosoGetLibrary()
 Direto (teste ou script standalone):
 
 ```lua
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"))()
+local Library = loadstring(game:HttpGet("https://frutuoso-keys.frutuosohub.workers.dev/dl/Library.lua"))()
 -- ou local, no workspace do Real:
 local Library = loadstring(readfile("FrutuosoHUB/Library.lua"), "=FrutuosoHUB")()
 ```
@@ -51,15 +51,15 @@ Window:AddHomeTab({
     GameName = "Blade Odyssey",
     Creator = "TaleSun Studios",
     Links = {
-        { Title = "Community", Url = "discord.gg/ePd7VcXYX", Icon = "message-circle" },
+        { Title = "Community", Url = "discord.gg/SPzDNe39p8", Icon = "message-circle" },
     },
 })
 
 -- Aba oculta (aberta pelo botão Discord da sidebar/rodapé)
 Window:AddDiscordTab({
     Title = "Frutuoso",
-    Invite = "discord.gg/ePd7VcXYX",
-    Website = "github.com/NickolasFrutuoso/FrutuosoHUB",
+    Invite = "discord.gg/SPzDNe39p8",
+    Website = "https://frutuoso-hub.pages.dev/",
     Description = "Updates, support and new releases all land in the server first.",
 })
 

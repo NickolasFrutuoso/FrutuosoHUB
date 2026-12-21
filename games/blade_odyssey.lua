@@ -33,6 +33,9 @@ local function unloadPrevious()
 end
 unloadPrevious()
 
+-- Delay silencioso de 3 s antes de abrir (sem tela de loading / sem UI)
+task.wait(3)
+
 --// ===================== LOADS THE FRUTUOSO HUB =====================
 local LIB_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"
 local librarySource
@@ -1382,7 +1385,7 @@ Window:AddHomeTab({
     Creator = "TaleSun Studios",
     Links = {
         { Title = "Community", Url = "discord.gg/SPzDNe39p8", Icon = "message-circle" },
-        { Title = "Website", Url = "https://encurtarlink.com.br/MsI", Icon = "globe" },
+        { Title = "Website", Url = "https://frutuoso-hub.pages.dev/", Icon = "globe" },
     },
 })
 
@@ -1390,7 +1393,7 @@ Window:AddHomeTab({
 Window:AddDiscordTab({
     Title = "Frutuoso",
     Invite = "discord.gg/SPzDNe39p8",
-    Website = "https://encurtarlink.com.br/MsI",
+    Website = "https://frutuoso-hub.pages.dev/",
     Description = "Updates, support and new releases all land in the server first.",
 })
 
