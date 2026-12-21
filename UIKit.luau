@@ -1415,7 +1415,8 @@ function UIKit.new(Library)
         }))
         frame:SetAttribute("_UIKit", "Caption")
         comp.Frame = frame
-        track(comp, divider(frame, UDim2.new(0, 0, 0, 0), true))
+        -- sem divisor no topo: evita barra dupla quando o Caption segue uma Row
+        -- (a Row ja desenha o divisor dela) e barra acima do primeiro Caption
         local textLabel = track(comp, label(frame, str(text), SIZE_CAPTION, {
             ThemeColor = "MutedColor",
             Position = UDim2.fromOffset(0, 8),

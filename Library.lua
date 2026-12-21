@@ -20770,7 +20770,7 @@ local function FrutuosoDecorateWindow(W)
                 end
                 task.spawn(function()
                     local t0 = os.clock()
-                    while os.clock() - t0 < 5 and BrandImage.Parent do
+                    while os.clock() - t0 < 20 and BrandImage.Parent do
                         if BrandImage.IsLoaded then
                             return
                         end

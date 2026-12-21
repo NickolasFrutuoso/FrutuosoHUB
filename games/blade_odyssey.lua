@@ -89,9 +89,9 @@ end
 local function inv(remote, ...)
     if not remote then return false, "missing remote" end
     local args, n = { ... }, select("#", ...)
-    local ok, res = pcall(function() return remote:InvokeServer(table.unpack(args, 1, n)) end)
-    if ok then return true, res end
-    return false, res
+    local packed = table.pack(pcall(function() return remote:InvokeServer(table.unpack(args, 1, n)) end))
+    if packed[1] then return true, packed[2], packed[3], packed[4] end
+    return false, packed[2]
 end
 local function fire(remote, ...)
     if not remote then return false end
@@ -265,8 +265,8 @@ local S = {
 }
 
 local ROWS = {}
-local FARM_TARGET_LABELS = {}   -- nome do mob/boss -> rotulo do dropdown ("Nome · Lv. N")
-local FARM_TARGET_NAMES = {}    -- rotulo -> nome
+local FARM_MOB_LABELS, FARM_MOB_NAMES = {}, {}     -- dropdown "Mobs": nome->rotulo / rotulo->nome
+local FARM_BOSS_LABELS, FARM_BOSS_NAMES = {}, {}  -- dropdown "Bosses"
 local MOB_NAMES, BOSS_NAMES = {}, {}
 local ui = {}
 local selectTarget, toggleTarget, updateLabels, releaseMotion, setRunning, refreshRows, rebuildCatalog, setBountyAuto
@@ -699,15 +699,18 @@ end
 
 --// ===================== FARM: SELECTION / LOOP =====================
 local function refreshRows()
-    -- A selecao de mobs/bosses vive num dropdown multi-select dentro de Auto Farm.
-    if ui.farmTargetsDropdown then
-        local chosen = {}
+    -- A selecao vive em dois dropdowns multi-select dentro de Auto Farm: Mobs e Bosses.
+    if ui.farmMobsDropdown or ui.farmBossesDropdown then
+        local mobChosen, bossChosen = {}, {}
         for name in pairs(S.selected or {}) do
-            local label = FARM_TARGET_LABELS[name]
-            if label then chosen[label] = true end
+            local ml = FARM_MOB_LABELS[name]
+            if ml then mobChosen[ml] = true end
+            local bl = FARM_BOSS_LABELS[name]
+            if bl then bossChosen[bl] = true end
         end
         S.farmTargetsSilent = true
-        pcall(function() ui.farmTargetsDropdown:SetValue(chosen) end)
+        if ui.farmMobsDropdown then pcall(function() ui.farmMobsDropdown:SetValue(mobChosen) end) end
+        if ui.farmBossesDropdown then pcall(function() ui.farmBossesDropdown:SetValue(bossChosen) end) end
         S.farmTargetsSilent = false
     end
 end
@@ -1619,67 +1622,79 @@ end
 
 --// ===================== FARM TAB =====================
 local FarmTab = Window:AddTab("Farm", "crosshair")
--- catalogo de alvos (mobs + bosses) para o dropdown de Auto Farm
+-- catalogos separados: um dropdown para Mobs e outro para Bosses (dentro de Auto Farm)
+local farmMobChoices, farmBossChoices = {}, {}
 do
-    local function addRow(item)
+    local function addRow(item, labels, names, choices, seen)
         if not item or not item.name then return end
         if not ROWS[item.name] then ROWS[item.name] = { level = item.level } end
-        if not FARM_TARGET_LABELS[item.name] then
+        if not labels[item.name] and not seen[item.name] then
             local label = tostring(item.name) .. " · Lv. " .. tostring(item.level)
-            FARM_TARGET_NAMES[label] = item.name
-            FARM_TARGET_LABELS[item.name] = label
+            names[label] = item.name
+            labels[item.name] = label
+            seen[item.name] = true
+            choices[#choices + 1] = label
         end
     end
-    for _, item in ipairs(MOBS) do addRow(item) end
-    for _, item in ipairs(BOSSES) do addRow(item) end
+    local seenMob, seenBoss = {}, {}
+    for _, item in ipairs(MOBS) do addRow(item, FARM_MOB_LABELS, FARM_MOB_NAMES, farmMobChoices, seenMob) end
+    for _, item in ipairs(BOSSES) do addRow(item, FARM_BOSS_LABELS, FARM_BOSS_NAMES, farmBossChoices, seenBoss) end
+    if #farmMobChoices == 0 then farmMobChoices = { "—" } end
+    if #farmBossChoices == 0 then farmBossChoices = { "—" } end
 end
-local farmTargetChoices = {}
-do
-    local seenLabel = {}
-    for _, item in ipairs(MOBS) do
-        local label = FARM_TARGET_LABELS[item.name]
-        if label and not seenLabel[label] then seenLabel[label] = true; farmTargetChoices[#farmTargetChoices + 1] = label end
+
+local function applyFarmTargetSelection()
+    if S.farmTargetsSilent then return end
+    local sel = {}
+    local function collect(dd, nameMap)
+        if not dd then return end
+        local ok, v = pcall(function()
+            if type(dd.GetValue) == "function" then return dd:GetValue() end
+            return dd.Value
+        end)
+        if ok and type(v) == "table" then
+            for label in pairs(v) do
+                local nm = nameMap[tostring(label)]
+                if nm and ROWS[nm] then sel[nm] = true end
+            end
+        end
     end
-    for _, item in ipairs(BOSSES) do
-        local label = FARM_TARGET_LABELS[item.name]
-        if label and not seenLabel[label] then seenLabel[label] = true; farmTargetChoices[#farmTargetChoices + 1] = label end
+    collect(ui.farmMobsDropdown, FARM_MOB_NAMES)
+    collect(ui.farmBossesDropdown, FARM_BOSS_NAMES)
+    S.bounty.autoSet = false
+    S.selected = sel
+    releaseMotion()
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    if next(S.selected) == nil then
+        if S.running then setRunning(false); pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end) end
+        S.selectedTarget = nil
+        S.status = "Select a target"
+        S.reason = ""
+    else
+        resetFarmProgress()
+        if not S.selectedTarget or not S.selected[S.selectedTarget] then S.selectedTarget = nil end
+        S.status = S.running and "Searching target" or "Ready"
+        S.reason = ""
     end
-    if #farmTargetChoices == 0 then farmTargetChoices = { "—" } end
+    pcall(updateLabels)
 end
 
 local FarmBox = UI:ControlBox(FarmTab, "Left", "Auto Farm", "crosshair")
-ui.farmTargetsDropdown = FarmBox:AddDropdown("FarmTargets", {
-    Text = "Targets",
-    Values = farmTargetChoices,
+ui.farmMobsDropdown = FarmBox:AddDropdown("FarmMobs", {
+    Text = "Mobs",
+    Values = farmMobChoices,
     Multi = true,
     Searchable = true,
-    Callback = function(v)
-        if S.farmTargetsSilent then return end
-        S.bounty.autoSet = false
-        S.selected = {}
-        if type(v) == "table" then
-            for label in pairs(v) do
-                local nm = FARM_TARGET_NAMES[tostring(label)]
-                if nm and ROWS[nm] then S.selected[nm] = true end
-            end
-        end
-        releaseMotion()
-        S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
-        S.travel = nil
-        S.tried = {}
-        if next(S.selected) == nil then
-            if S.running then setRunning(false); pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end) end
-            S.selectedTarget = nil
-            S.status = "Select a target"
-            S.reason = ""
-        else
-            resetFarmProgress()
-            if not S.selectedTarget or not S.selected[S.selectedTarget] then S.selectedTarget = nil end
-            S.status = S.running and "Searching target" or "Ready"
-            S.reason = ""
-        end
-        pcall(updateLabels)
-    end,
+    Callback = function() applyFarmTargetSelection() end,
+})
+ui.farmBossesDropdown = FarmBox:AddDropdown("FarmBosses", {
+    Text = "Bosses",
+    Values = farmBossChoices,
+    Multi = true,
+    Searchable = true,
+    Callback = function() applyFarmTargetSelection() end,
 })
 ui.farmToggle = FarmBox:AddToggle("FarmEnabled", {
     Text = "Auto Farm",
@@ -2102,51 +2117,42 @@ ui.relicTargetDropdown = RelicBox:AddDropdown("RelicTarget", {
     end,
 })
 
-local RelicDealerCtl = UI:ControlBox(RelicTab, "Left", "Void Dealer", "skull")
-ui.relicButtons = UI.ButtonRow(RelicDealerCtl, {
-    {
-        Text = "Refresh",
-        Func = function()
-            local ok, d = inv(Remotes.VoidDealerRequest, "Get")
-            if ok and type(d) == "table" then
-                S.relic.data = d
-                S.relic.next = 0
-                S.relicFarm.next = 0
-            end
-        end,
-    },
-    {
-        Text = "Open Relics",
-        Func = function()
-            local ok, d = inv(Remotes.VoidDealerRequest, "Get")
-            if not (ok and type(d) == "table") then return end
-            local opened = 0
-            for _, r in ipairs(d.Relics or {}) do
-                local name = r.Item or r.Name
-                local prog, need = tonumber(r.Progress) or 0, tonumber(r.Need or r.Required or r.Max or r.Points)
-                local ready = r.Ready == true or (need and prog >= need)
-                if name and ready then
-                    local okO = inv(Remotes.VoidDealerRequest, "Open", name)
-                    if okO then opened += 1 end
-                end
-            end
-            S.relic.message = "opened " .. opened .. " relic(s)"
-        end,
-    },
-})
+local function relicVoidRefresh()
+    local ok, d = inv(Remotes.VoidDealerRequest, "Get")
+    if ok and type(d) == "table" then
+        S.relic.data = d
+        S.relic.next = 0
+        S.relicFarm.next = 0
+    end
+end
+local function relicVoidOpen()
+    local ok, d = inv(Remotes.VoidDealerRequest, "Get")
+    if not (ok and type(d) == "table") then return end
+    local opened = 0
+    for _, r in ipairs(d.Relics or {}) do
+        local name = r.Item or r.Name
+        local prog, need = tonumber(r.Progress) or 0, tonumber(r.Need or r.Required or r.Max or r.Points)
+        local ready = r.Ready == true or (need and prog >= need)
+        if name and ready then
+            local okO = inv(Remotes.VoidDealerRequest, "Open", name)
+            if okO then opened += 1 end
+        end
+    end
+    S.relic.message = "opened " .. opened .. " relic(s)"
+end
+RelicBox:AddButton({ Text = "Open Relics", Func = relicVoidOpen })
 
---// Relics status (somente leitura)
-local RelicStatus = UI:StatusBox(RelicTab, "Right", "Status", "activity")
-ui.relicFarmCaption = UI.Caption(RelicStatus, "Relic Farm")
+--// Relics status: Status Relic (card/rows) + Status Void (stock + Refresh)
+local RelicStatus = UI:StatusBox(RelicTab, "Right", "Status Relic", "activity")
 ui.relicCard = UI.ProgressCard(RelicStatus, { Title = "Relic", Right = "—", Progress = 0 })
 ui.relicActiveRow = UI.Row(RelicStatus, { Label = "Active", Value = "—" })
 ui.relicOpenedRow = UI.Row(RelicStatus, { Label = "Opened", Value = "0" })
 ui.relicStatusRow = UI.Row(RelicStatus, { Label = "Status", Right = "Badge", Value = "idle", Tone = "Neutral" })
-ui.dealerCaption = UI.Caption(RelicStatus, "Void Dealer")
-ui.relicTracesRow = UI.Row(RelicStatus, { Label = "Traces", Value = "—", Tone = "Gold" })
-ui.relicRotationBadge = UI.Row(RelicStatus, { Label = "Rotation", Right = "Badge", Value = "—", Tone = "Neutral" })
-ui.relicStockCaption = UI.Caption(RelicStatus, "Stock")
-ui.relicStockList = UI.ValueList(RelicStatus, { Empty = "No stock" })
+ui.relicTracesRow = UI.Row(RelicStatus, { Label = "Traces", Value = "—", Tone = "Gold", Last = true })
+
+local VoidStatus = UI:StatusBox(RelicTab, "Right", "Status Void", "activity")
+ui.relicStockList = UI.ValueList(VoidStatus, { Empty = "No stock" })
+ui.relicRefreshBtn = UI.ButtonRow(VoidStatus, { { Text = "Refresh", Func = relicVoidRefresh } })
 
 --// ===================== BOSS RUSH TAB =====================
 function RX.merchantInfo(mname)
@@ -2478,6 +2484,125 @@ ui.npcDropdown = NpcsBox:AddDropdown("NpcSelect", {
     Searchable = true,
 })
 
+local NPC_ISLAND_FALLBACK = {
+    ["Trait Altar"] = "Red Valley",
+    ["Void Dealer"] = "Neon Oasis",
+    ["Void Artisan"] = "Neon Oasis",
+    ["Blacksmith"] = "Red Valley",
+}
+local function npcPartPos(want)
+    local I = workspace:FindFirstChild("Interactables")
+    local function partOf(model)
+        if not model then return nil end
+        return model:FindFirstChildWhichIsA("BasePart", true)
+    end
+    if want:find(" %(Merchant%)$") then
+        local name = want:gsub(" %(Merchant%)$", "")
+        local mer = I and I:FindFirstChild("Merchants")
+        if mer then
+            for _, m in ipairs(mer:GetChildren()) do
+                if m.Name == name then
+                    local p = partOf(m)
+                    if p then return p.Position end
+                end
+            end
+        end
+        return nil
+    end
+    local m = I and I:FindFirstChild(want)
+    local p = partOf(m)
+    if p then return p.Position end
+    local E = workspace:FindFirstChild("Environment")
+    if E then
+        for _, isl in ipairs(E:GetChildren()) do
+            local om = isl:FindFirstChild(want, true)
+            local op = partOf(om)
+            if op then return op.Position end
+        end
+    end
+    return nil
+end
+local function islandOfNpc(want)
+    local name = want:gsub(" %(Merchant%)$", "")
+    local E = workspace:FindFirstChild("Environment")
+    if E then
+        for _, isl in ipairs(E:GetChildren()) do
+            if isl:FindFirstChild(name, true) then return isl.Name end
+        end
+    end
+    return NPC_ISLAND_FALLBACK[name]
+end
+local function npcPortalName(island)
+    local portals = workspace:FindFirstChild("Portals")
+    local p = portals and portals:FindFirstChild(island)
+    if p then return tostring(p:GetAttribute("PortalName") or p.Name) end
+    return island
+end
+local function npcTeleportTo(pos)
+    local _, _, root = body()
+    if not root then return false end
+    local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+    if flat.Magnitude < 0.5 then flat = Vector3.new(3, 0, 0) end
+    flat = flat.Unit * 5
+    return simpleTeleport(Vector3.new(pos.X + flat.X, pos.Y + 4, pos.Z + flat.Z), pos)
+end
+local function setNpcStatus(text)
+    S.npcMessage = tostring(text or "")
+end
+local function goToNpc(want)
+    want = tostring(want or "")
+    if want == "" or want == "—" then return end
+    local pos = npcPartPos(want)
+    if pos then
+        npcTeleportTo(pos)
+        setNpcStatus("going to " .. want)
+        return
+    end
+    local island = islandOfNpc(want)
+    if island then
+        setNpcStatus("traveling to " .. island .. " for " .. want)
+        fire(Remotes.RequestTeleport, npcPortalName(island))
+        local t0 = os.clock()
+        while os.clock() - t0 < 12 and S.alive do
+            task.wait(0.3)
+            pos = npcPartPos(want)
+            if pos then
+                npcTeleportTo(pos)
+                setNpcStatus("went to " .. want .. " (" .. island .. ")")
+                return
+            end
+        end
+        setNpcStatus(want .. " did not load on " .. island)
+        return
+    end
+    for _, pl in ipairs(portalList()) do
+        setNpcStatus("searching " .. want .. " on " .. pl.name)
+        fire(Remotes.RequestTeleport, pl.portalName)
+        local t0 = os.clock()
+        while os.clock() - t0 < 2.5 and S.alive do
+            task.wait(0.25)
+            pos = npcPartPos(want)
+            if pos then
+                npcTeleportTo(pos)
+                setNpcStatus("went to " .. want .. " (" .. pl.name .. ")")
+                return
+            end
+        end
+    end
+    setNpcStatus(want .. " not found on any unlocked island")
+end
+goToNpcFn = goToNpc
+NpcsBox:AddButton({
+    Text = "Teleport",
+    Func = function()
+        local want = tostring(dropdownValue(ui.npcDropdown, npcNames[1]) or npcNames[1])
+        task.spawn(function()
+            local ok, err = pcall(goToNpc, want)
+            if not ok then setNpcStatus("failed: " .. tostring(err):sub(1, 60)) end
+        end)
+    end,
+})
+
 --// ===================== PLAYER TAB =====================
 local PlayerTab = Window:AddTab("Player", "activity")
 local EspBox = UI:ControlBox(PlayerTab, "Left", "ESP & Utilities", "monitor")
@@ -2757,6 +2882,15 @@ setBountyAuto = function(v)
     S.bounty.next = 0
     if not v then
         S.bounty.activeKey = nil
+        if S.bounty.boardPause then
+            local was = S.bounty.boardWasRunning
+            S.bounty.boardPause = nil
+            S.bounty.boardWasRunning = nil
+            if was and hasSelection() and not S.running then
+                setRunning(true)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+            end
+        end
         if S.bounty.autoSet then
             S.bounty.autoSet = false
             releaseMotion()
@@ -2828,6 +2962,8 @@ local function bountyTick()
                         pcall(updateLabels)
                     end
                     if not S.running then
+                        S.bounty.boardPause = nil
+                        S.bounty.boardWasRunning = nil
                         setRunning(true)
                         pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
                     end
@@ -2839,12 +2975,16 @@ local function bountyTick()
                     S.bounty.autoSet = true
                     selectTarget(mob, true)
                     if not S.running then
+                        S.bounty.boardPause = nil
+                        S.bounty.boardWasRunning = nil
                         setRunning(true)
                         pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
                     end
                 elseif S.selected[mob] then
                     -- the user already selected this mob: just keep the farm running
                     if not S.running then
+                        S.bounty.boardPause = nil
+                        S.bounty.boardWasRunning = nil
                         setRunning(true)
                         pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
                     end
@@ -2873,13 +3013,51 @@ local function bountyTick()
             end
         end
         if bestIdx then
-            local okA, resA = inv(Remotes.BountyRequest, "Accept", bestIdx)
-            if type(resA) == "string" then
-                S.bounty.lastMsg = resA
-                if resA:lower():find("far") then S.bounty.next = os.clock() + 8 end
+            -- Aceitar bounty exige estar junto ao board (Mushroom Village): viaja primeiro.
+            if currentIslandName() ~= "Mushroom Village" then
+                if not S.bounty.boardPause then
+                    S.bounty.boardPause = true
+                    S.bounty.boardWasRunning = S.running
+                    if S.running then
+                        setRunning(false)
+                        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+                    end
+                end
+                fire(Remotes.RequestTeleport, "Mushroom Village")
+                S.bounty.lastMsg = "going to Bounty Board"
+                S.bounty.next = os.clock() + 3.0
             else
-                S.bounty.lastMsg = ""
-                if okA then S.bounty.next = os.clock() + 1.5 end
+                local okA, resA, errA = inv(Remotes.BountyRequest, "Accept", bestIdx)
+                if okA and resA == true then
+                    S.bounty.lastMsg = ""
+                    S.bounty.next = os.clock() + 1.2
+                else
+                    local code = type(errA) == "string" and errA or ""
+                    if code:lower():find("far") then
+                        if not S.bounty.boardPause then
+                            S.bounty.boardPause = true
+                            S.bounty.boardWasRunning = S.running
+                            if S.running then
+                                setRunning(false)
+                                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+                            end
+                        end
+                        fire(Remotes.RequestTeleport, "Mushroom Village")
+                        S.bounty.lastMsg = "traveling to Bounty Board"
+                        S.bounty.next = os.clock() + 3.0
+                    else
+                        S.bounty.lastMsg = code ~= "" and code or "accept failed"
+                        S.bounty.next = os.clock() + (code == "Cooldown" and 5 or 2)
+                    end
+                end
+            end
+        elseif S.bounty.boardPause then
+            local was = S.bounty.boardWasRunning
+            S.bounty.boardPause = nil
+            S.bounty.boardWasRunning = nil
+            if was and hasSelection() and not S.running then
+                setRunning(true)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
             end
         end
     end

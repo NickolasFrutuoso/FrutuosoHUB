@@ -70,6 +70,7 @@ Cada aba tem **duas colunas**: controles à esquerda, status à direita.
 
 - **Groupbox de CONTROLES** -> `UI:ControlBox(tab, side, title, icon)`: só componentes nativos da Library (`AddToggle`, `AddDropdown`, `AddSlider`, `AddButton`, `AddKeyPicker`) e `ButtonRow`. Nenhum `Row`, `Tiles`, `ProgressCard`, `ValueList`, `Chips`, `Badge`, `Caption` ou `Footer`.
 - **Groupbox de STATUS** -> `UI:StatusBox(tab, side, title, icon)`: só componentes do kit (somente leitura). Nenhum `Toggle`, `Dropdown`, `Slider` ou botão.
+  - Exceção pedida pelo layout: `Status Void` (aba Relics) leva um `ButtonRow` com **Refresh** como último elemento, abaixo do stock.
 - Textos soltos de estado ("Status: ...") vão para o Status como `Row` ou `Badge`; dados do jogo (níveis de upgrade, estoque do merchant, pity) são chips/valores de Status; a seleção do jogador fica no dropdown (Controle).
 - Ordem dentro do Status: (1) números-chave em `Tiles`, (2) `ProgressCard`, (3) `Row`s, (4) `ValueList` ou `Chips`, (5) `Footer`. Sem repetir o mesmo dado em dois componentes.
 - Aba com várias funções independentes: um `Status` com seções separadas por `Caption`; se passar de ~10 elementos, divida em dois groupboxes de Status com título próprio (ex.: `"Status · Boss Rush"`, `"Status · Loja"`).
