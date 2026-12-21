@@ -81,11 +81,17 @@ local S = {
     autoToss = true,
     autoLift = false,
     autoCollect = true,
+    autoTwoX = true,
     autoHatch = true,
     autoEquipBest = false,
     autoFreeEgg = false,
     autoRebirth = false,
+    autoSell = true,
+    autoUpgrade = true,
+    autoTrail = false,
     autoDaily = false,
+    autoQuest = true,
+    autoAdvent = true,
     autoIndex = false,
     autoVip = false,
     antiAfk = true,
@@ -94,6 +100,21 @@ local S = {
     message = "",
     mode = "idle",
     clicks = 0,
+    boosts = 0,
+    soldPets = 0,
+    upgrades = 0,
+    lastBubble = nil,
+    lastSell = 0,
+    lastUpgrade = 0,
+    lastTrail = 0,
+    lastAdvent = 0,
+    lastQuest = 0,
+    lastUpgradeFire = 0,
+    lastTrailFire = 0,
+    lastAdventFire = 0,
+    lastQuestFire = 0,
+    lastSellFire = 0,
+    lastBubbleAt = 0,
     tosses0 = 0,
     hatched0 = 0,
     lastTossAt = 0,
@@ -116,7 +137,7 @@ local S = {
     twist = nil,
 }
 
-local PREF_KEYS = { "autoToss", "autoLift", "autoCollect", "autoHatch", "autoEquipBest", "autoFreeEgg", "autoRebirth", "autoDaily", "autoIndex", "autoVip", "antiAfk", "tossDelay" }
+local PREF_KEYS = { "autoToss", "autoLift", "autoCollect", "autoTwoX", "autoHatch", "autoEquipBest", "autoFreeEgg", "autoRebirth", "autoSell", "autoUpgrade", "autoTrail", "autoDaily", "autoQuest", "autoAdvent", "autoIndex", "autoVip", "antiAfk", "tossDelay" }
 
 local RX = {}
 local ui = {}
@@ -187,6 +208,18 @@ RX.mod = function()
     if not S.M.Config then
         local okC, cf = pcall(require, RS:FindFirstChild("Shared"):FindFirstChild("Config"))
         if okC then S.M.Config = cf end
+    end
+    if not S.M.SellPlan then
+        local okP, sp = pcall(require, RS.Shared:FindFirstChild("SellPlan"))
+        if okP then S.M.SellPlan = sp end
+    end
+    if not S.M.Trails then
+        local okTr, tr = pcall(require, RS.Shared:FindFirstChild("Trails"))
+        if okTr then S.M.Trails = tr end
+    end
+    if not S.M.Quests then
+        local okQ, qs = pcall(require, RS.Shared:FindFirstChild("Quests"))
+        if okQ then S.M.Quests = qs end
     end
     return S.M
 end
@@ -435,6 +468,149 @@ RX.claimTick = function()
     end
 end
 
+--// ===================== 2X BUBBLE / AUTO SELL / AUTO UPGRADE / TRAIL / ADVENT / QUESTS =====================
+-- Botao 2x da Curl: o servidor marca o id em Player.CurlBubble e o cliente
+-- responde Act("curlBoost", id) quando o jogador clica no balao.
+RX.boostTick = function()
+    if not P:GetAttribute("Benching") then
+        S.lastBubble = nil
+        return
+    end
+    if not S.autoTwoX then return end
+    local id = P:GetAttribute("CurlBubble")
+    if id and id ~= 0 and id ~= S.lastBubble then
+        S.lastBubble = id
+        RX.act("curlBoost", id)
+        S.boosts = S.boosts + 1
+        RX.notify("2x boost")
+    end
+end
+
+-- Auto Sell: usa o proprio SellPlan do jogo (protege os melhores da pen,
+-- vende os extras/duplicados) e dispara Act("sellMany", {ids, lines}).
+RX.sellTick = function()
+    if not S.autoSell then return end
+    local M = RX.mod()
+    local State, SP = M.State, M.SellPlan
+    if not State or not SP or not State.data then return end
+    if os.clock() - S.lastSell < 3 then return end
+    S.lastSell = os.clock()
+    local ok, plan = pcall(SP.make, State.data, State.bagVeil, {}, nil)
+    if not ok or type(plan) ~= "table" then return end
+    local count = tonumber(plan.count) or 0
+    if count > 0 then
+        RX.act("sellMany", { ids = plan.ids, lines = plan.lines })
+        S.soldPets = S.soldPets + count
+        RX.notify("sold " .. tostring(count) .. " +$" .. tostring(math.floor(tonumber(plan.total) or 0)))
+    end
+end
+
+-- Auto Upgrade: melhoria do banco (Act("upgrade","Bench")) e o proximo slot
+-- da pen (Act("unlock")). As melhorias do menu (Size/Grip/Boost/Lamp/Luck) sao
+-- validadas pelo painel do jogo e ignoradas fora dele (testado).
+RX.upgradeTick = function()
+    if not S.autoUpgrade then return end
+    if os.clock() - S.lastUpgrade < 0.65 then return end
+    local M = RX.mod()
+    local C, State = M.Config, M.State
+    if not C or not State or not State.data then return end
+    local d = State.data
+    local cash = tonumber(d.Cash) or 0
+    -- "Bench" funciona por remote; Size/Grip/Boost/Lamp/Luck sao aceitos so pelo
+    -- painel do jogo (servidor ignora fora dele), entao o loop cobre o que funciona.
+    for _, key in ipairs({ "Bench" }) do
+        local u = C.Upgrades and C.Upgrades[key]
+        if u and u.cost then
+            local lvl = tonumber(d[key]) or 0
+            local ok, cost = pcall(u.cost, lvl)
+            if ok and type(cost) == "number" and cost > 0 and cash >= cost then
+                S.lastUpgrade = os.clock()
+                RX.act("upgrade", key)
+                S.upgrades = S.upgrades + 1
+                RX.notify("upgrade " .. key)
+                return
+            end
+        end
+    end
+    -- Pen: proximo slot
+    local slots = tonumber(d.Slots) or 0
+    if C.CASH_SLOTS and slots < C.CASH_SLOTS and C.slotCost then
+        local okc, cost = pcall(C.slotCost, slots + 1)
+        if okc and type(cost) == "number" and cash >= cost then
+            S.lastUpgrade = os.clock()
+            RX.act("unlock")
+            S.upgrades = S.upgrades + 1
+            RX.notify("pen slot " .. tostring(slots + 1))
+        end
+    end
+end
+
+-- Auto Trail: compra a proxima trail de cash (Trails.nextToBuy) e equipa a melhor.
+RX.trailTick = function()
+    if not S.autoTrail then return end
+    if os.clock() - S.lastTrail < 1.2 then return end
+    local M = RX.mod()
+    local Trails, State = M.Trails, M.State
+    if not Trails or not State or not State.data then return end
+    local d = State.data
+    local cash = tonumber(d.Cash) or 0
+    S.lastTrail = os.clock()
+    local okn, nextTrail = pcall(Trails.nextToBuy, d)
+    if okn and type(nextTrail) == "table" and nextTrail.id and tonumber(nextTrail.cost) and cash >= tonumber(nextTrail.cost) then
+        RX.act("trail", { id = nextTrail.id })
+        RX.notify("trail " .. tostring(nextTrail.name or nextTrail.id))
+        return
+    end
+    local okb, bestTrail = pcall(Trails.best, d)
+    local okw, worn = pcall(Trails.worn, d)
+    if okb and type(bestTrail) == "table" and bestTrail.id and (not okw or worn ~= bestTrail.id) then
+        local owns = false
+        if Trails.owns then local oko, o = pcall(Trails.owns, d, bestTrail.id) owns = oko and o == true end
+        if owns then RX.act("trail", { id = bestTrail.id }) end
+    end
+end
+
+-- Auto Advent (calendario de aventura): Act("advent") quando adventReady.
+RX.adventTick = function()
+    if not S.autoAdvent then return end
+    if os.clock() - S.lastAdvent < 2.5 then return end
+    local M = RX.mod()
+    local State = M.State
+    if not State then return end
+    S.lastAdvent = os.clock()
+    if State.adventReady then
+        RX.act("advent")
+        RX.notify("advent")
+    end
+end
+
+-- Auto Daily Quests: Act("dailyQuest", {cmd="claim", i, on, id}) para cada objetivo pronto.
+RX.questTick = function()
+    if not S.autoQuest then return end
+    if os.clock() - S.lastQuest < 1.5 then return end
+    local M = RX.mod()
+    local State, Q = M.State, M.Quests
+    if not State or not Q then return end
+    local q = State.data and State.data.DailyQuest
+    if type(q) ~= "table" or type(q.Ids) ~= "table" then return end
+    S.lastQuest = os.clock()
+    for i, id in pairs(q.Ids) do
+        local claimed = q.Claimed and q.Claimed[i]
+        if not claimed then
+            local ready = false
+            if Q.canClaim then
+                local ok, can = pcall(Q.canClaim, q, i)
+                ready = ok and can == true
+            end
+            if ready then
+                RX.act("dailyQuest", { cmd = "claim", i = i, on = q.On, id = id })
+                RX.notify("quest " .. tostring(id))
+                return
+            end
+        end
+    end
+end
+
 RX.redeemCode = function(code)
     code = tostring(code or ""):gsub("%s+", "")
     if code == "" then RX.notify("empty code"); return end
@@ -509,6 +685,11 @@ ui.autoCollectToggle = TossBox:AddToggle("AutoCollect", {
     Default = S.autoCollect,
     Callback = function(v) S.autoCollect = v == true; RX.savePrefs() end,
 })
+ui.autoTwoXToggle = TossBox:AddToggle("AutoTwoX", {
+    Text = "Auto 2X",
+    Default = S.autoTwoX,
+    Callback = function(v) S.autoTwoX = v == true; RX.savePrefs() end,
+})
 ui.tossDelaySlider = TossBox:AddSlider("TossDelay", {
     Text = "Delay",
     Default = 0.7,
@@ -540,6 +721,8 @@ ui.fBest = UI.Row(FarmStatus, { Label = "Best", Value = "—" })
 ui.fHatched = UI.Row(FarmStatus, { Label = "Hatched", Value = "0" })
 ui.fIncome = UI.Row(FarmStatus, { Label = "Income", Value = "—" })
 ui.fClicks = UI.Row(FarmStatus, { Label = "Clicks", Value = "0" })
+ui.fBoosts = UI.Row(FarmStatus, { Label = "2X boosts", Value = "0" })
+ui.fSold = UI.Row(FarmStatus, { Label = "Sold", Value = "0" })
 ui.fMessage = UI.Row(FarmStatus, { Label = "Message", Value = "—", Last = true })
 
 --// ===================== PETS TAB =====================
@@ -565,6 +748,11 @@ ui.autoRebirthToggle = PetsBox:AddToggle("AutoRebirth", {
     Default = S.autoRebirth,
     Callback = function(v) S.autoRebirth = v == true; RX.savePrefs() end,
 })
+ui.autoSellToggle = PetsBox:AddToggle("AutoSell", {
+    Text = "Auto Sell",
+    Default = S.autoSell,
+    Callback = function(v) S.autoSell = v == true; RX.savePrefs() end,
+})
 UI.ButtonRow(PetsBox, {
     { Text = "Equip Best", Func = function() RX.act("equipBest"); RX.notify("equip best") end },
     { Text = "Free Egg", Func = function() RX.goTo("freeegg"); task.wait(0.3); RX.act("freeEgg"); RX.notify("free egg") end },
@@ -583,6 +771,43 @@ ui.peDaily = UI.Row(PetsStatus, { Label = "Daily", Right = "Badge", Value = "—
 ui.peFree = UI.Row(PetsStatus, { Label = "Free Egg", Right = "Badge", Value = "—", Tone = "Neutral" })
 ui.peMessage = UI.Row(PetsStatus, { Label = "Message", Value = "—", Last = true })
 
+--// ===================== SHOP TAB =====================
+local ShopTab = Window:AddTab("Shop", "shopping-cart")
+local ShopBox = UI:ControlBox(ShopTab, "Left", "Shop", "shopping-cart")
+ui.autoUpgradeToggle = ShopBox:AddToggle("AutoUpgrade", {
+    Text = "Auto Upgrade",
+    Default = S.autoUpgrade,
+    Callback = function(v) S.autoUpgrade = v == true; RX.savePrefs() end,
+})
+ui.autoTrailToggle = ShopBox:AddToggle("AutoTrail", {
+    Text = "Auto Trail",
+    Default = S.autoTrail,
+    Callback = function(v) S.autoTrail = v == true; RX.savePrefs() end,
+})
+UI.ButtonRow(ShopBox, {
+    { Text = "Upgrade Now", Func = function() S.lastUpgrade = 0; RX.upgradeTick(); RX.notify("upgrade check") end },
+    { Text = "Buy Trail", Func = function() S.lastTrail = 0; RX.trailTick(); RX.notify("trail check") end },
+})
+UI.ButtonRow(ShopBox, {
+    { Text = "Unlock Pen", Func = function() RX.act("unlock"); RX.notify("unlock pen") end },
+    { Text = "Upgrade Bench", Func = function() RX.act("upgrade", "Bench"); RX.notify("upgrade bench") end },
+})
+
+local ShopStatus = UI:StatusBox(ShopTab, "Right", "Status", "activity")
+ui.sTiles = UI.Tiles(ShopStatus, {
+    Columns = 3,
+    Items = {
+        { Key = "cash", Label = "Cash", Value = "0" },
+        { Key = "slots", Label = "Pen", Value = "0" },
+        { Key = "upgrades", Label = "Bought", Value = "0" },
+    },
+})
+ui.sPower = UI.Row(ShopStatus, { Label = "Power", Value = "—" })
+ui.sBoost = UI.Row(ShopStatus, { Label = "Boost", Value = "—" })
+ui.sBench = UI.Row(ShopStatus, { Label = "Bench", Value = "—" })
+ui.sTrail = UI.Row(ShopStatus, { Label = "Trail", Value = "—" })
+ui.sMessage = UI.Row(ShopStatus, { Label = "Message", Value = "—", Last = true })
+
 --// ===================== REWARDS TAB =====================
 local RewardsTab = Window:AddTab("Rewards", "gift")
 local ClaimBox = UI:ControlBox(RewardsTab, "Left", "Claims", "gift")
@@ -600,6 +825,16 @@ ui.autoVipToggle = ClaimBox:AddToggle("AutoVip", {
     Text = "Auto VIP Claim",
     Default = S.autoVip,
     Callback = function(v) S.autoVip = v == true; RX.savePrefs() end,
+})
+ui.autoAdventToggle = ClaimBox:AddToggle("AutoAdvent", {
+    Text = "Auto Advent",
+    Default = S.autoAdvent,
+    Callback = function(v) S.autoAdvent = v == true; RX.savePrefs() end,
+})
+ui.autoQuestToggle = ClaimBox:AddToggle("AutoQuest", {
+    Text = "Auto Daily Quests",
+    Default = S.autoQuest,
+    Callback = function(v) S.autoQuest = v == true; RX.savePrefs() end,
 })
 UI.ButtonRow(ClaimBox, {
     { Text = "Daily", Func = function() RX.act("daily"); RX.notify("daily") end },
@@ -621,6 +856,7 @@ UI.ButtonRow(ClaimBox, {
 local RewardsStatus = UI:StatusBox(RewardsTab, "Right", "Status", "activity")
 ui.rDaily = UI.Row(RewardsStatus, { Label = "Daily Ready", Right = "Badge", Value = "no", Tone = "Neutral" })
 ui.rAdvent = UI.Row(RewardsStatus, { Label = "Advent", Right = "Badge", Value = "no", Tone = "Neutral" })
+ui.rQuest = UI.Row(RewardsStatus, { Label = "Daily Quests", Value = "—" })
 ui.rMessage = UI.Row(RewardsStatus, { Label = "Message", Value = "—", Last = true })
 
 --// ===================== PLAYER TAB =====================
@@ -818,7 +1054,27 @@ RX.refreshLabels = function()
     if ui.fHatched then ui.fHatched:SetValue(tostring(hatched)) end
     if ui.fIncome then ui.fIncome:SetValue(moneyRate) end
     if ui.fClicks then ui.fClicks:SetValue(tostring(S.clicks)) end
+    if ui.fBoosts then ui.fBoosts:SetValue(tostring(S.boosts)) end
+    if ui.fSold then ui.fSold:SetValue(tostring(S.soldPets)) end
     if ui.fMessage then ui.fMessage:SetValue(S.message ~= "" and S.message or "—") end
+
+    if ui.sTiles and d then
+        pcall(function() ui.sTiles:Set("cash", UI.Fmt.Num and UI.Fmt.Num(cash) or tostring(math.floor(cash))) end)
+        pcall(function() ui.sTiles:Set("slots", tostring(d.Slots or 0)) end)
+        pcall(function() ui.sTiles:Set("upgrades", tostring(S.upgrades)) end)
+        local benchIdx = math.clamp((tonumber(d.Bench) or 0) + 1, 1, 100)
+        local benchName = "—"
+        local cfg = RX.mod().Config
+        if cfg and cfg.Benches and cfg.Benches[benchIdx] then benchName = tostring(cfg.Benches[benchIdx].name) end
+        ui.sPower:SetValue("Lv " .. tostring(d.Power or 0))
+        ui.sBoost:SetValue("Lv " .. tostring(d.Boost or 0))
+        ui.sBench:SetValue(benchName)
+        local Trails = RX.mod().Trails
+        local worn = nil
+        if Trails and Trails.worn then local okw, w = pcall(Trails.worn, d) if okw then worn = w end end
+        ui.sTrail:SetValue(tostring(worn or "—"))
+        ui.sMessage:SetValue(S.message ~= "" and S.message or "—")
+    end
 
     if ui.petTiles then
         pcall(function() ui.petTiles:Set("pets", tostring(RX.countPets())) end)
@@ -845,6 +1101,19 @@ RX.refreshLabels = function()
         ui.rDaily:SetValue(ready and "yes" or "no", ready and "Success" or "Neutral")
         local adv = M.State and M.State.adventReady
         ui.rAdvent:SetValue(adv and "yes" or "no", adv and "Warning" or "Neutral")
+        if ui.rQuest then
+            local q = M.State and M.State.data and M.State.data.DailyQuest
+            local txt = "—"
+            if type(q) == "table" and type(q.Ids) == "table" then
+                local done, total = 0, 0
+                for i, id in pairs(q.Ids) do
+                    total = total + 1
+                    if q.Claimed and q.Claimed[i] then done = done + 1 end
+                end
+                txt = tostring(done) .. "/" .. tostring(total)
+            end
+            ui.rQuest:SetValue(txt)
+        end
         ui.rMessage:SetValue(S.message ~= "" and S.message or "—")
     end
 
@@ -874,6 +1143,9 @@ getgenv().__FrutuosoTossControl = control
 local function unload()
     if not S.alive then return true end
     S.alive = false
+    pcall(function()
+        if P:GetAttribute("Benching") then RX.act("bench", false) end
+    end)
     S.autoToss = false
     S.autoLift = false
     S.autoCollect = false
@@ -905,17 +1177,26 @@ RX.statusTable = function()
         autoToss = S.autoToss,
         autoLift = S.autoLift,
         autoCollect = S.autoCollect,
+        autoTwoX = S.autoTwoX,
         autoHatch = S.autoHatch,
         autoEquipBest = S.autoEquipBest,
         autoFreeEgg = S.autoFreeEgg,
         autoRebirth = S.autoRebirth,
+        autoSell = S.autoSell,
+        autoUpgrade = S.autoUpgrade,
+        autoTrail = S.autoTrail,
         autoDaily = S.autoDaily,
+        autoQuest = S.autoQuest,
+        autoAdvent = S.autoAdvent,
         autoIndex = S.autoIndex,
         autoVip = S.autoVip,
         antiAfk = S.antiAfk,
         tossPhase = S.tossPhase,
         message = S.message,
         clicks = S.clicks,
+        boosts = S.boosts,
+        soldPets = S.soldPets,
+        upgrades = S.upgrades,
         tossDelay = S.tossDelay,
         hasState = M.State ~= nil,
         hasToss = M.Toss ~= nil,
@@ -939,6 +1220,11 @@ end
 local function setToggle(field, key, value)
     S[field] = value == true
     if key and ui[key] then pcall(function() ui[key]:SetValue(value == true) end) end
+    -- sair do banco da Curl quando o Auto Lift e desligado
+    if field == "autoLift" and not S[field] then
+        if P:GetAttribute("Benching") then RX.act("bench", false) end
+        S.lastBubble = nil
+    end
     RX.savePrefs()
 end
 
@@ -962,11 +1248,17 @@ control.OnInvoke = function(cmd, arg)
                     if k == "autoToss" then setToggle("autoToss", "autoTossToggle", v)
                     elseif k == "autoLift" then setToggle("autoLift", "autoLiftToggle", v)
                     elseif k == "autoCollect" then setToggle("autoCollect", "autoCollectToggle", v)
+                    elseif k == "autoTwoX" then setToggle("autoTwoX", "autoTwoXToggle", v)
                     elseif k == "autoHatch" then setToggle("autoHatch", "autoHatchToggle", v)
                     elseif k == "autoEquipBest" then setToggle("autoEquipBest", "autoEquipToggle", v)
                     elseif k == "autoFreeEgg" then setToggle("autoFreeEgg", "autoFreeEggToggle", v)
                     elseif k == "autoRebirth" then setToggle("autoRebirth", "autoRebirthToggle", v)
+                    elseif k == "autoSell" then setToggle("autoSell", "autoSellToggle", v)
+                    elseif k == "autoUpgrade" then setToggle("autoUpgrade", "autoUpgradeToggle", v)
+                    elseif k == "autoTrail" then setToggle("autoTrail", "autoTrailToggle", v)
                     elseif k == "autoDaily" then setToggle("autoDaily", "autoDailyToggle", v)
+                    elseif k == "autoQuest" then setToggle("autoQuest", "autoQuestToggle", v)
+                    elseif k == "autoAdvent" then setToggle("autoAdvent", "autoAdventToggle", v)
                     elseif k == "autoIndex" then setToggle("autoIndex", "autoIndexToggle", v)
                     elseif k == "autoVip" then setToggle("autoVip", "autoVipToggle", v)
                     elseif k == "antiAfk" then setToggle("antiAfk", "antiAfkToggle", v)
@@ -989,6 +1281,13 @@ control.OnInvoke = function(cmd, arg)
             if action == "indexAll" then RX.act("indexClaim", "all"); return { ok = true } end
             if action == "vip" then RX.act("vipClaim"); return { ok = true } end
             if action == "afk" then RX.act("afk", false); return { ok = true } end
+            if action == "sell" then S.lastSell = 0; RX.sellTick(); return { ok = true } end
+            if action == "upgrade" then S.lastUpgrade = 0; RX.upgradeTick(); return { ok = true } end
+            if action == "unlock" then RX.act("unlock"); return { ok = true } end
+            if action == "trail" then S.lastTrail = 0; RX.trailTick(); return { ok = true } end
+            if action == "advent" then RX.act("advent"); return { ok = true } end
+            if action == "quests" then S.lastQuest = 0; RX.questTick(); return { ok = true } end
+            if action == "boost" then RX.boostTick(); return { ok = true } end
             if action:sub(1, 4) == "code" then RX.redeemCode(action:sub(5)); return { ok = true } end
             if action == "goplot" then RX.goTo("plot"); return { ok = true } end
             if action == "gocurl" then RX.goTo("curl"); return { ok = true } end
@@ -1008,11 +1307,17 @@ RX.loadPrefs()
 setToggle("autoToss", "autoTossToggle", S.autoToss)
 setToggle("autoLift", "autoLiftToggle", S.autoLift)
 setToggle("autoCollect", "autoCollectToggle", S.autoCollect)
+setToggle("autoTwoX", "autoTwoXToggle", S.autoTwoX)
 setToggle("autoHatch", "autoHatchToggle", S.autoHatch)
 setToggle("autoEquipBest", "autoEquipToggle", S.autoEquipBest)
 setToggle("autoFreeEgg", "autoFreeEggToggle", S.autoFreeEgg)
 setToggle("autoRebirth", "autoRebirthToggle", S.autoRebirth)
+setToggle("autoSell", "autoSellToggle", S.autoSell)
+setToggle("autoUpgrade", "autoUpgradeToggle", S.autoUpgrade)
+setToggle("autoTrail", "autoTrailToggle", S.autoTrail)
 setToggle("autoDaily", "autoDailyToggle", S.autoDaily)
+setToggle("autoQuest", "autoQuestToggle", S.autoQuest)
+setToggle("autoAdvent", "autoAdventToggle", S.autoAdvent)
 setToggle("autoIndex", "autoIndexToggle", S.autoIndex)
 setToggle("autoVip", "autoVipToggle", S.autoVip)
 setToggle("antiAfk", "antiAfkToggle", S.antiAfk)
@@ -1047,6 +1352,12 @@ task.spawn(function()
         pcall(RX.equipTick)
         pcall(RX.freeEggTick)
         pcall(RX.claimTick)
+        pcall(RX.boostTick)
+        pcall(RX.sellTick)
+        pcall(RX.upgradeTick)
+        pcall(RX.trailTick)
+        pcall(RX.adventTick)
+        pcall(RX.questTick)
         task.wait(0.12)
     end
 end)

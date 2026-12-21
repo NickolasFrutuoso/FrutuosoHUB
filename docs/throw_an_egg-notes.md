@@ -46,3 +46,31 @@ prefs em `FrutuosoToss/prefs.json`. Debug: `getgenv().__frutuosoTossDebug`.
 
 Conclusão: não há confiança client-side útil para duplicar dinheiro/forçar PERFECT; o ganho vem de
 automatizar o fluxo legítimo (toss perfeito, bench, coleta, hatch) mais rápido que o humano.
+
+## v0.2 — extras (21/12/2026, noite)
+
+- **Auto 2X**: o servidor marca `Player.CurlBubble` (id) enquanto o jogador esta no banco; o cliente
+  clica no balao e envia `Act("curlBoost", id)`. O script observa o atributo (so com `Benching=true`)
+  e dispara o mesmo pacote uma vez por id.
+- **Auto Lift sai do banco**: desligar o toggle (ou Unload/Stop) envia `Act("bench", false)`.
+- **Auto Upgrade**: `Act("upgrade", "Bench")` (testado: Bench 0->1) e `Act("unlock")` para o proximo
+  slot da pen (testado: Slots 7->8->9, custo `Config.slotCost(Slots+1)`).
+  As melhorias de menu (`Size/Grip/Boost/Lamp/Luck/Power`) NAO funcionam por remote: o servidor
+  ignora `Act("upgrade", "<key>")` fora do painel do jogo (testado no Hub, no plot e no cartaz; com
+  maiuscula e minuscula). `Act("upgrade", "Power")` idem. Por isso o loop so cobre Bench + unlock.
+- **Auto Sell**: usa `SellPlan.make(data, State.bagVeil, {}, nil)` (mesmo plano do botao SELL do jogo:
+  protege os melhores da pen e marca os extras) e envia `Act("sellMany", {ids = plan.ids, lines =
+  plan.lines})`. Com todos os pets atuais dentro da capacidade da pen o `count` e 0 (nada vendido).
+  O mapa `wants` do SellPlan e de QUEM FICA (`keep="heart"`), nao de quem vende.
+- **Auto Trail**: `Trails.nextToBuy(data)` -> `{id, name, cost}`; compra com
+  `Act("trail", {id = ...})`, equipa a melhor com `Act("trail", {id = Trails.best(data).id})`.
+  Trails de Robux usam `{robux = true, id = ...}` — o script NAO compra Robux. Preco em cash:
+  `Config.TRAIL_COST` (1=25 ... 8=30e9; "thunder" = 120M).
+- **Auto Advent**: `Act("advent")` quando `State.adventReady`.
+- **Auto Daily Quests**: para cada objetivo com `Quests.canClaim(q, i)` envia
+  `Act("dailyQuest", {cmd = "claim", i = i, on = q.On, id = q.Ids[i]})` (testado: claimed true/true).
+- **Botoes do chao (RowShow "Buy" Hero Egg / Rainbow Egg)**: o prompt so abre a loja
+  (`Menus.openShop`), nao compra direto — nao ha "auto buy" possivel por ali.
+- Aba nova **Shop** com Auto Upgrade / Auto Trail / Upgrade Now / Buy Trail / Unlock Pen /
+  Upgrade Bench e status (Cash, Pen, Bought, Power, Boost, Bench, Trail).
+
