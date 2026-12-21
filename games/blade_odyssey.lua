@@ -1348,7 +1348,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("Blade Odyssey 1.0")
+Window:SetVersion("v0.1")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1886,40 +1886,6 @@ BountyBox:AddButton({
             S.bounty.data = b
             S.bounty.next = os.clock() + 2.5
         end
-    end,
-})
-
-local QuestsBox = UI:ControlBox(BountyTab, "Left", "Golden Quests", "scroll")
-ui.questsToggle = QuestsBox:AddToggle("AutoQuests", {
-    Text = "Auto Claim",
-    Default = false,
-    Callback = function(v) S.quests.auto = v == true; S.quests.next = 0 end,
-})
-QuestsBox:AddButton({
-    Text = "Claim now",
-    Func = function()
-        S.quests.next = 0
-        local ok, g = inv(Remotes.RequestGoldenQuests)
-        if ok and type(g) == "table" then
-            local claimed = 0
-            for _, group in ipairs({ g.Daily or {}, g.Weekly or {} }) do
-                for _, q in ipairs(group) do
-                    local qid = q.QuestId or q.Id or q.Key
-                    local complete = q.Complete == true or q.Claimable == true or q.Ready == true
-                        or (q.Progress and q.Goal and tonumber(q.Progress) >= tonumber(q.Goal))
-                    local claimedFlag = q.Claimed == true or q.ClaimedAt ~= nil
-                    if qid and complete and not claimedFlag then
-                        local okc = inv(Remotes.RequestClaimGoldenQuest, qid)
-                        if okc then claimed += 1 end
-                    end
-                end
-            end
-            S.quests.goldenClaimed += claimed
-            S.quests.last = claimed > 0 and ("claimed " .. claimed) or "nothing to claim"
-        end
-        local bp = Remotes:FindFirstChild("BattlePass")
-        local claimAll = bp and bp:FindFirstChild("ClaimAllTiers")
-        if claimAll then pcall(function() claimAll:InvokeServer() end) end
     end,
 })
 
