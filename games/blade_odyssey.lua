@@ -211,8 +211,23 @@ local S = {
     bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil,
         autoSet = false, prevSel = nil, prevTarget = nil, prevRunning = false, silent = false, lastMsg = "",
         skipKey = nil, skipUntil = 0 },
-    -- quests / passes
-    quests = { auto = false, next = 0, last = "", goldenClaimed = 0 },
+    -- quests / passes (old Auto Claim flags + new Auto Complete engine)
+    quests = {
+        auto = false, next = 0, last = "", goldenClaimed = 0,
+        complete = false, restart = true, silent = false, cNext = 0, dataNext = 0, uiNext = 0,
+        tasks = {}, task = nil, phase = "idle", message = "", mode = "idle",
+        collectKey = nil, farmTarget = nil, done = 0, claimed = 0, restarted = 0,
+        rawBp = nil, rawGolden = nil, snapshot = nil, forceFetch = false,
+        bpDefs = nil, seasonId = nil, bpPremium = false, restartCost = 5000,
+        resetText = "", combatReady = false, weaponSnap = nil, restartTry = {},
+    },
+    -- collectibles (map items, E prompt)
+    collect = {
+        auto = false, set = {}, silent = false, next = 0, uiNext = 0, currentKey = nil, activeKey = nil,
+        phase = "idle", message = "", collected = 0, nodes = 0, fired = 0, cursor = 0,
+        fireAt = 0, pending = nil, promptAt = {}, invPrev = nil, keyCount = 0, lastTp = -100,
+        snapshot = nil,
+    },
     -- traits
     trait = { auto = false, next = 0, target = "", keep = {}, data = nil, rolled = 0, message = "",
         eqSig = "", silent = false, lastTp = 0 },
@@ -1083,13 +1098,27 @@ local function farmStep()
                 end
             end
         end
+        -- Arena: if no run mob is alive (between waves / after a kill), WAIT inside the arena.
+        -- NEVER fall through to findAliveTarget(name), which would grab the same-named world
+        -- boss on another island and teleport the character out of the run.
+        if not m and S.arena.on then
+            releaseMotion()
+            if S.holdOn then
+                pcall(function() Hold.setAuto(false) end)
+                S.holdOn = false
+            end
+            S.status = "Waiting for wave"
+            S.reason = S.arena.kind
+            S.waitingSince = nil
+            return
+        end
         if not m and #list == 0 then
             releaseMotion()
             S.status = "Select a target"
             S.reason = ""
             return
         end
-        -- 1) highest-priority selected target that has a live model
+        -- 1) highest-priority selected target that has a live model (world farm only)
         if not m then
             for _, tname in ipairs(list) do
                 m, th, tr = findAliveTarget(tname, root.Position)
@@ -1233,7 +1262,8 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     local combatBox = false
     local hbSize = m:GetAttribute("HitboxSize")
     local hbOff = m:GetAttribute("HitboxOffset")
-    if typeof(hbSize) == "Vector3" and (hbSize.Y >= 30 or math.max(hbSize.X, hbSize.Z) >= 35) then
+    local hbOffDist = typeof(hbOff) == "CFrame" and hbOff.Position.Magnitude or 0
+    if typeof(hbSize) == "Vector3" and (hbSize.Y >= 18 or math.max(hbSize.X, hbSize.Z) >= 18 or hbOffDist >= 5) then
         combatBox = true
         if typeof(hbOff) == "CFrame" then
             local c = (tr.CFrame * hbOff).Position
@@ -1316,15 +1346,15 @@ Window:AddHomeTab({
     GameName = "Blade Odyssey",
     Creator = "TaleSun Studios",
     Links = {
-        { Title = "Community", Url = "discord.gg/nhHCZ2NqA", Icon = "message-circle" },
+        { Title = "Community", Url = "discord.gg/SPzDNe39p8", Icon = "message-circle" },
     },
 })
 
 -- Discord tab (hidden from the tab bar; opened by the Discord button in the sidebar/footer)
 Window:AddDiscordTab({
     Title = "Frutuoso",
-    Invite = "discord.gg/nhHCZ2NqA",
-    Website = "github.com/NickolasFrutuoso/FrutuosoHUB",
+    Invite = "discord.gg/SPzDNe39p8",
+    Website = "https://encurtarlink.com.br/MsI",
     Description = "Updates, support and new releases all land in the server first.",
 })
 
@@ -2434,6 +2464,145 @@ ui.fishBagCard = UI.ProgressCard(FishStatus, { Title = "Fish in bag", Right = "�
 ui.fishSoldRow = UI.Row(FishStatus, { Label = "Sold", Value = "0" })
 ui.fishStatusRow = UI.Row(FishStatus, { Label = "Status", Value = "—", Last = true })
 
+--// ===================== COLLECT TAB =====================
+RX.collectCfg = {
+    order = { "Mushroom", "Apple", "Desert Spices", "Spicy Fruit", "Frozen Flower", "Ancient Ice", "Rose" },
+    items = {
+        ["Mushroom"]      = { island = "Mushroom Village", obj = "Mushroom", action = "Collect" },
+        ["Apple"]         = { island = "Mushroom Village", obj = "Apple", action = "Collect" },
+        ["Desert Spices"] = { island = "Red Valley", obj = "Mushroom", action = "Collect", pathHas = "CactusFlower" },
+        ["Spicy Fruit"]   = { island = "Skull Island", obj = "Spicy Fruit", action = "Collect" },
+        ["Frozen Flower"] = { island = "Snow Peaks", obj = "Frozen Flower", action = "Collect" },
+        ["Ancient Ice"]   = { island = "Snow Peaks", obj = "Ancient Ice", action = "Mine" },
+        ["Rose"]          = { island = "Sky Island", obj = "Rose", action = "Collect" },
+    },
+    maps = {
+        { Name = "Mushroom Village", Value = "Mushroom" },
+        { Name = "Mushroom Village", Value = "Apple" },
+        { Name = "Red Valley", Value = "Desert Spices" },
+        { Name = "Skull Island", Value = "Spicy Fruit" },
+        { Name = "Snow Peaks", Value = "Frozen Flower" },
+        { Name = "Snow Peaks", Value = "Ancient Ice" },
+        { Name = "Sky Island", Value = "Rose" },
+    },
+}
+do
+    local CollectTab = Window:AddTab("Collect", "leaf")
+    local CollectBox = UI:ControlBox(CollectTab, "Left", "Collect", "leaf")
+    ui.collectToggle = CollectBox:AddToggle("CollectAuto", {
+        Text = "Auto Collect",
+        Default = false,
+        Callback = function(v)
+            if S.collect.silent then return end
+            RX.setCollectAuto(v == true)
+        end,
+    })
+    local collectChoices = {}
+    for _, k in ipairs(RX.collectCfg.order) do collectChoices[#collectChoices + 1] = k end
+    ui.collectItems = CollectBox:AddDropdown("CollectItems", {
+        Text = "Items",
+        Values = collectChoices,
+        Multi = true,
+        Searchable = true,
+        Callback = function(v)
+            if S.collect.silent then return end
+            S.collect.set = {}
+            if type(v) == "table" then
+                for k in pairs(v) do
+                    if RX.collectCfg.items[tostring(k)] then S.collect.set[tostring(k)] = true end
+                end
+            end
+            S.collect.next = 0
+            S.collect.keyCount = 0
+            if S.collect.auto then
+                S.collect.currentKey = nil
+                S.collect.pending = nil
+            end
+        end,
+    })
+    do
+        local all = {}
+        for _, k in ipairs(RX.collectCfg.order) do all[k] = true end
+        S.collect.set = all
+        S.collect.silent = true
+        pcall(function() ui.collectItems:SetValue(all) end)
+        S.collect.silent = false
+    end
+    CollectBox:AddButton({
+        Text = "Refresh",
+        Func = function()
+            S.collect.nodes = 0
+            S.collect.next = 0
+            S.collect.pending = nil
+            S.collect.lastTp = -100
+            pcall(RX.collectUpdateStatus)
+        end,
+    })
+
+    local CollectStatus = UI:StatusBox(CollectTab, "Right", "Status", "activity")
+    ui.collectStatusBox = CollectStatus
+    pcall(function() CollectStatus:SetPoppedOut(false) end)
+    ui.collectTiles = UI.Tiles(CollectStatus, {
+        Columns = 2,
+        Items = {
+            { Key = "collected", Label = "Collected", Value = "0" },
+            { Key = "nodes", Label = "Nodes", Value = "0" },
+        },
+    })
+    ui.collectItemRow = UI.Row(CollectStatus, { Label = "Item", Value = "—" })
+    ui.collectMapRow = UI.Row(CollectStatus, { Label = "Map", Value = "—" })
+    ui.collectStateRow = UI.Row(CollectStatus, { Label = "Status", Right = "Badge", Value = "Idle", Tone = "Neutral" })
+    ui.collectMapCaption = UI.Caption(CollectStatus, "Maps")
+    ui.collectMapList = UI.ValueList(CollectStatus, { Empty = "No items" })
+    pcall(function() ui.collectMapList:SetItems(RX.collectCfg.maps) end)
+end
+
+--// ===================== QUESTS TAB =====================
+do
+    local QuestsTab = Window:AddTab("Quests", "list-checks")
+    local QuestsBox = UI:ControlBox(QuestsTab, "Left", "Quests", "list-checks")
+    ui.questsAutoToggle = QuestsBox:AddToggle("QuestsAutoComplete", {
+        Text = "Auto Complete",
+        Default = false,
+        Callback = function(v)
+            if S.quests.silent then return end
+            RX.setQuestsAuto(v == true)
+        end,
+    })
+    ui.questsRestartToggle = QuestsBox:AddToggle("QuestsAutoRestart", {
+        Text = "Auto Restart",
+        Default = true,
+        Callback = function(v) S.quests.restart = v == true end,
+    })
+    QuestsBox:AddButton({
+        Text = "Refresh",
+        Func = function()
+            S.quests.forceFetch = true
+            S.quests.cNext = 0
+            S.quests.dataNext = 0
+        end,
+    })
+
+    local QuestStatus = UI:StatusBox(QuestsTab, "Right", "Status", "activity")
+    ui.questStatusBox = QuestStatus
+    pcall(function() QuestStatus:SetPoppedOut(false) end)
+    ui.questAutoTiles = UI.Tiles(QuestStatus, {
+        Columns = 3,
+        Items = {
+            { Key = "done", Label = "Done", Value = "0" },
+            { Key = "claimed", Label = "Claimed", Value = "0" },
+            { Key = "restarted", Label = "Restarted", Value = "0" },
+        },
+    })
+    ui.questTaskRow = UI.Row(QuestStatus, { Label = "Task", Value = "—" })
+    ui.questProgressRow = UI.Row(QuestStatus, { Label = "Progress", Value = "—" })
+    ui.questStateRow = UI.Row(QuestStatus, { Label = "State", Right = "Badge", Value = "Idle", Tone = "Neutral", Last = true })
+    ui.questBpCaption = UI.Caption(QuestStatus, "Battle Pass")
+    ui.questBpList = UI.ValueList(QuestStatus, { Empty = "No quests" })
+    ui.questGoldenCaption = UI.Caption(QuestStatus, "Golden")
+    ui.questGoldenList = UI.ValueList(QuestStatus, { Empty = "No quests" })
+end
+
 --// ===================== TELEPORT TAB =====================
 local TPTab = Window:AddTab("Teleport", "map-pin")
 local IslandsBox = UI:ControlBox(TPTab, "Left", "Islands", "map-pin")
@@ -3116,17 +3285,25 @@ local function claimGoldenAndPass()
     local claimed = 0
     local ok, g = inv(Remotes.RequestGoldenQuests)
     if ok and type(g) == "table" then
+        -- Real shape: g.Daily = { Ids = {..}, Progress = {[id]=n}, Claimed = {[id]=true} }
         S.quests.daily = g.Daily or {}
         S.quests.weekly = g.Weekly or {}
-        for _, group in ipairs({ g.Daily or {}, g.Weekly or {} }) do
-            for _, q in ipairs(group) do
-                local qid = q.QuestId or q.Id or q.Key
-                local complete = q.Complete == true or q.Claimable == true or q.Ready == true
-                    or (q.Progress and q.Goal and tonumber(q.Progress) >= tonumber(q.Goal))
-                local claimedFlag = q.Claimed == true or q.ClaimedAt ~= nil
-                if qid and complete and not claimedFlag then
-                    local okc = inv(Remotes.RequestClaimGoldenQuest, qid)
-                    if okc then claimed += 1 end
+        for _, secName in ipairs({ "Daily", "Weekly" }) do
+            local sec = g[secName]
+            if type(sec) == "table" then
+                local ids, prog, clm = sec.Ids or {}, sec.Progress or {}, sec.Claimed or {}
+                for k, idv in pairs(ids) do
+                    local id = tostring(idv)
+                    local pr = prog[id]; if pr == nil then pr = prog[k] end
+                    local cl = clm[id]; if cl == nil then cl = clm[k] end
+                    local def = RX.questsGoldenDef and RX.questsGoldenDef(id)
+                    local goal = def and tonumber(def.Goal) or 0
+                    local claimedFlag = cl == true or (cl ~= nil and cl ~= false)
+                    local complete = goal > 0 and (tonumber(pr) or 0) >= goal
+                    if complete and not claimedFlag then
+                        local okc, res = inv(Remotes.RequestClaimGoldenQuest, id)
+                        if okc and res ~= false then claimed += 1 end
+                    end
                 end
             end
         end
@@ -5028,6 +5205,7 @@ end
 
 --// read-only debug handle for tests/tools (kit audit, UI state); not used by the script logic
 getgenv().__frutuosoBladeDebug = {
+    RX = RX,
     kit = UI,
     ui = ui,
     state = S,
@@ -5565,6 +5743,27 @@ control.OnInvoke = function(action, data)
             S.esp.bosses = data.espBosses == true
             pcall(function() if ui.espBossesToggle then ui.espBossesToggle:SetValue(S.esp.bosses) end end)
         end
+        if data.collectAuto ~= nil then
+            RX.setCollectAuto(data.collectAuto == true)
+        end
+        if type(data.collectItems) == "table" then
+            S.collect.set = {}
+            for _, nm in ipairs(data.collectItems) do
+                if RX.collectCfg.items[tostring(nm)] then S.collect.set[tostring(nm)] = true end
+            end
+            S.collect.silent = true
+            pcall(function() if ui.collectItems then ui.collectItems:SetValue(S.collect.set) end end)
+            S.collect.silent = false
+            S.collect.currentKey = nil
+            S.collect.next = 0
+        end
+        if data.questsAuto ~= nil then
+            RX.setQuestsAuto(data.questsAuto == true)
+        end
+        if data.questsRestart ~= nil then
+            S.quests.restart = data.questsRestart == true
+            pcall(function() if ui.questsRestartToggle then ui.questsRestartToggle:SetValue(S.quests.restart) end end)
+        end
         return true
     elseif action == "GoNpc" then
         task.spawn(function()
@@ -5653,6 +5852,974 @@ do
     end
 end
 
+
+--// ===================== COLLECT ENGINE =====================
+function RX.collectPrompts(item)
+    local out = {}
+    local E = workspace:FindFirstChild("Environment")
+    local isl = E and E:FindFirstChild(item.island)
+    if not isl then return out end
+    for _, p in ipairs(isl:GetDescendants()) do
+        if p:IsA("ProximityPrompt") and p.Enabled and p.Parent and p.Parent:IsA("BasePart") then
+            local ok = tostring(p.ObjectText) == tostring(item.obj) and tostring(p.ActionText) == tostring(item.action or "Collect")
+            if ok and item.pathHas then ok = p:GetFullName():find(item.pathHas, 1, true) ~= nil end
+            if ok then out[#out + 1] = p end
+        end
+    end
+    return out
+end
+
+function RX.collectUpdateStatus()
+    if not ui.collectTiles then return end
+    local C, Q = S.collect, S.quests
+    local active = Q.collectKey or (C.auto and C.currentKey) or C.activeKey
+    local item = active and RX.collectCfg.items[active] or nil
+    ui.collectTiles:Set("collected", tostring(tonumber(C.collected) or 0))
+    ui.collectTiles:Set("nodes", tostring(tonumber(C.nodes) or 0))
+    if ui.collectItemRow then
+        ui.collectItemRow:SetValue(active and tostring(active) or "—", active and "Neutral" or "Muted")
+    end
+    if ui.collectMapRow then
+        ui.collectMapRow:SetValue(item and item.island or "—")
+    end
+    if ui.collectStateRow then
+        local running = C.auto or Q.collectKey ~= nil
+        local st = (C.message ~= "" and tostring(C.message)) or (running and "running" or "idle")
+        ui.collectStateRow:SetValue(st, running and "Success" or "Muted")
+    end
+end
+
+function RX.setCollectAuto(v)
+    local C, Q = S.collect, S.quests
+    v = v == true
+    if C.auto == v then return end
+    if v then
+        if Q.complete then
+            C.message = "Auto Complete is on"
+            pcall(function()
+                S.collect.silent = true
+                if ui.collectToggle then ui.collectToggle:SetValue(false) end
+                S.collect.silent = false
+            end)
+            return
+        end
+        C.auto = true
+        C.next = 0
+        C.lastTp = -100
+        C.pending = nil
+        C.cursor = 0
+        C.keyCount = 0
+        C.fired = 0
+        C.collected = 0
+        C.message = ""
+        C.phase = "pick"
+        C.invPrev = {}
+        local inv = P:FindFirstChild("Inventory")
+        if inv then
+            for _, k in ipairs(RX.collectCfg.order) do
+                local it = inv:FindFirstChild(k)
+                if it then C.invPrev[k] = tonumber(it.Value) or 0 end
+            end
+        end
+        C.currentKey = nil
+        for _, k in ipairs(RX.collectCfg.order) do
+            if (C.set or {})[k] then C.currentKey = k; break end
+        end
+        if not C.currentKey then C.message = "select items" end
+        local copy = {}
+        for k in pairs(S.selected or {}) do copy[k] = true end
+        C.snapshot = { running = S.running, selected = copy, target = S.selectedTarget, bountyAuto = S.bounty.auto }
+        if S.bounty.auto then
+            setBountyAuto(false)
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(false) end end)
+        end
+        if S.fish.auto then
+            S.fish.auto = false
+            pcall(function() if ui.fishAutoToggle then ui.fishAutoToggle:SetValue(false) end end)
+        end
+        if S.rush.auto and setRushAuto then
+            setRushAuto(false)
+            pcall(function() if ui.rushToggle then ui.rushToggle:SetValue(false) end end)
+        end
+        if S.dungeon.auto and setDungeonAuto then
+            setDungeonAuto(false)
+            pcall(function() if ui.dungeonToggle then ui.dungeonToggle:SetValue(false) end end)
+        end
+        if S.relicFarm.auto and setRelicFarm then
+            pcall(setRelicFarm, false)
+            pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(false) end end)
+        end
+        releaseMotion()
+        if S.running then
+            setRunning(false)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end
+    else
+        C.auto = false
+        C.pending = nil
+        C.phase = "idle"
+        C.message = ""
+        C.nodes = 0
+        C.currentKey = nil
+        local snap = C.snapshot
+        C.snapshot = nil
+        releaseMotion()
+        setRunning(false)
+        if snap then
+            local copy = {}
+            for k in pairs(snap.selected or {}) do copy[k] = true end
+            S.selected = copy
+            S.selectedTarget = snap.target
+            if S.selectedTarget and not S.selected[S.selectedTarget] then S.selectedTarget = next(S.selected) end
+            refreshRows()
+            if snap.running and next(S.selected) ~= nil then
+                setRunning(true)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+            else
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+            end
+            if snap.bountyAuto and not S.bounty.auto then
+                setBountyAuto(true)
+                pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(true) end end)
+            end
+        end
+        refreshRows()
+        pcall(updateLabels)
+    end
+    pcall(function()
+        S.collect.silent = true
+        if ui.collectToggle then ui.collectToggle:SetValue(C.auto) end
+        S.collect.silent = false
+    end)
+    RX.collectUpdateStatus()
+end
+
+function RX.collectTick()
+    local C, Q = S.collect, S.quests
+    local active = C.auto or Q.collectKey ~= nil
+    if not active or not S.alive then return end
+    local now = os.clock()
+    local inv = P:FindFirstChild("Inventory")
+    if inv then
+        if not C.invPrev then C.invPrev = {} end
+        for _, k in ipairs(RX.collectCfg.order) do
+            local it = inv:FindFirstChild(k)
+            local cur = it and tonumber(it.Value) or nil
+            if cur then
+                local prev = C.invPrev[k]
+                if prev == nil then C.invPrev[k] = cur end
+                if prev and cur > prev then C.collected = (tonumber(C.collected) or 0) + (cur - prev) end
+                C.invPrev[k] = cur
+            end
+        end
+    end
+    local key = Q.collectKey
+    if key and not RX.collectCfg.items[key] then key = nil end
+    if not key and C.auto then
+        local sel = C.set or {}
+        if not (C.currentKey and sel[C.currentKey]) then
+            C.currentKey = nil
+            for _, k in ipairs(RX.collectCfg.order) do
+                if sel[k] then C.currentKey = k; break end
+            end
+        end
+        key = C.currentKey
+    end
+    if not key then
+        C.activeKey = nil
+        C.nodes = 0
+        C.pending = nil
+        if C.phase ~= "idle" then
+            C.phase = "idle"
+            C.message = C.auto and "select items" or ""
+        end
+        if now >= (C.uiNext or 0) then C.uiNext = now + 0.5; RX.collectUpdateStatus() end
+        return
+    end
+    C.activeKey = key
+    local item = RX.collectCfg.items[key]
+    if C.pending then
+        local p = C.pending
+        if not p.Parent or not p.Enabled then
+            C.pending = nil
+            C.fireAt = 0
+            C.next = now + 0.05
+        elseif now >= (C.fireAt or 0) then
+            local _, _, root = body()
+            local part = p.Parent
+            if root and part and (root.Position - part.Position).Magnitude <= 18 then
+                local ok = pcall(function() fireproximityprompt(p) end)
+                if ok then
+                    C.fired = (C.fired or 0) + 1
+                    C.keyCount = (C.keyCount or 0) + 1
+                end
+                C.promptAt[p] = now
+            end
+            C.pending = nil
+            C.fireAt = 0
+            C.next = now + 0.3
+            if C.auto and not Q.collectKey and (C.keyCount or 0) >= 8 then
+                C.keyCount = 0
+                local order = RX.collectCfg.order
+                local startIdx = 1
+                for i, k in ipairs(order) do
+                    if k == key then startIdx = i + 1; break end
+                end
+                for i = 0, #order - 1 do
+                    local k = order[((startIdx - 1 + i) % #order) + 1]
+                    if (C.set or {})[k] then C.currentKey = k; break end
+                end
+                C.phase = "travel"
+                C.lastTp = -100
+                C.cursor = 0
+                C.promptAt = {}
+            end
+            if now >= (C.uiNext or 0) then C.uiNext = now + 0.25; RX.collectUpdateStatus() end
+        end
+        return
+    end
+    if now < (C.next or 0) then return end
+    local prompts = RX.collectPrompts(item)
+    local valid = {}
+    for _, p in ipairs(prompts) do
+        if p.Enabled and p.Parent and now - (C.promptAt[p] or -100) >= 1.1 then valid[#valid + 1] = p end
+    end
+    C.nodes = #prompts
+    if #valid == 0 then
+        if #prompts > 0 then
+            C.phase = "wait"
+            C.message = "waiting " .. key
+            C.next = now + 0.25
+        else
+            C.phase = "travel"
+            C.message = "going to " .. item.island
+            if now - (C.lastTp or -100) > 7 then
+                fire(Remotes.RequestTeleport, item.island)
+                C.lastTp = now
+            end
+            C.next = now + 0.5
+        end
+        if now >= (C.uiNext or 0) then C.uiNext = now + 0.5; RX.collectUpdateStatus() end
+        return
+    end
+    C.cursor = ((C.cursor or 0) % #valid) + 1
+    local p = valid[C.cursor]
+    local part = p.Parent
+    local okT = pcall(function()
+        simpleTeleport(part.Position + Vector3.new(0, 2.5, 0), part.Position)
+    end)
+    if not okT then
+        local _, _, root = body()
+        if root then
+            pcall(function()
+                root.CFrame = CFrame.new(part.Position + Vector3.new(0, 2.5, 0))
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+    end
+    C.pending = p
+    C.fireAt = now + 0.32
+    C.phase = "collect"
+    C.message = "collecting " .. key
+    C.next = now + 0.05
+    if now >= (C.uiNext or 0) then C.uiNext = now + 0.5; RX.collectUpdateStatus() end
+end
+
+--// ===================== QUEST AUTO COMPLETE =====================
+function RX.questsEnsureDefs(seasonId)
+    local Q = S.quests
+    if Q.bpDefs and Q.seasonId == seasonId then return Q.bpDefs end
+    local map = {}
+    local BP = RS:FindFirstChild("BattlePasses")
+    local seasonObj = BP and seasonId and BP:FindFirstChild(tostring(seasonId))
+    local seasonMod = seasonObj and seasonObj:FindFirstChild("Season")
+    local okS, season = false, nil
+    if seasonMod then okS, season = pcall(require, seasonMod) end
+    if not okS or type(season) ~= "table" then return map end
+    local sharedMod = RS.Modules and RS.Modules:FindFirstChild("BattlePass")
+    local sharedCfg = sharedMod and sharedMod:FindFirstChild("BattlePassShared")
+    local okSh, Shared = false, nil
+    if sharedCfg then okSh, Shared = pcall(require, sharedCfg) end
+    for _, track in ipairs({ "Free", "Premium" }) do
+        local list = season.Quests and season.Quests[track]
+        if type(list) == "table" then
+            for _, d in ipairs(list) do
+                local id = d.Id and tostring(d.Id)
+                if id then
+                    local cost = 5000
+                    if okSh and Shared and type(Shared.GetRestartCost) == "function" then
+                        local okc, c = pcall(Shared.GetRestartCost, season, d)
+                        if okc and tonumber(c) then cost = tonumber(c) end
+                    end
+                    map[id] = {
+                        id = id, track = track, cat = tostring(d.Category or ""),
+                        target = d.Target or d.Stat, goal = tonumber(d.Goal) or 1,
+                        desc = tostring(d.Description or d.Name or id), cost = cost,
+                    }
+                end
+            end
+        end
+    end
+    Q.bpDefs = map
+    Q.seasonId = seasonId
+    return map
+end
+
+function RX.questsGoldenDef(id)
+    local Q = S.quests
+    Q.gdefs = Q.gdefs or {}
+    local cached = Q.gdefs[id]
+    if cached ~= nil then return cached ~= false and cached or nil end
+    if not RX.goldenMod then
+        local mod = RS.Modules:FindFirstChild("GoldenQuests")
+        local dm = mod and mod:FindFirstChild("GoldenQuestData")
+        if dm then
+            local ok, m = pcall(require, dm)
+            if ok and type(m) == "table" then RX.goldenMod = m end
+        end
+    end
+    if RX.goldenMod and type(RX.goldenMod.GetDefById) == "function" then
+        local ok, def = pcall(RX.goldenMod.GetDefById, id)
+        if ok and type(def) == "table" then
+            Q.gdefs[id] = def
+            return def
+        end
+    end
+    Q.gdefs[id] = false
+    return nil
+end
+
+function RX.questsFetch()
+    local Q = S.quests
+    local tasks, rawG, rawBp = {}, nil, nil
+    local okG, g = inv(Remotes.RequestGoldenQuests)
+    if okG and type(g) == "table" then
+        rawG = g
+        for _, secName in ipairs({ "Daily", "Weekly" }) do
+            local sec = g[secName]
+            if type(sec) == "table" then
+                local ids, prog, clm = sec.Ids or {}, sec.Progress or {}, sec.Claimed or {}
+                local keys = {}
+                for k, v in pairs(ids) do keys[#keys + 1] = { k = k, id = tostring(v) } end
+                table.sort(keys, function(a, b) return tostring(a.k) < tostring(b.k) end)
+                for _, kv in ipairs(keys) do
+                    local id = kv.id
+                    local def = RX.questsGoldenDef(id)
+                    if def then
+                        local pr = prog[id]; if pr == nil then pr = prog[kv.k] end
+                        local cl = clm[id]; if cl == nil then cl = clm[kv.k] end
+                        local claimed = cl == true or (cl ~= nil and cl ~= false)
+                        tasks[#tasks + 1] = {
+                            sys = "golden", section = secName, id = id,
+                            cat = tostring(def.Category or ""), target = def.Target or def.Stat,
+                            goal = tonumber(def.Goal) or 1, progress = tonumber(pr) or 0,
+                            claimed = claimed, desc = tostring(def.Description or def.Name or id),
+                        }
+                    end
+                end
+            end
+        end
+    end
+    local bp = Remotes:FindFirstChild("BattlePass")
+    if bp and bp:FindFirstChild("GetData") then
+        local okB, d = inv(bp.GetData)
+        if okB and type(d) == "table" then
+            rawBp = d
+            Q.bpPremium = d.Premium == true
+            Q.seasonId = d.SeasonId
+            local defs = RX.questsEnsureDefs(d.SeasonId)
+            local qd = d.Quests or {}
+            local prog, clm, rst = qd.Progress or {}, qd.Claimed or {}, qd.Restarted or {}
+            for _, track in ipairs({ "Free", "Premium" }) do
+                local ids = qd[track] or {}
+                local keys = {}
+                for k, v in pairs(ids) do keys[#keys + 1] = { k = k, id = tostring(v) } end
+                table.sort(keys, function(a, b) return tostring(a.k) < tostring(b.k) end)
+                for _, kv in ipairs(keys) do
+                    local id = kv.id
+                    local def = defs[id]
+                    if def then
+                        local pr = prog[id]; if pr == nil then pr = prog[kv.k] end
+                        local cl = clm[id]; if cl == nil then cl = clm[kv.k] end
+                        local rs = rst[id]; if rs == nil then rs = rst[kv.k] end
+                        local claimed = cl == true or (cl ~= nil and cl ~= false)
+                        local restarted = rs == true or (rs ~= nil and rs ~= false)
+                        tasks[#tasks + 1] = {
+                            sys = "bp", track = track, id = id, cat = def.cat, target = def.target,
+                            goal = def.goal, progress = tonumber(pr) or 0, claimed = claimed,
+                            restarted = restarted, desc = def.desc, cost = def.cost or 5000,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    Q.rawGolden, Q.rawBp = rawG, rawBp
+    Q.tasks = tasks
+    Q.fetchedAt = os.clock()
+    local rem = nil
+    if rawG and type(rawG.Daily) == "table" and tonumber(rawG.Daily.RemainingSeconds) then
+        rem = tonumber(rawG.Daily.RemainingSeconds)
+    end
+    if rawBp and type(rawBp.Quests) == "table" then
+        local ra = tonumber(rawBp.Quests.ResetsAt)
+        if ra then
+            local left = ra - workspace:GetServerTimeNow()
+            if left > 0 and (not rem or left < rem) then rem = left end
+        end
+    end
+    Q.resetText = rem and Fmt.Time(math.max(0, math.floor(rem))) or "—"
+end
+
+function RX.questsClaim(t)
+    local Q = S.quests
+    if t.sys == "golden" then
+        local ok, res = inv(Remotes.RequestClaimGoldenQuest, t.id)
+        if ok and res ~= false then return true end
+        Q.message = "claim failed: " .. tostring(res):sub(1, 40)
+        return false
+    elseif t.sys == "bp" then
+        local bp = Remotes:FindFirstChild("BattlePass")
+        local r = bp and bp:FindFirstChild("ClaimQuest")
+        if not r then return false end
+        local ok, res = inv(r, t.id)
+        if ok and res ~= false then return true end
+        Q.message = "claim failed: " .. tostring(res):sub(1, 40)
+        return false
+    end
+    return false
+end
+
+function RX.questsRestart(t)
+    local Q = S.quests
+    local bp = Remotes:FindFirstChild("BattlePass")
+    local r = bp and bp:FindFirstChild("RestartQuest")
+    if not r then return false end
+    local ok, res = inv(r, t.id)
+    if ok and res ~= false then return true end
+    Q.message = "restart failed: " .. tostring(res):sub(1, 40)
+    return false
+end
+
+function RX.questsEnsureCombat()
+    local Q = S.quests
+    if Q.combatReady then return end
+    Q.combatReady = true
+    if not S.autoM1 then
+        S.autoM1 = true
+        pcall(function() if ui.m1Toggle then ui.m1Toggle:SetValue(true) end end)
+    end
+    if not S.autoTravel then
+        S.autoTravel = true
+        pcall(function() if ui.travelToggle then ui.travelToggle:SetValue(true) end end)
+    end
+    if not S.weapon.auto then
+        S.weapon.auto = true
+        pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(true) end end)
+    end
+    local names, n, m, same = {}, 0, 0, true
+    for _, sk in ipairs(S.weapon.skills or {}) do names[sk.name] = true; n += 1 end
+    for k in pairs(S.weapon.selected or {}) do m += 1; if not names[k] then same = false end end
+    if not same or n ~= m then
+        S.weapon.selected = names
+        pcall(function() if ui.skillsDropdown then ui.skillsDropdown:SetValue(names) end end)
+    end
+    S.weapon.next = 0
+end
+
+function RX.questsRestoreCombat()
+    local snap = S.quests.weaponSnap
+    S.quests.weaponSnap = nil
+    S.quests.combatReady = false
+    if not snap then return end
+    S.autoM1 = snap.autoM1 == true
+    pcall(function() if ui.m1Toggle then ui.m1Toggle:SetValue(S.autoM1) end end)
+    S.autoTravel = snap.autoTravel == true
+    pcall(function() if ui.travelToggle then ui.travelToggle:SetValue(S.autoTravel) end end)
+    S.weapon.auto = snap.weaponAuto == true
+    pcall(function() if ui.weaponAutoSkills then ui.weaponAutoSkills:SetValue(S.weapon.auto) end end)
+    local sel = {}
+    for k in pairs(snap.weaponSelected or {}) do sel[k] = true end
+    S.weapon.selected = sel
+    pcall(function() if ui.skillsDropdown then ui.skillsDropdown:SetValue(sel) end end)
+    S.weapon.next = 0
+end
+
+function RX.questsStartFarm(target, now)
+    local Q = S.quests
+    if not ROWS[target] then return false end
+    Q.collectKey = nil
+    S.collect.pending = nil
+    RX.questsEnsureCombat()
+    S.selected = { [target] = true }
+    S.selectedTarget = target
+    S.bounty.autoSet = false
+    S.tried = {}
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    S.hop = { list = {}, name = "", idx = 0, next = 0, island = "", builtAt = 0 }
+    S.waitingSince = nil
+    S.lastHP = nil
+    S.stuckAt = os.clock()
+    S.stuckLogged = false
+    S.status = "Starting"
+    pcall(refreshRows)
+    if not S.running then
+        setRunning(true)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+    else
+        resetFarmProgress()
+    end
+    Q.mode = "farm"
+    Q.farmTarget = target
+    Q.taskSince = now
+    Q.message = "farming " .. target
+    return true
+end
+
+function RX.questsStartCollect(t, now)
+    local Q = S.quests
+    local key = tostring(t.target or "")
+    if not RX.collectCfg.items[key] then return false end
+    Q.mode = "collect"
+    Q.collectKey = key
+    Q.farmTarget = nil
+    Q.taskSince = now
+    Q.message = "collecting " .. key
+    if S.running then
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    end
+    releaseMotion()
+    S.selected = {}
+    S.selectedTarget = nil
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.status = "Collect"
+    pcall(refreshRows)
+    local C = S.collect
+    C.activeKey = key
+    C.currentKey = key
+    C.next = 0
+    C.lastTp = -100
+    C.pending = nil
+    C.fireAt = 0
+    C.cursor = 0
+    C.keyCount = 0
+    C.promptAt = {}
+    C.phase = "travel"
+    C.message = "going to " .. tostring(RX.collectCfg.items[key].island)
+    C.invPrev = {}
+    local inv = P:FindFirstChild("Inventory")
+    if inv then
+        for _, k in ipairs(RX.collectCfg.order) do
+            local it = inv:FindFirstChild(k)
+            if it then C.invPrev[k] = tonumber(it.Value) or 0 end
+        end
+    end
+    return true
+end
+
+function RX.questsStopActions()
+    local Q = S.quests
+    if S.running then
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    end
+    Q.collectKey = nil
+    S.collect.pending = nil
+    S.collect.phase = "idle"
+    S.collect.nodes = 0
+    Q.mode = "idle"
+    Q.farmTarget = nil
+    releaseMotion()
+end
+
+function RX.questsPickDamageTarget()
+    for _, nm in ipairs({ "Giant Statue", "Colossal Titan", "Bandit Chief" }) do
+        if ROWS[nm] then return nm end
+    end
+    for _, b in ipairs(BOSSES or {}) do
+        if ROWS[b.name] then return b.name end
+    end
+    return "Bandit"
+end
+
+function RX.questsDecide(now)
+    local Q = S.quests
+    local tasks = Q.tasks or {}
+    local function usable(t)
+        if t.sys == "bp" and t.track == "Premium" and not Q.bpPremium then return false end
+        return true
+    end
+    if #tasks == 0 then
+        Q.task = nil
+        Q.mode = "idle"
+        Q.phase = "idle"
+        Q.message = "Waiting for reset"
+        RX.questsStopActions()
+        return
+    end
+    if Q.task then
+        local found
+        for _, t in ipairs(tasks) do
+            if t.sys == Q.task.sys and t.id == Q.task.id then found = t; break end
+        end
+        Q.task = found
+        if Q.task and (Q.task.claimed or not usable(Q.task)) then Q.task = nil end
+    end
+    -- 1) claim finished quests
+    for _, t in ipairs(tasks) do
+        if usable(t) and not t.claimed and (tonumber(t.progress) or 0) >= (tonumber(t.goal) or 1) then
+            if RX.questsClaim(t) then
+                Q.claimed = (tonumber(Q.claimed) or 0) + 1
+                Q.done = (tonumber(Q.done) or 0) + 1
+                Q.message = "claimed " .. tostring(t.target or t.desc or t.id)
+                Q.forceFetch = true
+                Q.cNext = now + 0.8
+                Q.task = nil
+                return
+            else
+                Q.cNext = now + 2.0
+                Q.forceFetch = true
+                return
+            end
+        end
+    end
+    -- 2) restart claimed Battle Pass quests (spend gold once per mission)
+    if Q.restart then
+        for _, t in ipairs(tasks) do
+            if t.sys == "bp" and t.claimed and not t.restarted and (t.track == "Free" or Q.bpPremium) then
+                local cost = tonumber(t.cost) or 5000
+                local gold = tonumber(statValue("Gold")) or 0
+                local key = t.sys .. ":" .. t.id
+                if gold >= cost and now >= (Q.restartTry[key] or 0) then
+                    Q.restartTry[key] = now + 15
+                    if RX.questsRestart(t) then
+                        Q.restarted = (tonumber(Q.restarted) or 0) + 1
+                        Q.message = "restarted " .. tostring(t.target or t.desc or t.id)
+                        Q.forceFetch = true
+                        Q.cNext = now + 0.9
+                        Q.task = nil
+                        return
+                    end
+                end
+            end
+        end
+    end
+    -- 3) keep the current task action if still valid
+    local cur = Q.task
+    if cur and (cur.claimed or not usable(cur) or (tonumber(cur.progress) or 0) >= (tonumber(cur.goal) or 1)) then
+        cur = nil
+        Q.task = nil
+    end
+    if cur then
+        if cur.cat == "CollectItem" then
+            if Q.mode ~= "collect" or Q.collectKey ~= cur.target then
+                if not RX.questsStartCollect(cur, now) then
+                    Q.task = nil
+                    cur = nil
+                end
+            end
+        elseif cur.cat == "MobKilled" then
+            local target = tostring(cur.target or "")
+            if ROWS[target] then
+                if Q.mode ~= "farm" or Q.farmTarget ~= target then RX.questsStartFarm(target, now) end
+            else
+                Q.task = nil
+                cur = nil
+            end
+        elseif cur.cat == "Damage" or cur.cat == "SkillUsed" then
+            local target = Q.farmTarget
+            if not target or target == "" or not ROWS[target] then target = RX.questsPickDamageTarget() end
+            if Q.mode ~= "farm" or Q.farmTarget ~= target then RX.questsStartFarm(target, now) end
+        else
+            Q.task = nil
+            cur = nil
+        end
+    end
+    if cur then
+        Q.phase = "working"
+        Q.taskSince = Q.taskSince or now
+        return
+    end
+    -- 4) pick a new unfinished quest (CollectItem -> MobKilled -> Damage/SkillUsed)
+    local pick
+    for _, t in ipairs(tasks) do
+        if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+            and t.cat == "CollectItem" and RX.collectCfg.items[tostring(t.target or "")] then
+            pick = t; break
+        end
+    end
+    if not pick then
+        for _, t in ipairs(tasks) do
+            if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+                and t.cat == "MobKilled" and ROWS[tostring(t.target or "")] then
+                pick = t; break
+            end
+        end
+    end
+    if not pick then
+        for _, t in ipairs(tasks) do
+            if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+                and (t.cat == "Damage" or t.cat == "SkillUsed") then
+                pick = t; break
+            end
+        end
+    end
+    if not pick then
+        Q.task = nil
+        Q.mode = "idle"
+        Q.phase = "idle"
+        Q.message = (Q.rawGolden or Q.rawBp) and "Waiting for reset" or "No quest data"
+        RX.questsStopActions()
+        return
+    end
+    Q.task = pick
+    Q.phase = "working"
+    Q.taskSince = now
+    if pick.cat == "CollectItem" then
+        if RX.questsStartCollect(pick, now) then
+            Q.message = "collecting " .. tostring(pick.target)
+        else
+            Q.task = nil
+        end
+    elseif pick.cat == "MobKilled" then
+        RX.questsStartFarm(tostring(pick.target), now)
+        Q.message = "farming " .. tostring(pick.target)
+    else
+        local nm = RX.questsPickDamageTarget()
+        RX.questsStartFarm(nm, now)
+        Q.message = "farming " .. nm
+    end
+end
+
+function RX.questsUpdateStatus()
+    if not ui.questAutoTiles then return end
+    local Q = S.quests
+    ui.questAutoTiles:Set("done", tostring(tonumber(Q.done) or 0))
+    ui.questAutoTiles:Set("claimed", tostring(tonumber(Q.claimed) or 0))
+    ui.questAutoTiles:Set("restarted", tostring(tonumber(Q.restarted) or 0))
+    local task = Q.task
+    if ui.questTaskRow then
+        local label = "—"
+        if task then
+            label = tostring(task.desc or task.target or task.id)
+            if task.cat == "Damage" or task.cat == "SkillUsed" then
+                if Q.farmTarget then label = label .. " · " .. tostring(Q.farmTarget) end
+            end
+        end
+        ui.questTaskRow:SetValue(label, task and "Neutral" or "Muted")
+    end
+    if ui.questProgressRow then
+        local v = "—"
+        if task then v = tostring(tonumber(task.progress) or 0) .. "/" .. tostring(tonumber(task.goal) or 1) end
+        ui.questProgressRow:SetValue(v)
+    end
+    if ui.questStateRow then
+        local st = (Q.message ~= "" and tostring(Q.message)) or (Q.complete and "running" or "idle")
+        local tone = "Neutral"
+        if not Q.complete then
+            tone = "Muted"
+        elseif Q.mode == "farm" or Q.mode == "collect" then
+            tone = "Success"
+        elseif Q.mode == "idle" then
+            tone = "Warning"
+        end
+        ui.questStateRow:SetValue(st, tone)
+    end
+    if ui.questResetRow then ui.questResetRow:SetValue(Q.resetText ~= "" and Q.resetText or "—") end
+    local bpItems, gItems = {}, {}
+    for _, t in ipairs(Q.tasks or {}) do
+        local prog = math.min(tonumber(t.progress) or 0, tonumber(t.goal) or 1)
+        local locked = t.sys == "bp" and t.track == "Premium" and not Q.bpPremium
+        local item = {
+            Name = tostring(t.desc or t.target or t.id),
+            Value = tostring(prog) .. "/" .. tostring(tonumber(t.goal) or 1),
+            Tag = locked and "locked" or (t.claimed and (t.restarted and "2x" or "done") or (t.restarted and "2x" or nil)),
+            Tone = (locked or t.claimed) and "Muted" or "Gold",
+            Dim = locked or t.claimed == true,
+        }
+        if t.sys == "golden" then
+            item.Name = (t.section == "Weekly" and "W: " or "D: ") .. item.Name
+            gItems[#gItems + 1] = item
+        else
+            item.Name = (t.track == "Premium" and "P: " or "") .. item.Name
+            bpItems[#bpItems + 1] = item
+        end
+    end
+    if ui.questBpList then ui.questBpList:SetItems(bpItems) end
+    if ui.questGoldenList then ui.questGoldenList:SetItems(gItems) end
+end
+
+function RX.setQuestsAuto(v)
+    local Q = S.quests
+    v = v == true
+    if Q.complete == v then return end
+    if v then
+        Q.complete = true
+        Q.forceFetch = true
+        Q.cNext = 0
+        Q.dataNext = 0
+        Q.uiNext = 0
+        Q.task = nil
+        Q.mode = "idle"
+        Q.phase = "idle"
+        Q.message = "starting"
+        Q.combatReady = false
+        Q.collectKey = nil
+        Q.farmTarget = nil
+        Q.done, Q.claimed, Q.restarted = 0, 0, 0
+        Q.restartTry = {}
+        local copy = {}
+        for k in pairs(S.selected or {}) do copy[k] = true end
+        local wcopy = {}
+        for k in pairs(S.weapon.selected or {}) do wcopy[k] = true end
+        Q.snapshot = {
+            running = S.running, selected = copy, target = S.selectedTarget, bountyAuto = S.bounty.auto,
+            fishAuto = S.fish.auto, rushAuto = S.rush.auto, dungeonAuto = S.dungeon.auto,
+            relicAuto = S.relicFarm.auto, collectAuto = S.collect.auto,
+        }
+        Q.weaponSnap = {
+            autoM1 = S.autoM1, autoTravel = S.autoTravel,
+            weaponAuto = S.weapon.auto, weaponSelected = wcopy,
+        }
+        if S.collect.auto then RX.setCollectAuto(false) end
+        if S.bounty.auto then
+            setBountyAuto(false)
+            pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(false) end end)
+        end
+        if S.fish.auto then
+            S.fish.auto = false
+            pcall(function() if ui.fishAutoToggle then ui.fishAutoToggle:SetValue(false) end end)
+        end
+        if S.rush.auto and setRushAuto then
+            setRushAuto(false)
+            pcall(function() if ui.rushToggle then ui.rushToggle:SetValue(false) end end)
+        end
+        if S.dungeon.auto and setDungeonAuto then
+            setDungeonAuto(false)
+            pcall(function() if ui.dungeonToggle then ui.dungeonToggle:SetValue(false) end end)
+        end
+        if S.relicFarm.auto and setRelicFarm then
+            pcall(setRelicFarm, false)
+            pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(false) end end)
+        end
+        releaseMotion()
+        if S.running then
+            setRunning(false)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end
+        S.selected = {}
+        S.selectedTarget = nil
+        resetFarmProgress()
+        pcall(refreshRows)
+        pcall(updateLabels)
+    else
+        Q.complete = false
+        Q.forceFetch = false
+        if S.collect.message == "Auto Complete is on" then S.collect.message = "" end
+        Q.task = nil
+        Q.collectKey = nil
+        Q.mode = "idle"
+        Q.phase = "idle"
+        Q.message = ""
+        Q.farmTarget = nil
+        S.collect.pending = nil
+        S.collect.phase = "idle"
+        S.collect.nodes = 0
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        releaseMotion()
+        RX.questsRestoreCombat()
+        local snap = Q.snapshot
+        Q.snapshot = nil
+        S.selected = {}
+        S.selectedTarget = nil
+        resetFarmProgress()
+        pcall(refreshRows)
+        if snap then
+            local copy = {}
+            for k in pairs(snap.selected or {}) do copy[k] = true end
+            S.selected = copy
+            S.selectedTarget = snap.target
+            if S.selectedTarget and not S.selected[S.selectedTarget] then S.selectedTarget = next(S.selected) end
+            pcall(refreshRows)
+            if snap.running and next(S.selected) ~= nil then
+                setRunning(true)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+            else
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+            end
+            if snap.bountyAuto and not S.bounty.auto then
+                setBountyAuto(true)
+                pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(true) end end)
+            end
+            if snap.fishAuto and not S.fish.auto then
+                pcall(function() if ui.fishAutoToggle then ui.fishAutoToggle:SetValue(true) end end)
+            end
+            if snap.rushAuto and not S.rush.auto and setRushAuto then
+                setRushAuto(true)
+                pcall(function() if ui.rushToggle then ui.rushToggle:SetValue(true) end end)
+            end
+            if snap.dungeonAuto and not S.dungeon.auto and setDungeonAuto then
+                setDungeonAuto(true)
+                pcall(function() if ui.dungeonToggle then ui.dungeonToggle:SetValue(true) end end)
+            end
+            if snap.relicAuto and not S.relicFarm.auto and setRelicFarm then
+                pcall(setRelicFarm, true)
+                pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(true) end end)
+            end
+            if snap.collectAuto and not S.collect.auto then
+                RX.setCollectAuto(true)
+                pcall(function()
+                    S.collect.silent = true
+                    if ui.collectToggle then ui.collectToggle:SetValue(true) end
+                    S.collect.silent = false
+                end)
+            end
+        end
+        pcall(updateLabels)
+    end
+    pcall(function()
+        S.quests.silent = true
+        if ui.questsAutoToggle then ui.questsAutoToggle:SetValue(Q.complete) end
+        S.quests.silent = false
+    end)
+    RX.questsUpdateStatus()
+    RX.collectUpdateStatus()
+end
+
+function RX.questsAutoTick()
+    local Q = S.quests
+    if not Q.complete or not S.alive then return end
+    local now = os.clock()
+    if Q.forceFetch or now >= (Q.dataNext or 0) then
+        Q.forceFetch = false
+        Q.dataNext = now + 3.0
+        RX.questsFetch()
+        RX.questsDecide(now)
+        RX.questsUpdateStatus()
+    end
+    if Q.mode == "farm" and Q.farmTarget and not S.running and not S.arena.on then
+        if Q.task and not Q.task.claimed and (tonumber(Q.task.progress) or 0) < (tonumber(Q.task.goal) or 1) then
+            if not S.selected[Q.farmTarget] then
+                S.selected = { [Q.farmTarget] = true }
+                S.selectedTarget = Q.farmTarget
+            end
+            setRunning(true)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        end
+    end
+    if now >= (Q.uiNext or 0) then
+        Q.uiNext = now + 0.5
+        RX.questsUpdateStatus()
+        RX.collectUpdateStatus()
+    end
+end
+
 if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end
 Library.ToggleKeybind = Library.Options.MenuKeybind
 Library:SetAdaptiveSize(true)
@@ -5662,6 +6829,11 @@ Library:SetIslandEnabled(true)
 refreshRows()
 refreshWeapons()
 refreshAllLabels()
+-- SaveManager can restore a popped-out state keyed by the old config; keep the new tabs docked.
+pcall(function() if ui.collectStatusBox then ui.collectStatusBox:SetPoppedOut(false) end end)
+pcall(function() if ui.questStatusBox then ui.questStatusBox:SetPoppedOut(false) end end)
+pcall(RX.collectUpdateStatus)
+pcall(RX.questsUpdateStatus)
 
 task.spawn(function()
     while S.alive do
@@ -5676,6 +6848,8 @@ task.spawn(function()
             pcall(updateLabels)
         end
         pcall(bountyTick)
+        pcall(RX.questsAutoTick)
+        pcall(RX.collectTick)
         pcall(fishTick)
         pcall(questsTick)
         pcall(traitTick)
