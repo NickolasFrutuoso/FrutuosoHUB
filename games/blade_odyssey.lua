@@ -1393,6 +1393,8 @@ function RX.nativeSkillsTick()
     -- Auto Attack: usa o AutoToggle "AutoAttack" do jogo (ativo so enquanto o farm roda)
     local wantAttack = S.autoM1 == true and S.running == true
     local wantSkills = S.weapon.auto == true
+    local selected = S.weapon.selected or {}
+    local hasSelected = next(selected) ~= nil
     local on, turned = 0, 0
     for _, frame in ipairs(grid:GetChildren()) do
         local btn = frame:FindFirstChild("AutoToggle")
@@ -1403,7 +1405,8 @@ function RX.nativeSkillsTick()
             if frame.Name == "AutoAttack" then
                 want = wantAttack
             else
-                want = wantSkills
+                -- ONLY skills checked in the Skills dropdown; others are turned off
+                want = wantSkills and hasSelected and selected[frame.Name] == true
             end
             if isOn ~= want then
                 pcall(function() firesignal(btn.Activated) end)
@@ -1414,7 +1417,11 @@ function RX.nativeSkillsTick()
         end
     end
     S.weapon.castCount = on
-    if turned > 0 and wantSkills then S.weapon.message = "auto skills on" end
+    if wantSkills and not hasSelected then
+        S.weapon.message = "select skills"
+    elseif turned > 0 and wantSkills then
+        S.weapon.message = "auto skills on"
+    end
 end
 
 local function buildWeaponList()
@@ -1770,6 +1777,7 @@ ui.skillsDropdown = WeaponBox:AddDropdown("SkillSelect", {
         if type(v) == "table" then
             for nm in pairs(v) do S.weapon.selected[tostring(nm)] = true end
         end
+        S.weapon.next = 0
     end,
 })
 ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
