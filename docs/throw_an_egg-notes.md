@@ -73,4 +73,9 @@ automatizar o fluxo legítimo (toss perfeito, bench, coleta, hatch) mais rápido
   (`Menus.openShop`), nao compra direto — nao ha "auto buy" possivel por ali.
 - Aba nova **Shop** com Auto Upgrade / Auto Trail / Upgrade Now / Buy Trail / Unlock Pen /
   Upgrade Bench e status (Cash, Pen, Bought, Power, Boost, Bench, Trail).
+- v0.2.1: o Auto Upgrade foi separado em dois toggles independentes na aba Shop —
+  **Auto Upgrade Plot** (slot da pen, `Act("unlock")`) e **Auto Upgrade Lift** (`Act("upgrade","Bench")`)
+  — com os botoes **Upgrade Plot** / **Upgrade Lift** e **Buy Trail** / **Equip Trail**. Os dois
+  respeitam o custo (`Config.slotCost(Slots+1)` e `Config.Upgrades.Bench.cost(Bench)`); ex.: com
+  Slots=13/Bench=8 os proximos custam 1B e 900M.
 

@@ -87,7 +87,8 @@ local S = {
     autoFreeEgg = false,
     autoRebirth = false,
     autoSell = true,
-    autoUpgrade = true,
+    autoPlot = true,
+    autoLiftUpgrade = true,
     autoTrail = false,
     autoDaily = false,
     autoQuest = true,
@@ -137,7 +138,7 @@ local S = {
     twist = nil,
 }
 
-local PREF_KEYS = { "autoToss", "autoLift", "autoCollect", "autoTwoX", "autoHatch", "autoEquipBest", "autoFreeEgg", "autoRebirth", "autoSell", "autoUpgrade", "autoTrail", "autoDaily", "autoQuest", "autoAdvent", "autoIndex", "autoVip", "antiAfk", "tossDelay" }
+local PREF_KEYS = { "autoToss", "autoLift", "autoCollect", "autoTwoX", "autoHatch", "autoEquipBest", "autoFreeEgg", "autoRebirth", "autoSell", "autoPlot", "autoLiftUpgrade", "autoTrail", "autoDaily", "autoQuest", "autoAdvent", "autoIndex", "autoVip", "antiAfk", "tossDelay" }
 
 local RX = {}
 local ui = {}
@@ -505,42 +506,43 @@ RX.sellTick = function()
     end
 end
 
--- Auto Upgrade: melhoria do banco (Act("upgrade","Bench")) e o proximo slot
--- da pen (Act("unlock")). As melhorias do menu (Size/Grip/Boost/Lamp/Luck) sao
--- validadas pelo painel do jogo e ignoradas fora dele (testado).
+-- Auto Upgrade: dois toggles independentes.
+--  * Auto Upgrade Lift  = sobe o banco da Curl (Act("upgrade","Bench"))
+--  * Auto Upgrade Plot  = desbloqueia o proximo slot da pen (Act("unlock"))
+-- As melhorias do menu (Size/Grip/Boost/Lamp/Luck/Power) sao validadas pelo
+-- painel do jogo e ignoradas fora dele (testado), entao nao entram aqui.
 RX.upgradeTick = function()
-    if not S.autoUpgrade then return end
+    if not S.autoPlot and not S.autoLiftUpgrade then return end
     if os.clock() - S.lastUpgrade < 0.65 then return end
     local M = RX.mod()
     local C, State = M.Config, M.State
     if not C or not State or not State.data then return end
     local d = State.data
     local cash = tonumber(d.Cash) or 0
-    -- "Bench" funciona por remote; Size/Grip/Boost/Lamp/Luck sao aceitos so pelo
-    -- painel do jogo (servidor ignora fora dele), entao o loop cobre o que funciona.
-    for _, key in ipairs({ "Bench" }) do
-        local u = C.Upgrades and C.Upgrades[key]
+    if S.autoLiftUpgrade then
+        local u = C.Upgrades and C.Upgrades["Bench"]
         if u and u.cost then
-            local lvl = tonumber(d[key]) or 0
+            local lvl = tonumber(d.Bench) or 0
             local ok, cost = pcall(u.cost, lvl)
             if ok and type(cost) == "number" and cost > 0 and cash >= cost then
                 S.lastUpgrade = os.clock()
-                RX.act("upgrade", key)
+                RX.act("upgrade", "Bench")
                 S.upgrades = S.upgrades + 1
-                RX.notify("upgrade " .. key)
+                RX.notify("upgrade lift")
                 return
             end
         end
     end
-    -- Pen: proximo slot
-    local slots = tonumber(d.Slots) or 0
-    if C.CASH_SLOTS and slots < C.CASH_SLOTS and C.slotCost then
-        local okc, cost = pcall(C.slotCost, slots + 1)
-        if okc and type(cost) == "number" and cash >= cost then
-            S.lastUpgrade = os.clock()
-            RX.act("unlock")
-            S.upgrades = S.upgrades + 1
-            RX.notify("pen slot " .. tostring(slots + 1))
+    if S.autoPlot then
+        local slots = tonumber(d.Slots) or 0
+        if C.CASH_SLOTS and slots < C.CASH_SLOTS and C.slotCost then
+            local okc, cost = pcall(C.slotCost, slots + 1)
+            if okc and type(cost) == "number" and cash >= cost then
+                S.lastUpgrade = os.clock()
+                RX.act("unlock")
+                S.upgrades = S.upgrades + 1
+                RX.notify("upgrade plot " .. tostring(slots + 1))
+            end
         end
     end
 end
@@ -567,6 +569,19 @@ RX.trailTick = function()
         local owns = false
         if Trails.owns then local oko, o = pcall(Trails.owns, d, bestTrail.id) owns = oko and o == true end
         if owns then RX.act("trail", { id = bestTrail.id }) end
+    end
+end
+
+RX.equipBestTrail = function()
+    local M = RX.mod()
+    local Trails, State = M.Trails, M.State
+    if not Trails or not State or not State.data then RX.notify("no trail"); return end
+    local okb, bestTrail = pcall(Trails.best, State.data)
+    if okb and type(bestTrail) == "table" and bestTrail.id then
+        RX.act("trail", { id = bestTrail.id })
+        RX.notify("equip trail " .. tostring(bestTrail.name or bestTrail.id))
+    else
+        RX.notify("no trail")
     end
 end
 
@@ -774,10 +789,15 @@ ui.peMessage = UI.Row(PetsStatus, { Label = "Message", Value = "—", Last = tru
 --// ===================== SHOP TAB =====================
 local ShopTab = Window:AddTab("Shop", "shopping-cart")
 local ShopBox = UI:ControlBox(ShopTab, "Left", "Shop", "shopping-cart")
-ui.autoUpgradeToggle = ShopBox:AddToggle("AutoUpgrade", {
-    Text = "Auto Upgrade",
-    Default = S.autoUpgrade,
-    Callback = function(v) S.autoUpgrade = v == true; RX.savePrefs() end,
+ui.autoPlotToggle = ShopBox:AddToggle("AutoPlot", {
+    Text = "Auto Upgrade Plot",
+    Default = S.autoPlot,
+    Callback = function(v) S.autoPlot = v == true; RX.savePrefs() end,
+})
+ui.autoLiftUpgradeToggle = ShopBox:AddToggle("AutoLiftUpgrade", {
+    Text = "Auto Upgrade Lift",
+    Default = S.autoLiftUpgrade,
+    Callback = function(v) S.autoLiftUpgrade = v == true; RX.savePrefs() end,
 })
 ui.autoTrailToggle = ShopBox:AddToggle("AutoTrail", {
     Text = "Auto Trail",
@@ -785,12 +805,12 @@ ui.autoTrailToggle = ShopBox:AddToggle("AutoTrail", {
     Callback = function(v) S.autoTrail = v == true; RX.savePrefs() end,
 })
 UI.ButtonRow(ShopBox, {
-    { Text = "Upgrade Now", Func = function() S.lastUpgrade = 0; RX.upgradeTick(); RX.notify("upgrade check") end },
-    { Text = "Buy Trail", Func = function() S.lastTrail = 0; RX.trailTick(); RX.notify("trail check") end },
+    { Text = "Upgrade Plot", Func = function() RX.act("unlock"); RX.notify("upgrade plot") end },
+    { Text = "Upgrade Lift", Func = function() RX.act("upgrade", "Bench"); RX.notify("upgrade lift") end },
 })
 UI.ButtonRow(ShopBox, {
-    { Text = "Unlock Pen", Func = function() RX.act("unlock"); RX.notify("unlock pen") end },
-    { Text = "Upgrade Bench", Func = function() RX.act("upgrade", "Bench"); RX.notify("upgrade bench") end },
+    { Text = "Buy Trail", Func = function() S.lastTrail = 0; RX.trailTick(); RX.notify("trail check") end },
+    { Text = "Equip Trail", Func = function() RX.equipBestTrail() end },
 })
 
 local ShopStatus = UI:StatusBox(ShopTab, "Right", "Status", "activity")
@@ -1183,7 +1203,8 @@ RX.statusTable = function()
         autoFreeEgg = S.autoFreeEgg,
         autoRebirth = S.autoRebirth,
         autoSell = S.autoSell,
-        autoUpgrade = S.autoUpgrade,
+        autoPlot = S.autoPlot,
+        autoLiftUpgrade = S.autoLiftUpgrade,
         autoTrail = S.autoTrail,
         autoDaily = S.autoDaily,
         autoQuest = S.autoQuest,
@@ -1254,7 +1275,11 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "autoFreeEgg" then setToggle("autoFreeEgg", "autoFreeEggToggle", v)
                     elseif k == "autoRebirth" then setToggle("autoRebirth", "autoRebirthToggle", v)
                     elseif k == "autoSell" then setToggle("autoSell", "autoSellToggle", v)
-                    elseif k == "autoUpgrade" then setToggle("autoUpgrade", "autoUpgradeToggle", v)
+                    elseif k == "autoPlot" then setToggle("autoPlot", "autoPlotToggle", v)
+                    elseif k == "autoLiftUpgrade" then setToggle("autoLiftUpgrade", "autoLiftUpgradeToggle", v)
+                    elseif k == "autoUpgrade" then
+                        setToggle("autoPlot", "autoPlotToggle", v)
+                        setToggle("autoLiftUpgrade", "autoLiftUpgradeToggle", v)
                     elseif k == "autoTrail" then setToggle("autoTrail", "autoTrailToggle", v)
                     elseif k == "autoDaily" then setToggle("autoDaily", "autoDailyToggle", v)
                     elseif k == "autoQuest" then setToggle("autoQuest", "autoQuestToggle", v)
@@ -1283,6 +1308,9 @@ control.OnInvoke = function(cmd, arg)
             if action == "afk" then RX.act("afk", false); return { ok = true } end
             if action == "sell" then S.lastSell = 0; RX.sellTick(); return { ok = true } end
             if action == "upgrade" then S.lastUpgrade = 0; RX.upgradeTick(); return { ok = true } end
+            if action == "upgradeplot" then RX.act("unlock"); return { ok = true } end
+            if action == "upgradelift" then RX.act("upgrade", "Bench"); return { ok = true } end
+            if action == "equiptrail" then RX.equipBestTrail(); return { ok = true } end
             if action == "unlock" then RX.act("unlock"); return { ok = true } end
             if action == "trail" then S.lastTrail = 0; RX.trailTick(); return { ok = true } end
             if action == "advent" then RX.act("advent"); return { ok = true } end
@@ -1313,7 +1341,8 @@ setToggle("autoEquipBest", "autoEquipToggle", S.autoEquipBest)
 setToggle("autoFreeEgg", "autoFreeEggToggle", S.autoFreeEgg)
 setToggle("autoRebirth", "autoRebirthToggle", S.autoRebirth)
 setToggle("autoSell", "autoSellToggle", S.autoSell)
-setToggle("autoUpgrade", "autoUpgradeToggle", S.autoUpgrade)
+setToggle("autoPlot", "autoPlotToggle", S.autoPlot)
+setToggle("autoLiftUpgrade", "autoLiftUpgradeToggle", S.autoLiftUpgrade)
 setToggle("autoTrail", "autoTrailToggle", S.autoTrail)
 setToggle("autoDaily", "autoDailyToggle", S.autoDaily)
 setToggle("autoQuest", "autoQuestToggle", S.autoQuest)
