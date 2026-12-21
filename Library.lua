@@ -19057,8 +19057,8 @@ local function FrutuosoDecorateWindow(W)
             Info = { Invite = Info }
         end
         Info = if typeof(Info) == "table" then Info else {}
-        local Invite = tostring(Info.Invite or W.DiscordInvite or "discord.gg/ePd7VcXYX")
-        local Website = tostring(Info.Website or "github.com/NickolasFrutuoso/FrutuosoHUB")
+        local Invite = tostring(Info.Invite or W.DiscordInvite or "discord.gg/SPzDNe39p8")
+        local Website = tostring(Info.Website or "https://encurtarlink.com.br/MsI")
         local Title = tostring(Info.Title or "Frutuoso")
         W.DiscordInvite = Invite
         W.DiscordWebsite = Website
@@ -19958,11 +19958,74 @@ local function FrutuosoDecorateWindow(W)
         Tile(1, "refresh-cw", "Rejoin", function()
             game:GetService("TeleportService"):Teleport(game.PlaceId, LocalPlayer)
         end)
+        local ServerBusy = false
+        local function FetchServers()
+            local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=false"
+            local ok, raw = pcall(function() return game:HttpGet(url) end)
+            if not ok or type(raw) ~= "string" or #raw < 10 then return nil end
+            local okJ, data = pcall(function() return game:GetService("HttpService"):JSONDecode(raw) end)
+            if not okJ or type(data) ~= "table" or type(data.data) ~= "table" then return nil end
+            return data.data
+        end
+        local function SwitchServer(kind)
+            if ServerBusy then return end
+            ServerBusy = true
+            local title = kind == "lowest" and "Lowest" or "Hop"
+            Library:Notify({ Title = title, Description = "Searching server...", Time = 2 })
+            task.spawn(function()
+                local list = FetchServers()
+                local target = nil
+                if list then
+                    local others = {}
+                    for _, srv in ipairs(list) do
+                        if type(srv) == "table" and type(srv.id) == "string" and srv.id ~= game.JobId then
+                            local playing = tonumber(srv.playing) or 0
+                            local maxPlayers = tonumber(srv.maxPlayers) or 0
+                            if maxPlayers <= 0 or playing < maxPlayers then
+                                others[#others + 1] = srv
+                            end
+                        end
+                    end
+                    if #others > 0 then
+                        if kind == "lowest" then
+                            target = others[1]
+                            local best = tonumber(target.playing) or 999
+                            for _, srv in ipairs(others) do
+                                local p = tonumber(srv.playing) or 999
+                                local ping = tonumber(srv.ping) or 999
+                                local tping = tonumber(target.ping) or 999
+                                if p < best or (p == best and ping < tping) then
+                                    target = srv
+                                    best = p
+                                end
+                            end
+                        else
+                            target = others[math.random(1, #others)]
+                        end
+                    end
+                end
+                if not target then
+                    ServerBusy = false
+                    Library:Notify({ Title = title, Description = kind == "lowest" and "No low-population server found" or "No other server found", Time = 3 })
+                    return
+                end
+                Library:Notify({ Title = title, Description = string.format("Joining %d/%d players", tonumber(target.playing) or 0, tonumber(target.maxPlayers) or 0), Time = 2 })
+                task.wait(0.15)
+                local ok = pcall(function()
+                    game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, target.id, LocalPlayer)
+                end)
+                if not ok then
+                    ServerBusy = false
+                    Library:Notify({ Title = title, Description = "Teleport failed", Time = 3 })
+                end
+            end)
+            task.delay(12, function() ServerBusy = false end)
+        end
         Tile(2, "shuffle", "Hop", function()
-            Library:Notify({ Title = "Hop", Description = "Buscando servidor...", Time = 2 })
+            SwitchServer("hop")
         end)
         Tile(3, "users", "Lowest", function()
-            Library:Notify({ Title = "Lowest", Description = "Servidor de menor ping selecionado", Time = 2 })
+            SwitchServer("lowest")
         end)
         Tile(4, "copy", "Job ID", function()
             if setclipboard then

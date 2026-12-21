@@ -208,6 +208,7 @@ local S = {
     nextHold = 0,
     nextUI = 0,
     castSince = nil, invisSince = nil, visForce = false, respawnFixAt = 0,
+    castAnchored = nil, lastSafePos = nil,
     -- bounties
     bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil,
         autoSet = false, prevSel = nil, prevTarget = nil, prevRunning = false, silent = false, lastMsg = "",
@@ -306,8 +307,13 @@ releaseMotion = function()
     if not S.motion then return end
     local root = S.motion.root
     local character = root and root.Parent
+    if S.castAnchored and S.castAnchored == root then
+        pcall(function() root.Anchored = false end)
+        S.castAnchored = nil
+    end
     if character and root.Parent then
-        -- Lift the character to stand on the ground before restoring collision.
+        -- Move the character onto solid ground before restoring collision. Never leave it
+        -- high over water/void (falling into the sea killed the character after kills/casts).
         local minBottom = math.huge
         for _, part in ipairs(character:GetChildren()) do
             if part:IsA("BasePart") then
@@ -316,19 +322,36 @@ releaseMotion = function()
             end
         end
         if minBottom < math.huge then
-            local params = RaycastParams.new()
-            params.FilterType = Enum.RaycastFilterType.Exclude
-            params.FilterDescendantsInstances = { character }
-            local hit = workspace:Raycast(
-                Vector3.new(root.Position.X, root.Position.Y + 5, root.Position.Z),
-                Vector3.new(0, -300, 0), params)
-            if hit then
-                local standingY = hit.Position.Y + (root.Position.Y - minBottom) + 0.3
-                if standingY > root.Position.Y then
-                    root.CFrame = CFrame.new(Vector3.new(root.Position.X, standingY, root.Position.Z)) * root.CFrame.Rotation
-                    root.AssemblyLinearVelocity = Vector3.zero
-                    root.AssemblyAngularVelocity = Vector3.zero
+            local feetOffset = root.Position.Y - minBottom
+            local function landingAt(x, z, fromY)
+                local gy = groundYAt(x, z, fromY + 8, character)
+                if not gy then return nil end
+                local standY = gy + feetOffset + 0.4
+                if math.abs(standY - root.Position.Y) > 45 then return nil end
+                return Vector3.new(x, standY, z)
+            end
+            local safePos = landingAt(root.Position.X, root.Position.Z, root.Position.Y)
+            if not safePos and S.lastSafePos then
+                local sp = S.lastSafePos
+                local flat = Vector3.new(sp.X - root.Position.X, 0, sp.Z - root.Position.Z)
+                if flat.Magnitude < 120 then
+                    safePos = landingAt(sp.X, sp.Z, sp.Y)
                 end
+            end
+            if not safePos then
+                -- Small ring search for a solid spot nearby (island edge / floating island).
+                for _, r in ipairs({ 10, 20, 30, 40 }) do
+                    for _, dir in ipairs({ Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 0, -1) }) do
+                        safePos = landingAt(root.Position.X + dir.X * r, root.Position.Z + dir.Z * r, root.Position.Y)
+                        if safePos then break end
+                    end
+                    if safePos then break end
+                end
+            end
+            if safePos then
+                root.CFrame = CFrame.new(safePos) * root.CFrame.Rotation
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
             end
         end
     end
@@ -1328,6 +1351,9 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
 
     local dest = Vector3.new(flatPos.X, y, flatPos.Z)
     local look = Vector3.new(lookFlat.X, dest.Y, lookFlat.Z)
+    if ground and anchorPos.Y - ground <= 35 then
+        S.lastSafePos = Vector3.new(flatPos.X, ground + rootAboveGround + 0.5, flatPos.Z)
+    end
     S.lastDest = { dest.X, dest.Y, dest.Z, S.height }
     S.lastGroundY = ground
 
@@ -1356,6 +1382,7 @@ Window:AddHomeTab({
     Creator = "TaleSun Studios",
     Links = {
         { Title = "Community", Url = "discord.gg/SPzDNe39p8", Icon = "message-circle" },
+        { Title = "Website", Url = "https://encurtarlink.com.br/MsI", Icon = "globe" },
     },
 })
 
@@ -5288,6 +5315,10 @@ local function unload()
     S.selected = {}
     S.selectedTarget = nil
     S.running = false
+    if S.castAnchored then
+        if S.castAnchored.Parent then pcall(function() S.castAnchored.Anchored = false end) end
+        S.castAnchored = nil
+    end
     releaseMotion()
     pcall(function() Hold.setAuto(false) end)
     S.holdOn = false
@@ -5934,6 +5965,8 @@ function RX.forceRespawnFix(reason)
     S.visForce = false
     local ch, h, root = body()
     if root then
+        S.castAnchored = nil
+        pcall(function() root.Anchored = false end)
         pcall(releaseMotion)
         S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
         S.travel = nil
@@ -5956,10 +5989,29 @@ function RX.castGuard()
     local castBusy = cs ~= nil and cs.Value == true
     if castBusy then
         S.castSince = S.castSince or now
+        if S.motion then
+            local _, _, rootA = body()
+            if rootA and S.castAnchored ~= rootA then
+                if S.castAnchored and S.castAnchored.Parent then
+                    pcall(function() S.castAnchored.Anchored = false end)
+                end
+                S.castAnchored = rootA
+                pcall(function()
+                    rootA.AssemblyLinearVelocity = Vector3.zero
+                    rootA.AssemblyAngularVelocity = Vector3.zero
+                    rootA.Anchored = true
+                end)
+            end
+        end
         if now - S.castSince >= 15 then
             RX.forceRespawnFix("cast")
         end
         return true
+    end
+    if S.castAnchored then
+        local rA = S.castAnchored
+        S.castAnchored = nil
+        if rA and rA.Parent then pcall(function() rA.Anchored = false end) end
     end
     S.castSince = nil
     if (S.respawnFixAt or 0) > 0 and now - S.respawnFixAt < 3 then
@@ -6280,17 +6332,33 @@ function RX.collectTick()
     local p = valid[C.cursor]
     local part = p.Parent
     local okT = pcall(function()
-        simpleTeleport(part.Position + Vector3.new(0, 2.5, 0), part.Position)
+        local chC, hC, rootC = body()
+        if not (chC and hC and rootC) then error("no character") end
+        local rootAbove = (tonumber(hC.HipHeight) or 2) + rootC.Size.Y / 2
+        local function spotAt(x, z)
+            local gy = groundYAt(x, z, part.Position.Y + 10, chC)
+            if not gy then return nil end
+            if gy < part.Position.Y - 15 or gy > part.Position.Y + 8 then return nil end
+            return Vector3.new(x, gy + rootAbove + 0.6, z)
+        end
+        local dest = spotAt(part.Position.X, part.Position.Z)
+        if not dest then
+            dest = spotAt(part.Position.X + 1.8, part.Position.Z + 1.8)
+            if not dest then dest = spotAt(part.Position.X - 1.8, part.Position.Z - 1.8) end
+        end
+        if not dest then error("no ground under prompt") end
+        local look = Vector3.new(part.Position.X, dest.Y, part.Position.Z)
+        if math.abs(look.X - dest.X) < 0.1 and math.abs(look.Z - dest.Z) < 0.1 then
+            look = Vector3.new(dest.X + 1, dest.Y, dest.Z)
+        end
+        simpleTeleport(dest, look)
     end)
     if not okT then
-        local _, _, root = body()
-        if root then
-            pcall(function()
-                root.CFrame = CFrame.new(part.Position + Vector3.new(0, 2.5, 0))
-                root.AssemblyLinearVelocity = Vector3.zero
-                root.AssemblyAngularVelocity = Vector3.zero
-            end)
-        end
+        C.pending = nil
+        C.next = now + 0.4
+        C.message = "waiting for ground"
+        if now >= (C.uiNext or 0) then C.uiNext = now + 0.5; RX.collectUpdateStatus() end
+        return
     end
     C.pending = p
     C.fireAt = now + 0.32
