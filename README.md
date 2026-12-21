@@ -110,7 +110,7 @@ Library:SetIslandEnabled(true)      -- mantido por compatibilidade (sem pílula)
 -- Páginas extras
 Window:AddHomeTab({ ... })
 local Crafting = Window:AddCraftingPage({ Items = { ... } })
-Window:AddDiscordTab({ Title = "Frutuoso", Invite = "discord.gg/...", Website = "..." })
+Window:AddDiscordTab({ Title = "Frutuoso", Invite = "discord.gg/...", Website = "https://frutuoso-hub.pages.dev/" })
 
 -- Window/Tab extras
 Window:SetFooterLeft("...") / SetFooterRight("...") / SetVersion("...") / SetBadge("...")
@@ -157,7 +157,7 @@ Para adicionar um jogo: suba o script em `games/<jogo>.lua` no repo e acrescente
 O BLADE ODYSSEY já está mapeado para `games/blade_odyssey.lua` (basta subir o script nesse caminho — a ligação já funciona).
 
 - Tudo lido do cliente/jogo na hora: nome do jogo (`MarketplaceService:GetProductInfo(PlaceId).Name`, fallbacks `games.roblox.com` → `game.Name`), ícone do `universeId` (API de universos → `rbxthumb://type=GameIcon`), Place ID, usuário/avatar, executor + versão (`identifyexecutor()` → `getexecutorversion()`/`getexecutorname()`). `BRAND.GameTitle`/`BRAND.GameIcon` são só fallback.
-- Marca Frutuoso: logo no cabeçalho (`rbxassetid://98507253428744`, fallback em texto), logo quadrada do Discord igual à da Library (`rbxassetid://72895946939278`), textos `Frutuoso HUB` / `© 2026 Frutuoso`, copyright e `discord.gg/ePd7VcXYX` (convite real, definido em `BRAND.DiscordInvite`). Nenhum link do GitHub aparece na interface (rodapé, pills ou `Get a key`).
+- Marca Frutuoso: logo no cabeçalho (`rbxassetid://98507253428744`, fallback em texto), logo quadrada do Discord igual à da Library (`rbxassetid://72895946939278`), textos `Frutuoso HUB` / `© 2026 Frutuoso`, copyright e `discord.gg/SPzDNe39p8` (convite real, definido em `BRAND.DiscordInvite`). Nenhum link do GitHub aparece na interface (rodapé, pills ou `Get a key`).
 - A linha `online / members` do card do Discord vem ao vivo da API pública de convites do Discord (`discord.com/api/v10/invites/<código>?with_counts=true`); fica oculta se o convite não existir. O mesmo vale para `Window:AddDiscordTab` da Library quando `Online`/`Members` não são passados (pills só aparecem se a API responder).
 - **Sem barra de abas** (Home/Settings removidas; a Home é a única tela e sobe para logo abaixo do header). A página de pagamento (**Purchase**) segue apenas no código, invisível, para reativar depois.
 - Layout compacto: a Home é empilhada com `UIListLayout` + `AutomaticSize.Y`; a janela adapta a altura ao conteúdo (`60 + Home`, ~880×490) e termina logo abaixo dos cards com 16 px (igual às laterais). O card Access key tem as linhas `Key status` (`Not checked` cinza → `Valid` verde `COL.Success` / `Invalid` vermelho `COL.Error`, conforme a validação real) e `Script version` (`BRAND.Version`), no estilo das linhas do card Session (28 px de altura contra 30 px do Session para as duas colunas fecharem exatamente na mesma altura sem espaçadores). O card do Discord tem entre o cabeçalho e o botão o texto `Get updates, report bugs and request new games.` (13 px, `COL.Muted`, `TextWrapped`, 1 linha).
@@ -165,11 +165,11 @@ O BLADE ODYSSEY já está mapeado para `games/blade_odyssey.lua` (basta subir o 
 - **Intro de abertura** (ao executar o loader, antes de qualquer tela): card escuro central (320×184) com anel girando (`UIStroke` 2px + `UIGradient` com transparência nas pontas; `Rotation` em tween linear em loop), logo `F` (`BRAND.DiscordLogo`), barra 200×6 (`COL.Input` + `COL.Light`, tween Sine) e status em `COL.Muted`, mais um X que fecha tudo. Etapas: `Initializing...` (0–20%) → `Detecting executor...` (20–40%, roda `detectExecutor`) → `Identifying game...` (40–65%, roda `detectGame`: GetProductInfo + universeId) → `Loading session...` (65–85%, `loadSession`) → `Building interface...` (85–100%, `buildHome()` monta a Home invisível). Cada etapa roda em `pcall` (se falhar, avisa e segue); ~0,4 s mínimos por etapa e mínimo de 2 s no total. `runIntro(onFinished)` faz fade out, cancela os tweens e destrói a intro, e chama `revealHome()` (Home `Visible = true` + fade in 0,30 s). `cleanup()` cancela a intro (`introCancelled`) e destrói tudo — o X funciona também durante a intro. `Load script`/ENTER **não** mostram mais intro: só validam a key e carregam o script, com o próprio botão mostrando `Checking...`/`Loading...` e `Active = false` até terminar (volta a `Load script` se a key for inválida ou der erro).
 - Cabeçalho com a logo do Frutuoso e botão **X** que abre um popup de confirmação (`Close loader?` / Cancel / Close) antes de fechar.
 - Console: tecla **F2** (log da checagem de key e erros).
-- `Get a key` copia `BRAND.KeyLink` (hoje `https://discord.gg/ePd7VcXYX`, o convite do Discord); `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
+- `Get a key` copia `BRAND.KeyLink` = `https://frutuoso-hub.pages.dev/key` (a página de key do site); `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
 - Validação da key (`CONFIG.KeyApiUrl` em `Loader.lua`):
   - se preenchido (`https://<worker>/api/key/validate`), o Loader chama
-    `GET <KeyApiUrl>?key=FRUTU-...` e aceita quando `{ "valid": true }`
-    (é o worker de keys em `FrutuosoSite/worker/`, que emite keys de 24 h);
+    `GET <KeyApiUrl>?key=FRUTUOSO-...` e aceita quando `{ "valid": true }`
+    (é o worker de keys em `FrutuosoSite/worker/`, que emite keys de 12 h);
   - se o worker não existir/estiver vazio, disser `valid: false` ou estiver fora do ar,
     o Loader cai no fallback `keys.json` (lista estática, ex.: `FRUTU-TEST-0001`,
     keys premium);
