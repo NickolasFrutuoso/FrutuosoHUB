@@ -222,6 +222,8 @@ local S = {
         bpDefs = nil, seasonId = nil, bpPremium = false, restartCost = 5000,
         resetText = "", combatReady = false, weaponSnap = nil, restartTry = {},
         stopPending = false, startPending = false, castWait = false,
+        selected = nil, labelByKey = nil, keyByLabel = nil, dropdownLabels = {},
+        dropdownSilent = false, dropdownSig = "", dropdownValueSig = "",
     },
     -- collectibles (map items, E prompt)
     collect = {
@@ -2576,8 +2578,42 @@ do
             RX.setQuestsAuto(v == true)
         end,
     })
+    ui.questsSelect = QuestsBox:AddDropdown("QuestsSelect", {
+        Text = "Select Quests",
+        Values = {},
+        Multi = true,
+        Searchable = true,
+        Callback = function(v)
+            local Q = S.quests
+            if Q.dropdownSilent then return end
+            local map = Q.keyByLabel or {}
+            local picked = {}
+            if type(v) == "table" then
+                for label, on in pairs(v) do
+                    if on == true or (on ~= false and type(label) ~= "number") then
+                        local key = map[tostring(label)]
+                        if key then picked[key] = true end
+                    end
+                end
+            end
+            local sel = {}
+            for key in pairs(Q.selected or {}) do sel[key] = false end
+            for _, t in ipairs(Q.tasks or {}) do
+                local key = tostring(t.sys) .. ":" .. tostring(t.id)
+                sel[key] = picked[key] == true
+            end
+            Q.selected = sel
+            if RX and RX.questsValueSig then Q.dropdownValueSig = RX.questsValueSig(sel) end
+            if Q.complete then
+                Q.forceFetch = true
+                Q.dataNext = 0
+                Q.cNext = 0
+            end
+            pcall(RX.questsUpdateStatus)
+        end,
+    })
     ui.questsRestartToggle = QuestsBox:AddToggle("QuestsAutoRestart", {
-        Text = "Auto Restart",
+        Text = "Auto Restart (Pass)",
         Default = true,
         Callback = function(v) S.quests.restart = v == true end,
     })
@@ -2587,6 +2623,11 @@ do
             S.quests.forceFetch = true
             S.quests.cNext = 0
             S.quests.dataNext = 0
+            pcall(function()
+                RX.questsFetch()
+                RX.questsSyncDropdown()
+                RX.questsUpdateStatus()
+            end)
         end,
     })
 
@@ -6626,6 +6667,71 @@ function RX.questsStopActions()
     releaseMotion()
 end
 
+function RX.questsValueSig(sel)
+    local Q = S.quests
+    local map = Q.keyByLabel or {}
+    local parts = {}
+    for _, label in ipairs(Q.dropdownLabels or {}) do
+        local key = map[label]
+        if key and sel and sel[key] == true then parts[#parts + 1] = label end
+    end
+    return table.concat(parts, "|")
+end
+
+function RX.questsSyncDropdown()
+    local Q = S.quests
+    local dd = ui.questsSelect
+    if not dd then return end
+    local tasks = Q.tasks or {}
+    local values, labelByKey, keyByLabel, seenLabel = {}, {}, {}, {}
+    for _, t in ipairs(tasks) do
+        local key = tostring(t.sys) .. ":" .. tostring(t.id)
+        if not labelByKey[key] then
+            local prefix = ""
+            if t.sys == "golden" then
+                prefix = (t.section == "Weekly") and "Weekly · " or "Daily · "
+            else
+                prefix = (t.track == "Premium") and "Pass Premium · " or "Pass · "
+            end
+            local base = prefix .. tostring(t.desc or t.target or t.id)
+            local label = base
+            local n = 2
+            while seenLabel[label] do
+                label = base .. " (" .. n .. ")"
+                n += 1
+            end
+            seenLabel[label] = true
+            values[#values + 1] = label
+            labelByKey[key] = label
+            keyByLabel[label] = key
+        end
+    end
+    Q.labelByKey, Q.keyByLabel, Q.dropdownLabels = labelByKey, keyByLabel, values
+    local old = Q.selected or {}
+    local newSel, selectedByLabel, sigParts = {}, {}, {}
+    for _, label in ipairs(values) do
+        local key = keyByLabel[label]
+        local on = true
+        if old[key] ~= nil then on = old[key] == true end
+        newSel[key] = on
+        if on then selectedByLabel[label] = true end
+        sigParts[#sigParts + 1] = key .. "=" .. label
+    end
+    Q.selected = newSel
+    local sig = table.concat(sigParts, "|")
+    local valueSig = RX.questsValueSig(newSel)
+    Q.dropdownSilent = true
+    if sig ~= (Q.dropdownSig or "") then
+        Q.dropdownSig = sig
+        pcall(function() dd:SetValues(values) end)
+    end
+    if valueSig ~= (Q.dropdownValueSig or "") then
+        Q.dropdownValueSig = valueSig
+        pcall(function() dd:SetValue(selectedByLabel) end)
+    end
+    Q.dropdownSilent = false
+end
+
 function RX.questsPickDamageTarget()
     for _, nm in ipairs({ "Giant Statue", "Colossal Titan", "Bandit Chief" }) do
         if ROWS[nm] then return nm end
@@ -6641,6 +6747,8 @@ function RX.questsDecide(now)
     local tasks = Q.tasks or {}
     local function usable(t)
         if t.sys == "bp" and t.track == "Premium" and not Q.bpPremium then return false end
+        local key = tostring(t.sys) .. ":" .. tostring(t.id)
+        if Q.selected ~= nil and Q.selected[key] == false then return false end
         return true
     end
     if #tasks == 0 then
@@ -6762,7 +6870,16 @@ function RX.questsDecide(now)
         Q.task = nil
         Q.mode = "idle"
         Q.phase = "idle"
-        Q.message = (Q.rawGolden or Q.rawBp) and "Waiting for reset" or "No quest data"
+        local anySelected = false
+        for _, t in ipairs(tasks) do
+            local key = tostring(t.sys) .. ":" .. tostring(t.id)
+            if Q.selected == nil or Q.selected[key] ~= false then anySelected = true; break end
+        end
+        if not anySelected and #tasks > 0 then
+            Q.message = "No quests selected"
+        else
+            Q.message = (Q.rawGolden or Q.rawBp) and "Waiting for reset" or "No quest data"
+        end
         RX.questsStopActions()
         return
     end
@@ -7064,6 +7181,7 @@ function RX.questsAutoTick()
         Q.forceFetch = false
         Q.dataNext = now + 3.0
         RX.questsFetch()
+        RX.questsSyncDropdown()
         RX.questsDecide(now)
         RX.questsUpdateStatus()
     end
@@ -7098,6 +7216,14 @@ pcall(function() if ui.collectStatusBox then ui.collectStatusBox:SetPoppedOut(fa
 pcall(function() if ui.questStatusBox then ui.questStatusBox:SetPoppedOut(false) end end)
 pcall(RX.collectUpdateStatus)
 pcall(RX.questsUpdateStatus)
+
+task.spawn(function()
+    pcall(function()
+        RX.questsFetch()
+        RX.questsSyncDropdown()
+        RX.questsUpdateStatus()
+    end)
+end)
 
 task.spawn(function()
     while S.alive do
