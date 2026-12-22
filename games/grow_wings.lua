@@ -133,10 +133,10 @@ local S = {
     autoIndex = true,
     autoClaim = true,
     antiAfk = true,
-    targetMode = "Rarity",
-    rarity = "Any",
+    rarities = { Any = true },
+    autoFeather = true,
     delay = 0.35,
-    maxAlt = 3000,
+    maxAlt = 1200,
     cooldown = 30,
     autoFixRender = true,
     autoClimb = true,
@@ -178,6 +178,17 @@ local S = {
     giftReady = 0,
     indexReady = 0,
     indexDisc = 0,
+    feathersGot = 0,
+    featherN = 0,
+    wantAbove = false,
+    wantCount = 0,
+    sky = nil,
+    radar = nil,
+    radarWanted = 0,
+    radarTgt = nil,
+    skyCycle = nil,
+    freshUntil = 0,
+    _lastFeathers = nil,
     islandCache = {},
     codeText = "",
     missUntil = {},
@@ -192,8 +203,9 @@ local S = {
 
 local PREF_KEYS = {
     "autoCatch", "autoDeposit", "teleport", "autoMolt", "autoTraining", "autoPens",
-    "autoTramp", "autoPen", "autoSell", "autoTree", "autoGift", "autoIndex", "autoClaim", "antiAfk", "targetMode",
-    "rarity", "delay", "maxAlt", "cooldown", "autoFixRender", "autoClimb", "sellBelow", "sellMax", "sellKeep",
+    "autoTramp", "autoPen", "autoSell", "autoTree", "autoGift", "autoIndex", "autoClaim", "antiAfk",
+    "rarities", "autoFeather", "delay", "maxAlt", "cooldown", "autoFixRender", "autoClimb", "sellBelow",
+    "sellMax", "sellKeep",
 }
 
 local RX = {}
@@ -481,7 +493,7 @@ end
 
 -- Proxima ilha (Rest) acima da ancora que ainda da para alcancar sem estourar a stamina.
 RX.nextHop = function()
-    local reach = RX.reachCap(150)
+    local reach = RX.reachCap(200)
     local ch, root = RX.character()
     local pp = root and root.Position or Vector3.zero
     local anchor = tonumber(S.anchorY) or 0
@@ -489,7 +501,7 @@ RX.nextHop = function()
     for _, e in ipairs(RX.islandSpots()) do
         if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
             local y = e.spot.Y
-            if y > anchor + 25 and y <= math.min(reach, RX.HOP_MAX_Y) then
+            if y > anchor + 25 and y <= reach then
                 local d = Vector3.new(e.spot.X - pp.X, 0, e.spot.Z - pp.Z).Magnitude
                 local score = -y + d * 0.25
                 if not bestScore or score < bestScore then best, bestScore = e, score end
@@ -501,14 +513,64 @@ end
 
 -- Bichos acima de ~520 studs ficam rapidos demais (corrente de vento) e o ima falha; acima
 -- disso tambem comeca a custar stamina demais. Entao o alvo e limitado por altura.
-RX.TARGET_MAX_Y = 520
+RX.TARGET_MAX_Y = 520      -- (legado) nao usado quando RX.maxTargetY() existe
 RX.HOP_MAX_Y = 340
 
-RX.wildAllowed = function(w, reach)
+-- Teto de altura alcancavel de graca: FreeClimbCap(topo da ilha mais alta) + 55. As ilhas Rest vao
+-- ate o Tier 5 (~912 de Y) -> teto ~1200. Serve para (a) nao perseguir bicho alto demais (ex.: band
+-- 7+ / Cosmic em Y 6000) e (b) limitar o slider Max Height.
+-- Anda a corrente de pulos (chao -> T1 -> T2 ...) usando FreeClimbCap(ancora)+200 e devolve a
+-- ancora mais alta alcancavel (as ilhas Rest vao ate o Tier 5, ~915; pousar nelas recupera a
+-- stamina, entao o pulo T4->T5 medido custou 0 de stamina).
+RX.topIslandY = function()
+    local M = RX.mod()
+    local cfg = M.Config
+    if not (cfg and cfg.FreeClimbCap) then return 575 end
+    local ys = {}
+    for _, e in ipairs(RX.islandSpots()) do
+        if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then ys[#ys + 1] = e.spot.Y end
+    end
+    table.sort(ys)
+    local anchor = 4
+    for _ = 1, 8 do
+        local ok, cap = pcall(cfg.FreeClimbCap, anchor)
+        local lim = (ok and type(cap) == "number" and cap > 0 and cap < 1e8) and (cap + 200) or (anchor + 200)
+        local nxt
+        for _, y in ipairs(ys) do
+            if y > anchor + 25 and y <= lim then nxt = y end
+        end
+        if not nxt then break end
+        anchor = nxt
+    end
+    return anchor
+end
+
+RX.maxTargetY = function()
+    if S._maxTargetY and os.clock() < (S._maxTargetAt or 0) then return S._maxTargetY end
+    local M = RX.mod()
+    local cfg = M.Config
+    local cap = 800
+    if cfg and cfg.FreeClimbCap then
+        local ok, v = pcall(cfg.FreeClimbCap, RX.topIslandY())
+        if ok and type(v) == "number" and v > 0 and v < 1e8 then cap = v + 55 end
+    end
+    local y = math.min(cap, tonumber(S.maxAlt) or 1200)
+    S._maxTargetY = y
+    S._maxTargetAt = os.clock() + 20
+    return y
+end
+
+-- w e "desejado" pela escolha de raridades (independente de altura/alcance)
+RX.wildWanted = function(w)
     if not w.moving then return false end
     if w.order > RX.safeOrder() then return false end
-    if S.rarity ~= "Any" and w.r ~= S.rarity then return false end
-    if w.pos.Y > math.min(reach, RX.TARGET_MAX_Y) then return false end
+    if w.pos.Y > RX.maxTargetY() then return false end
+    return RX.rarityWanted(w.r)
+end
+
+RX.wildAllowed = function(w, reach)
+    if not RX.wildWanted(w) then return false end
+    if w.pos.Y > math.min(reach, RX.maxTargetY()) then return false end
     return true
 end
 
@@ -562,6 +624,9 @@ RX.restSpot = function()
     return best
 end
 
+-- Escolhe SEMPRE pelo mais raro primeiro (multi escolha: ex. Legendary+Mythic -> Mythic antes de
+-- Legendary), desempatando por distancia. Tambem anota S.wantAbove (existe alvo desejado acima do
+-- alcance -> vale subir de ilha) e S.wantCount (quantos alvos desejados estao visiveis).
 RX.pickWild = function()
     local list = RX.wilds()
     local now = os.clock()
@@ -569,20 +634,252 @@ RX.pickWild = function()
     if not root then return nil end
     local pp = root.Position
     local reach = RX.reachCap()
+    local limY = math.min(reach, RX.maxTargetY())
     local best, bestScore
+    local wantAbove, wantCount = false, 0
     for _, w in ipairs(list) do
-        if RX.wildAllowed(w, reach) and (S.missUntil[w.id] or 0) <= now then
-            local d = (w.pos - pp).Magnitude
-            if S.teleport or d <= 30 then
-                local score = d
-                if S.targetMode == "Rarity" then score = -w.order * 100000 + d end
-                if not bestScore or score < bestScore then
-                    best, bestScore = w, score
+        if RX.wildWanted(w) then
+            wantCount = wantCount + 1
+            if w.pos.Y > limY then wantAbove = true end
+            if w.pos.Y <= limY and (S.missUntil[w.id] or 0) <= now then
+                local d = (w.pos - pp).Magnitude
+                if S.teleport or d <= 30 then
+                    local score = -w.order * 100000 + d
+                    if not bestScore or score < bestScore then
+                        best, bestScore = w, score
+                    end
                 end
             end
         end
     end
+    S.wantAbove = wantAbove
+    S.wantCount = wantCount
     return best
+end
+
+--// ===================== RARIDADES (MULTI ESCOLHA) =====================
+-- S.rarities = { Any = true } ou { Legendary = true, Mythic = true } (formato do dropdown Multi).
+RX.RARITY_LIST = { "Any", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic" }
+
+RX.normRarities = function(v)
+    local out = {}
+    if type(v) == "table" then
+        for k, x in pairs(v) do
+            if x == true and type(k) == "string" then out[k] = true
+            elseif type(x) == "string" then out[x] = true end
+        end
+    elseif type(v) == "string" and v ~= "" then
+        out[v] = true
+    end
+    local has = false
+    for k in pairs(out) do if k ~= "Any" then has = true end end
+    if not has then out = { Any = true } end
+    return out
+end
+
+RX.rarityWanted = function(rar)
+    local sel = S.rarities
+    if type(sel) ~= "table" then return true end
+    if sel.Any == true then return true end
+    if sel[rar] == true then return true end
+    for _, v in pairs(sel) do if v == rar then return true end end
+    return false
+end
+
+RX.rarityText = function()
+    local sel = S.rarities
+    if type(sel) ~= "table" or sel.Any == true then return "Any" end
+    local t = {}
+    for _, r in ipairs(RX.RARITY_LIST) do
+        if r ~= "Any" and (sel[r] == true or sel[r] == r) then t[#t + 1] = r end
+    end
+    return #t > 0 and table.concat(t, "+") or "Any"
+end
+
+--// ===================== RADAR DO CEU (Runtime.Pets) =====================
+-- PetRender so desenha bicho num raio de ~700-820 studs do jogador, entao quem esta no chao nao "ve"
+-- um Mythic no band 5 (Y 588-900). Runtime.Pets tem TODOS os bichos do ceu (Configuration com
+-- Species, State="Wild", CX/CY/CZ, Band): serve de radar para escolher a ilha certa antes de subir.
+RX.skyRadar = function(force)
+    local now = os.clock()
+    if not force and S.radar and now - (S.radarAt or 0) < 0.8 then return S.radar end
+    S.radarAt = now
+    local out = {}
+    local GW = RX.gw()
+    local RT = GW and GW:FindFirstChild("Runtime")
+    local pets = RT and RT:FindFirstChild("Pets")
+    if pets then
+        for _, m in ipairs(pets:GetChildren()) do
+            if m:GetAttribute("State") == "Wild" then
+                local sp = m:GetAttribute("Species")
+                if sp then
+                    local order, rar = RX.rarityOf(sp)
+                    out[#out + 1] = {
+                        id = m.Name, sp = sp, r = rar, order = order,
+                        y = tonumber(m:GetAttribute("CY")) or 0,
+                        band = tonumber(m:GetAttribute("Band")) or 0,
+                        x = tonumber(m:GetAttribute("CX")) or 0,
+                        z = tonumber(m:GetAttribute("CZ")) or 0,
+                    }
+                end
+            end
+        end
+    end
+    S.radar = out
+    return out
+end
+
+-- Melhor alvo do radar: so raridades marcadas, ordem segura, altura alcancavel; mais raro primeiro
+-- e, dentro da mesma raridade, o mais baixo (mais facil de alcancar).
+RX.radarPick = function()
+    local list = RX.skyRadar()
+    local capY = RX.maxTargetY()
+    local best, bestScore, wanted = nil, nil, 0
+    for _, e in ipairs(list) do
+        if e.order <= RX.safeOrder() and RX.rarityWanted(e.r) and e.y <= capY then
+            wanted = wanted + 1
+            local score = -e.order * 100000 + e.y
+            if not bestScore or score < bestScore then best, bestScore = e, score end
+        end
+    end
+    S.radarWanted = wanted
+    return best
+end
+
+-- Ilha Rest mais baixa cuja altura ja alcanca o bicho (FreeClimbCap(ilha)+55 >= y).
+RX.anchorFor = function(y)
+    local M = RX.mod()
+    local cfg = M.Config
+    if not (cfg and cfg.FreeClimbCap) then return nil end
+    local best
+    for _, e in ipairs(RX.islandSpots()) do
+        if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
+            local ok, cap = pcall(cfg.FreeClimbCap, e.spot.Y)
+            if ok and type(cap) == "number" and cap + 55 >= y then
+                if not best or e.spot.Y < best.spot.Y then best = e end
+            end
+        end
+    end
+    return best
+end
+
+-- Proximo pulo na direcao do objetivo (goalY): a ilha mais alta que da para alcancar agora
+-- (FreeClimbCap(ancora)+200, ja validado: pousar em ilha Rest recupera a stamina) e que nao passe
+-- do alvo + 60.
+RX.hopToward = function(goalY)
+    local reach = RX.reachCap(200)
+    local anchor = tonumber(S.anchorY) or 0
+    local best
+    for _, e in ipairs(RX.islandSpots()) do
+        if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
+            local y = e.spot.Y
+            if y > anchor + 25 and y <= reach and (not goalY or y <= goalY + 60) then
+                if not best or y > best.spot.Y then best = e end
+            end
+        end
+    end
+    return best
+end
+
+--// ===================== PENAS (fallback quando nao ha alvo) =====================
+-- Penas ficam em workspace.GWFeathers.OutlinedGroup (modelos "GWFeather") e sao coletadas SOZINHAS
+-- quando o jogador chega a ~9 studs (Config.Feathers.PenMagnet; Skypickup 9 no ceu).
+-- Penas de pen: nascem a cada 70-110 s por pet do pen, ate 25 no chao (PenCap).
+RX.featherList = function()
+    local out = {}
+    local fr = workspace:FindFirstChild("GWFeathers")
+    local og = fr and fr:FindFirstChild("OutlinedGroup")
+    if not og then return out end
+    for _, m in ipairs(og:GetChildren()) do
+        if m.Name == "GWFeather" then
+            local ok, pos = pcall(function() return m:GetPivot().Position end)
+            if ok and typeof(pos) == "Vector3" then out[#out + 1] = { pos = pos, model = m } end
+        end
+    end
+    return out
+end
+
+-- Conta penas ganhas (delta do attr Feathers) e separa o que veio do pen/ceu
+RX.featherCount = function()
+    local now = os.clock()
+    local f = tonumber(P:GetAttribute("Feathers")) or 0
+    if S._lastFeathers == nil then S._lastFeathers = f end
+    if f > S._lastFeathers then
+        S.feathersGot = (S.feathersGot or 0) + (f - S._lastFeathers)
+        S.lastFeatherAt = now
+    end
+    S._lastFeathers = f
+end
+
+-- Fica no plot (pen) coletando as penas que aparecem: teleporta pra pena mais perto, o servidor
+-- coleta por proximidade. Sem pena no chao -> espera no ninho (elas nascem com o tempo).
+RX.featherStep = function()
+    local now = os.clock()
+    S.phase = "penas"
+    local list = RX.featherList()
+    S.featherN = #list
+    local ch, root = RX.character()
+    if not root then return end
+    if #list == 0 then
+        local nest = RX.nestPos()
+        if nest and (root.Position - nest).Magnitude > 12 and now - (S.lastNestTp or 0) > 1.0 then
+            RX.tp(nest, 4)
+            S.lastNestTp = now
+        end
+        S.featherBusy = now + 0.4
+        return
+    end
+    if now < (S.featherBusy or 0) then return end
+    local pp = root.Position
+    local best, bd
+    for _, e in ipairs(list) do
+        local d = (e.pos - pp).Magnitude
+        if not bd or d < bd then best, bd = e, d end
+    end
+    if best then
+        RX.tp(best.pos, 2)
+        S.featherBusy = now + 0.4
+        S.lastFeatherAt = now
+    end
+end
+
+--// ===================== CEU: RESET A CADA 5 MIN =====================
+-- Config.SkyReset: Period=300 s, FogSeconds=15 (fase >= 285 = nevoa/reset), SoonSeconds=60,
+-- FreshWaveRareBoost=1.5 (leva nova vem mais rara). Fase = Config.SkyPhase(serverTime, SkyOffset).
+RX.skyInfo = function()
+    local M = RX.mod()
+    local cfg = M.Config
+    local sr = cfg and cfg.SkyReset
+    if not sr then return nil end
+    local GW = RX.gw()
+    local RT = GW and GW:FindFirstChild("Runtime")
+    local off = RT and (tonumber(RT:GetAttribute("SkyOffset")) or 0) or 0
+    local ok, ph, cyc, fog = pcall(cfg.SkyPhase, workspace:GetServerTimeNow(), off)
+    if not ok or type(ph) ~= "number" then return nil end
+    local resetIn = math.max(0, sr.Period - ph)
+    local fogLeft = 0
+    if fog then
+        fogLeft = math.max(0, (sr.FogSeconds or 15) - (ph - (sr.Period - (sr.FogSeconds or 15))))
+        resetIn = resetIn + (sr.FogSeconds or 15)
+    end
+    return { phase = ph, cycle = cyc, fog = fog == true, fogLeft = fogLeft, resetIn = resetIn,
+        soon = (sr.Period - ph) <= (sr.SoonSeconds or 60) }
+end
+
+RX.skyTick = function()
+    local now = os.clock()
+    local info = RX.skyInfo()
+    S.sky = info
+    if not info then return end
+    if S.skyCycle ~= nil and info.cycle ~= S.skyCycle then
+        -- resetou: leva nova (FreshWaveRareBoost) -> prioridade total para os bichos
+        S.freshUntil = now + 20
+        S.message = "ceu resetou: nova leva"
+        S.missUntil = {}
+    end
+    S.skyCycle = info.cycle
+    S.skyFog = info.fog
+    S.skyEta = info.resetIn
 end
 
 --// ===================== AUTO CATCH (FLUXO PRINCIPAL) =====================
@@ -594,6 +891,7 @@ RX.catchStep = function()
     local now = os.clock()
     local ch, root = RX.character()
     if not root then S.phase = "sem personagem"; return end
+    RX.featherCount()
 
     -- 0) contador real de capturas (Stats.Catches do snapshot): pega tanto o carry quanto o banco automatico
     local snap0 = RX.snapshot()
@@ -789,11 +1087,44 @@ RX.catchStep = function()
         return
     end
 
-    -- 4) escolhe alvo e gruda nele
+    -- 4) escolhe alvo (sempre do mais raro para o menos raro dentro das raridades marcadas)
     local w = RX.pickWild()
     if not w then
-        -- raridade escolhida nao apareceu no alcance: sobe para a proxima ilha (Rest) alcancavel
-        if S.rarity ~= "Any" and S.autoClimb and ratio > 0.5 and fc == "Grounded" and now >= (S.hopBusy or 0) then
+        -- pulo em andamento: espera pousar (nao deixa o featherStep puxar de volta pro chao)
+        if (S.hopBusy or 0) > now then
+            S.phase = "subindo"
+            S.target = "—"
+            return
+        end
+        -- Radar (Runtime.Pets): o alvo mais raro alcancavel pode estar fora do alcance do render.
+        -- Se for preciso outra altura, sobe de ilha em ilha ate la; se ja estamos na altura, espera.
+        local tgt = RX.radarPick()
+        S.radarTgt = tgt and (tostring(tgt.sp) .. " · " .. tostring(tgt.r) .. " · y " .. tostring(math.floor(tgt.y))) or nil
+        if tgt and S.autoClimb and now >= (S.noHopUntil or 0) then
+            local need = RX.anchorFor(tgt.y)
+            local anchor = tonumber(S.anchorY) or 0
+            if need and anchor + 20 < need.spot.Y and fc == "Grounded" and ratio > 0.35 then
+                local hop = RX.hopToward(need.spot.Y)
+                if hop then
+                    RX.tp(hop.spot, 0)
+                    S.hopBusy = now + 1.2
+                    S.busyUntil = now + 1.2
+                    S.phase = "subindo"
+                    S.restPlace = hop.name
+                    S.message = "subindo para " .. hop.name
+                    return
+                end
+                S.noHopUntil = now + 8
+            elseif need and anchor + 20 >= need.spot.Y then
+                -- ja estamos na ilha certa: espera o modelo aparecer (nao desce pras penas)
+                S.phase = tgt.y > (RX.reachCap() or 0) and "sem alcance" or "aguardando"
+                S.target = S.radarTgt
+                S.busyUntil = now + 0.15
+                return
+            end
+        end
+        -- ainda assim, bicho desejado visivel acima do alcance: sobe para a proxima ilha
+        if S.wantAbove and S.autoClimb and ratio > 0.5 and fc == "Grounded" and now >= (S.noHopUntil or 0) then
             local hop = RX.nextHop()
             if hop then
                 RX.tp(hop.spot, 0)
@@ -804,8 +1135,22 @@ RX.catchStep = function()
                 S.message = "subindo para " .. hop.name
                 return
             end
+            -- nada acima alcancavel: nao fica subindo/descendo a toa, vai farmar pena por um tempo
+            S.noHopUntil = now + 8
         end
-        if S.rarity ~= "Any" then S.phase = "sem " .. S.rarity else S.phase = "sem bicho" end
+        -- nenhum bicho desejado: farma penas no plot (pen). pickWild roda todo tick, entao bicho que
+        -- aparecer (ex.: leva nova depois do reset do ceu) tem prioridade imediata.
+        if S.autoFeather then
+            RX.featherStep()
+            S.target = "—"
+            S.busyUntil = now + 0.12
+            return
+        end
+        if S.wantCount and S.wantCount > 0 then
+            S.phase = "sem alcance"
+        else
+            S.phase = "sem bicho"
+        end
         S.target = "—"
         S.busyUntil = now + 0.2
         return
@@ -1220,7 +1565,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.3")
+Window:SetVersion("v0.4")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1257,19 +1602,17 @@ ui.teleportToggle = CatchBox:AddToggle("Teleport", {
     Default = S.teleport,
     Callback = function(v) if S._applying then return end S.teleport = v == true; RX.savePrefs() end,
 })
-ui.targetDropdown = CatchBox:AddDropdown("TargetMode", {
-    Text = "Target",
-    Values = { "Rarity", "Near" },
-    Default = S.targetMode,
-    Multi = false,
-    Callback = function(v) S.targetMode = tostring(v); RX.savePrefs() end,
+ui.rarityDropdown = CatchBox:AddDropdown("Rarities", {
+    Text = "Rarities",
+    Values = RX.RARITY_LIST,
+    Default = S.rarities,
+    Multi = true,
+    Callback = function(v) if S._applying then return end S.rarities = RX.normRarities(v); RX.savePrefs() end,
 })
-ui.rarityDropdown = CatchBox:AddDropdown("Rarity", {
-    Text = "Rarity",
-    Values = { "Any", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic" },
-    Default = S.rarity,
-    Multi = false,
-    Callback = function(v) S.rarity = tostring(v); RX.savePrefs() end,
+ui.autoFeatherToggle = CatchBox:AddToggle("AutoFeather", {
+    Text = "Auto Feather",
+    Default = S.autoFeather,
+    Callback = function(v) if S._applying then return end S.autoFeather = v == true; RX.savePrefs() end,
 })
 ui.delaySlider = CatchBox:AddSlider("Delay", {
     Text = "Delay",
@@ -1284,9 +1627,9 @@ ui.maxAltSlider = CatchBox:AddSlider("MaxHeight", {
     Text = "Max Height",
     Default = S.maxAlt,
     Min = 100,
-    Max = 3000,
+    Max = 1500,
     Rounding = 0,
-    Callback = function(v) S.maxAlt = tonumber(v) or 3000; RX.savePrefs() end,
+    Callback = function(v) S.maxAlt = tonumber(v) or 1200; RX.savePrefs() end,
 })
 ui.coolSlider = CatchBox:AddSlider("Cooldown", {
     Text = "Cooldown",
@@ -1335,6 +1678,9 @@ ui.fMolt = UI.Row(FarmStatus, { Label = "Molt", Value = "—" })
 ui.fCool = UI.Row(FarmStatus, { Label = "Cooldown", Value = "—" })
 ui.fReach = UI.Row(FarmStatus, { Label = "Reach", Value = "—" })
 ui.fRest = UI.Row(FarmStatus, { Label = "Rest", Value = "—" })
+ui.fSky = UI.Row(FarmStatus, { Label = "Sky Reset", Value = "—" })
+ui.fRadar = UI.Row(FarmStatus, { Label = "Radar", Value = "—" })
+ui.fFeathers = UI.Row(FarmStatus, { Label = "Feathers", Value = "0" })
 ui.fMessage = UI.Row(FarmStatus, { Label = "Message", Value = "—", Last = true })
 
 --// ===================== UPGRADES TAB (ARVORE DE HABILIDADES) =====================
@@ -1633,6 +1979,24 @@ RX.refreshLabels = function()
         ui.fReach:SetValue(string.format("Y %.0f (voce %.0f)", reach, y))
     end
     if ui.fRest then ui.fRest:SetValue(tostring(S.restPlace or "—")) end
+    if ui.fSky then
+        local sk = S.sky
+        if sk then
+            local sec = math.max(0, math.floor(sk.resetIn or 0))
+            local txt = string.format("%dm %02ds", sec // 60, sec % 60)
+            if sk.fog then txt = "FOG " .. tostring(math.floor(sk.fogLeft or 0)) .. "s" end
+            if sk.soon and not sk.fog then txt = "soon " .. txt end
+            ui.fSky:SetValue(txt)
+        else
+            ui.fSky:SetValue("—")
+        end
+    end
+    if ui.fRadar then
+        ui.fRadar:SetValue(S.radarTgt and tostring(S.radarTgt) or ("— (" .. tostring(S.radarWanted or 0) .. " na sky)"))
+    end
+    if ui.fFeathers then
+        ui.fFeathers:SetValue("+" .. RX.fmt(S.feathersGot or 0) .. " · " .. tostring(S.featherN or 0) .. " no chao")
+    end
     if ui.fMessage then ui.fMessage:SetValue(S.message ~= "" and S.message or "—") end
 
     if ui.upTiles then
@@ -1758,8 +2122,18 @@ RX.statusTable = function()
         indexDisc = S.indexDisc or 0,
         autoClaim = S.autoClaim,
         antiAfk = S.antiAfk,
-        targetMode = S.targetMode,
-        rarity = S.rarity,
+        rarities = S.rarities,
+        rarityText = RX.rarityText(),
+        autoFeather = S.autoFeather,
+        featherN = S.featherN or 0,
+        feathersGot = S.feathersGot or 0,
+        wantAbove = S.wantAbove == true,
+        wantCount = S.wantCount or 0,
+        skyFog = S.skyFog == true,
+        skyEta = S.skyEta or 0,
+        radarTgt = S.radarTgt,
+        radarWanted = S.radarWanted or 0,
+        maxTargetY = RX.maxTargetY(),
         delay = S.delay,
         sellBelow = S.sellBelow,
         sellMax = S.sellMax,
@@ -1840,7 +2214,7 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "autoDeposit" then setToggle("autoDeposit", "autoDepositToggle", v)
                     elseif k == "autoFixRender" then setToggle("autoFixRender", "fixRenderToggle", v)
                     elseif k == "autoClimb" then setToggle("autoClimb", "autoClimbToggle", v)
-                    elseif k == "maxAlt" then S.maxAlt = math.clamp(tonumber(v) or 3000, 100, 3000)
+                    elseif k == "maxAlt" then S.maxAlt = math.clamp(tonumber(v) or 1200, 100, 1500)
                         if ui.maxAltSlider then pcall(function() ui.maxAltSlider:SetValue(S.maxAlt) end) end
                     elseif k == "cooldown" then S.cooldown = math.clamp(tonumber(v) or 45, 10, 120)
                         if ui.coolSlider then pcall(function() ui.coolSlider:SetValue(S.cooldown) end) end
@@ -1862,12 +2236,15 @@ control.OnInvoke = function(cmd, arg)
                         if ui.delaySlider then pcall(function() ui.delaySlider:SetValue(S.delay) end) end
                     elseif k == "sellBelow" then S.sellBelow = math.clamp(tonumber(v) or 50, 10, 500)
                         if ui.sellBelowSlider then pcall(function() ui.sellBelowSlider:SetValue(S.sellBelow) end) end
-                    elseif k == "targetMode" then
-                        S.targetMode = tostring(v) == "Near" and "Near" or "Rarity"
-                        if ui.targetDropdown then pcall(function() ui.targetDropdown:SetValue(S.targetMode) end) end
-                    elseif k == "rarity" then
-                        S.rarity = tostring(v)
-                        if ui.rarityDropdown then pcall(function() ui.rarityDropdown:SetValue(S.rarity) end) end
+                    elseif k == "autoFeather" then setToggle("autoFeather", "autoFeatherToggle", v)
+                    elseif k == "rarities" or k == "rarity" then
+                        local nv = RX.normRarities(v)
+                        S.rarities = nv
+                        if ui.rarityDropdown then
+                            S._applying = true
+                            pcall(function() ui.rarityDropdown:SetValue(nv) end)
+                            S._applying = false
+                        end
                     elseif k == "sellMax" then
                         S.sellMax = tostring(v)
                         if ui.sellMaxDropdown then pcall(function() ui.sellMaxDropdown:SetValue(S.sellMax) end) end
@@ -1906,6 +2283,7 @@ setToggle("autoFixRender", "fixRenderToggle", S.autoFixRender)
 setToggle("autoClimb", "autoClimbToggle", S.autoClimb)
 setToggle("autoDeposit", "autoDepositToggle", S.autoDeposit)
 setToggle("teleport", "teleportToggle", S.teleport)
+setToggle("autoFeather", "autoFeatherToggle", S.autoFeather)
 setToggle("autoMolt", "autoMoltToggle", S.autoMolt)
 setToggle("autoTraining", "autoTrainingToggle", S.autoTraining)
 setToggle("autoPens", "autoPensToggle", S.autoPens)
@@ -1915,8 +2293,11 @@ setToggle("autoSell", "autoSellToggle", S.autoSell)
 setToggle("autoClaim", "autoClaimToggle", S.autoClaim)
 setToggle("antiAfk", "antiAfkToggle", S.antiAfk)
 pcall(function()
-    if ui.targetDropdown then ui.targetDropdown:SetValue(S.targetMode) end
-    if ui.rarityDropdown then ui.rarityDropdown:SetValue(S.rarity) end
+    if ui.rarityDropdown then
+        S._applying = true
+        pcall(function() ui.rarityDropdown:SetValue(RX.normRarities(S.rarities)) end)
+        S._applying = false
+    end
     if ui.delaySlider then ui.delaySlider:SetValue(S.delay) end
     if ui.coolSlider then ui.coolSlider:SetValue(S.cooldown) end
     if ui.maxAltSlider then ui.maxAltSlider:SetValue(S.maxAlt) end
@@ -1952,6 +2333,7 @@ end)
 -- Loop de economia: upgrades, pets, claims, molt, anti afk
 task.spawn(function()
     while S.alive do
+        pcall(RX.skyTick)
         pcall(RX.moltTick)
         pcall(RX.upgradeTick)
         pcall(RX.treeTick)

@@ -188,3 +188,59 @@ Any 23 em 40 s (0 misses); Rare 4 em 40 s com subida automática de ilhas; 5/5 n
   intervalo 6 s); se não resolver, `Rejoin` pela aba Config.
 - Medido depois da correção: 12 capturas em 20 s (0 misses), 24 em 30 s, 2 pastas (1 fantasma + 1
   ativa), `loopErr = nil`.
+
+
+## v0.4 — Raridades multi escolha (mais raro primeiro), farm de penas no plot, radar do céu e reset de 5 min
+
+**Raridades (multi escolha)**
+- Dropdown `Rarities` virou `Multi = true` (Any / Common / Uncommon / Rare / Epic / Legendary / Mythic);
+  `S.rarities` = mapa `{ Legendary = true, Mythic = true }`; `RX.normRarities`, `RX.rarityWanted`,
+  `RX.rarityText` ("Legendary+Mythic"). "Any" (ou nada) = tudo até Mythic (Cosmic+ continua fora: kick).
+- `RX.pickWild` sempre escolhe pelo **mais raro primeiro** (`score = -order*100000 + dist`) — não existe
+  mais o dropdown Target/Near. `S.wantCount` = alvos desejados visíveis, `S.wantAbove` = existe alvo
+  acima do alcance atual.
+- `RX.wildWanted(w)` = movimento + ordem segura + raridade marcada + `y <= RX.maxTargetY()`.
+
+**Altura que dá para alcançar (ilhas Rest)**
+- `FreeClimbCap(y) ≈ 1.3*y + 60`; com âncora no topo de uma ilha, `reach = FreeClimbCap(âncora) + 55`.
+- As ilhas Rest vão até o Tier 5 (Y ≈ 915). `RX.topIslandY()` anda a corrente de pulos
+  (`cap(âncora)+200`) e dá 937; `RX.maxTargetY()` = `FreeClimbCap(topo)+55` → ~1270 (limitado pelo
+  slider Max Height, padrão 1200). Medido: pular T4 (582) → T5 (915) custou **0 de stamina** (pousar
+  em ilha Rest recupera), então o pulo usa margem 200; `RX.nextHop`/`RX.hopToward` sobem de 1 em 1.
+- Bands (Config.World.Bands) por altitude: B4 328-560 (SkyWhale Legendary), B5 588-900
+  (ThunderBat Mythic, Hummingbird/Raiju Epic, FeatheredSerpent Secret), B6 930-1478 (Pegasus Mythic).
+  B7+ só com âncora acima de 915 — fora do alcance.
+
+**Radar do céu (`Runtime.Pets`)**
+- PetRender só desenha a ~700-820 studs; quem está no chão não "vê" o Mythic do band 5.
+  `Runtime.Pets` (445 Configurations) tem TODOS: `Species`, `State="Wild"`, `CX/CY/CZ`, `Band`.
+  `RX.skyRadar` (cache 0,8 s) + `RX.radarPick` (mais raro primeiro; empate pelo mais baixo) => alvo e
+  altura; `RX.anchorFor(y)` = ilha Rest mais baixa que já alcança o bicho; `RX.hopToward` sobe até ela.
+  Linha `Radar` no status (ex.: `ThunderBat · Mythic · y 833` ou `— (N na sky)`).
+- Medido com Rarities = Legendary+Mythic: achou ThunderBat (Mythic, y 833) pelo radar, subiu
+  chão→T2→T3→T4→T5 em ~5 s, capturou e colocou no pen (`swap slot 9: SkyWhale -> ThunderBat`);
+  depois, sem alvo, ficou nas penas (+717 penas em 40 s).
+
+**Farm de penas no plot (fallback)**
+- Nada desejado no alcance/radar => `Auto Feather` (padrão ON): `workspace.GWFeathers.OutlinedGroup`
+  tem modelos `GWFeather` (penas de pen; nascem a cada 70-110 s por pet do pen, PenCap 25) e
+  `GWFeatherBeacon` (feixe). Basta chegar a ~9 studs (PenMagnet 9; pickup é automático no servidor).
+  `RX.featherStep` teleporta para a pena mais perto (Y+2), cooldown 0,4 s; sem pena no chão, fica no
+  ninho (`Feathers.NestPosition`) esperando nascer. Penas do céu (SkyHeap) valem 2,2x (SkyMult).
+- `RX.featherCount` soma o delta do attr `Feathers` (linha `Feathers`: `+ganhas · N no chão`).
+- Prioridade: `pickWild` (modelo visível) e o radar rodam todo tick (0,06 s) ANTES das penas — bicho
+  que aparece (inclusive leva nova pós-reset) puxa o script na hora; penas só quando não há alvo.
+- Se o alvo existe mas exige outra altura e não há ilha alcançável, `S.noHopUntil` (8 s) evita ficar
+  subindo/descendo; upgrades (árvore) continuam rodando no loop de economia.
+
+**Reset do céu (5 min) — `Config.SkyReset`**
+- `Period = 300`, `FogSeconds = 15` (fase ≥ 285 = névoa/reset), `SoonSeconds = 60`
+  ("Sky resets in 1 minute!"), `FreshWaveRareBoost = 1.5` (leva nova vem mais rara), `GraceSeconds = 5`.
+- `RX.skyInfo()` usa `Config.SkyPhase(workspace:GetServerTimeNow(), Runtime.SkyOffset)` →
+  `S.skyEta` (segundos até o reset), `S.skyFog`, `soon`; `RX.skyTick` (loop de economia) detecta a
+  troca de ciclo e marca `S.freshUntil = now + 20`, limpa `S.missUntil` e avisa "ceu resetou: nova leva".
+- Linha `Sky Reset` no status: `3m 21s`, `soon 0m 45s` ou `FOG 12s`.
+
+Números v0.4 (ao vivo): Legendary+Mythic → ThunderBat Mythic capturado em ~4 s (radar + 4 pulos),
+depois 40 s de penas (+717); Epic+Legendary+Mythic → CloudSheep (y 201) e Raiju (y 679) capturados,
+0 misses, e volta para as penas; Any → 11 capturas em 20 s (1 miss), 0 erro (`loopErr = nil`).
