@@ -37,34 +37,62 @@ unloadPrevious()
 task.wait(0.5)
 
 --// ===================== LOADS THE FRUTUOSO HUB =====================
-local LIB_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua"
-local librarySource
-do
-    local okGet, fetched = pcall(function() return game:HttpGet(LIB_URL .. "?t=" .. os.time()) end)
-    if okGet and type(fetched) == "string" and #fetched > 10000 and not fetched:find("^404") then
-        librarySource = fetched
-    elseif typeof(readfile) == "function" then
-        local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/Library.lua") end)
-        if okRead and type(localSource) == "string" and #localSource > 1000 then librarySource = localSource end
+-- Library/UIKit vem primeiro do worker /dl (KV + cache de borda) e cai para
+-- o GitHub raw / copia local se o worker falhar (evita depender so do GitHub).
+local WORKER_BASE = "https://frutuoso-keys.frutuosohub.workers.dev"
+local function fetchRemoteSource(urls, minBytes)
+    local lastErr = "no source tried"
+    for _, url in ipairs(urls or {}) do
+        local sep = url:find("?", 1, true) and "&" or "?"
+        for attempt = 1, 2 do
+            local okGet, fetched = pcall(function() return game:HttpGet(url .. sep .. "t=" .. os.time()) end)
+            if okGet and type(fetched) == "string" and #fetched >= minBytes and not fetched:find("^404") then
+                return fetched
+            end
+            local gotBytes = (okGet and type(fetched) == "string") and #fetched or 0
+            local why = okGet and (type(fetched) == "string" and "rejected" or "not a string") or "error"
+            lastErr = url .. " (" .. tostring(gotBytes) .. " bytes, " .. why .. ")"
+            if attempt < 2 then task.wait(0.4 * attempt) end
+        end
     end
-    assert(librarySource, "[Frutuoso HUB] failed to load the Library")
+    return nil, lastErr
 end
+
+local LIB_URLS = {
+    WORKER_BASE .. "/dl/Library.lua",
+    "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua",
+}
+local librarySource, libFetchErr = fetchRemoteSource(LIB_URLS, 700000)
+if not librarySource and typeof(readfile) == "function" then
+    local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/Library.lua") end)
+    if okRead and type(localSource) == "string" and #localSource >= 700000 then
+        librarySource = localSource
+    else
+        libFetchErr = tostring(libFetchErr) .. "; readfile FrutuosoHUB/Library.lua: " .. tostring((okRead and type(localSource) == "string") and (#localSource .. " bytes") or "failed")
+    end
+end
+assert(librarySource, "[Frutuoso HUB] failed to load the Library (last source: " .. tostring(libFetchErr) .. ")")
 local libFn, libErr = loadstring(librarySource, "=FrutuosoHUB")
 assert(libFn, "Failed to compile Frutuoso HUB: " .. tostring(libErr))
 local Library = libFn()
 assert(Library and Library.CreateWindow, "Frutuoso HUB did not load")
 
-local UIKIT_URL = "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/UIKit.luau"
+--// ===================== UI KIT (UIKit.luau) =====================
+local UIKIT_URLS = {
+    WORKER_BASE .. "/dl/games/ui_kit.lua",
+    "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/UIKit.luau",
+}
 local function loadUIKit()
-    local source
-    local okGet, fetched = pcall(function() return game:HttpGet(UIKIT_URL .. "?t=" .. os.time()) end)
-    if okGet and type(fetched) == "string" and #fetched > 1000 and not fetched:find("^404") then
-        source = fetched
-    elseif typeof(readfile) == "function" then
+    local source, fetchErr = fetchRemoteSource(UIKIT_URLS, 60000)
+    if not source and typeof(readfile) == "function" then
         local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/UIKit.luau") end)
-        if okRead and type(localSource) == "string" and #localSource > 1000 then source = localSource end
+        if okRead and type(localSource) == "string" and #localSource >= 60000 then
+            source = localSource
+        else
+            fetchErr = tostring(fetchErr) .. "; readfile FrutuosoHUB/UIKit.luau: " .. tostring((okRead and type(localSource) == "string") and (#localSource .. " bytes") or "failed")
+        end
     end
-    assert(source, "FrutuosoUIKit: could not load UIKit.luau")
+    assert(source, "FrutuosoUIKit: could not load UIKit.luau (last source: " .. tostring(fetchErr) .. ")")
     local fn, err = loadstring(source, "=FrutuosoUIKit")
     assert(fn, "FrutuosoUIKit: " .. tostring(err))
     local UIKit = fn()
