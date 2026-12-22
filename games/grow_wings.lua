@@ -174,7 +174,7 @@ local ui = {}
 
 --// ===================== PREFS =====================
 RX.savePrefs = function()
-    if not S.booted then return end
+    if not S.booted or not S.alive then return end
     if type(writefile) ~= "function" then return end
     local data = {}
     for _, k in ipairs(PREF_KEYS) do data[k] = S[k] end
@@ -314,27 +314,66 @@ end
 
 --// ===================== BICHOS SELVAGENS =====================
 -- Modelos "w<id>" em workspace.GWClientPets; o nome do modelo E o Id usado em Catch:FireServer(Id).
+RX.activeBox = function()
+    -- Pode existir mais de uma pasta GWClientPets (quando o render e reiniciado pelo script).
+    -- A pasta ativa e a que o PetRender esta atualizando: tem ProbeAllMs ou os modelos se movem.
+    local folders = {}
+    for _, box in ipairs(workspace:GetChildren()) do
+        if box.Name == "GWClientPets" then folders[#folders + 1] = box end
+    end
+    if #folders == 0 then return nil end
+    if #folders == 1 then S._active = folders[1] return folders[1] end
+    for _, box in ipairs(folders) do
+        if box:GetAttribute("ProbeAllMs") ~= nil then S._active = box return box end
+    end
+    if S._active and S._active.Parent == workspace then return S._active end
+    -- escolhe pela movimentacao dos bichos
+    local samples = {}
+    for _, box in ipairs(folders) do
+        local sample
+        for _, m in ipairs(box:GetChildren()) do
+            if m.Name:sub(1, 1) == "w" then sample = m break end
+        end
+        samples[box] = sample and sample:GetPivot().Position
+    end
+    task.wait(0.12)
+    for _, box in ipairs(folders) do
+        local sample
+        for _, m in ipairs(box:GetChildren()) do
+            if m.Name:sub(1, 1) == "w" then sample = m break end
+        end
+        if sample and samples[box] and (sample:GetPivot().Position - samples[box]).Magnitude > 0.05 then
+            S._active = box
+            return box
+        end
+    end
+    S._active = folders[1]
+    return folders[1]
+end
+
 RX.wilds = function()
     local out, seen = {}, {}
-    -- pode existir mais de uma pasta GWClientPets (quando o render e reiniciado); junta todas
-    for _, box in ipairs(workspace:GetChildren()) do
-        if box.Name == "GWClientPets" then
-            for _, m in ipairs(box:GetChildren()) do
-                if m.Name:sub(1, 1) == "w" and not seen[m.Name] then
-                    local sp = m:GetAttribute("Species")
-                    if sp then
-                        local order, rar = RX.rarityOf(sp)
-                        local okp, pos = pcall(function() return m:GetPivot().Position end)
-                        if okp and typeof(pos) == "Vector3" then
-                            seen[m.Name] = true
-                            out[#out + 1] = { id = m.Name, sp = sp, r = rar, order = order, pos = pos, model = m }
-                        end
-                    end
+    local box = RX.activeBox()
+    if not box then return out end
+    for _, m in ipairs(box:GetChildren()) do
+        if m.Name:sub(1, 1) == "w" and not seen[m.Name] then
+            local sp = m:GetAttribute("Species")
+            if sp then
+                local order, rar = RX.rarityOf(sp)
+                local okp, pos = pcall(function() return m:GetPivot().Position end)
+                if okp and typeof(pos) == "Vector3" then
+                    seen[m.Name] = true
+                    out[#out + 1] = { id = m.Name, sp = sp, r = rar, order = order, pos = pos, model = m }
                 end
             end
         end
     end
     return out
+end
+
+RX.findPet = function(id)
+    local box = RX.activeBox()
+    return box and box:FindFirstChild(id) or nil
 end
 
 -- Limite seguro: CatchGuard.MinRarity (Cosmic = 7) da kick com strike; abaixo disso e livre.
@@ -464,8 +503,7 @@ RX.catchStep = function()
     if S.busyUntil > now then return end
 
     -- 2.6) render dos bichos: se a pasta GWClientPets sumir, tenta restaurar pelo proprio cliente
-    local box = nil
-    for _, c in ipairs(workspace:GetChildren()) do if c.Name == "GWClientPets" and #c:GetChildren() > 0 then box = c break end end
+    local box = RX.activeBox()
     if not box then
         S.noRenderSince = S.noRenderSince == 0 and now or S.noRenderSince
         if now - S.noRenderSince > 1.5 then
@@ -505,7 +543,7 @@ RX.catchStep = function()
     --    (Catch:FireServer na mao leva recusa do CatchGuard; o disparo do cliente passa)
     if S.planId then
         local id = S.planId
-        local m = box and box:FindFirstChild(id)
+        local m = RX.findPet(id)
         local carry = tostring(P:GetAttribute("CarryingPetId") or "")
         if carry == id then
             S.planId = nil
@@ -891,17 +929,17 @@ local CatchBox = UI:ControlBox(FarmTab, "Left", "Auto Catch", "zap")
 ui.autoCatchToggle = CatchBox:AddToggle("AutoCatch", {
     Text = "Auto Catch",
     Default = S.autoCatch,
-    Callback = function(v) S.autoCatch = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoCatch = v == true; RX.savePrefs() end,
 })
 ui.autoDepositToggle = CatchBox:AddToggle("AutoDeposit", {
     Text = "Auto Deposit",
     Default = S.autoDeposit,
-    Callback = function(v) S.autoDeposit = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoDeposit = v == true; RX.savePrefs() end,
 })
 ui.teleportToggle = CatchBox:AddToggle("Teleport", {
     Text = "Teleport to Pet",
     Default = S.teleport,
-    Callback = function(v) S.teleport = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.teleport = v == true; RX.savePrefs() end,
 })
 ui.targetDropdown = CatchBox:AddDropdown("TargetMode", {
     Text = "Target",
@@ -946,7 +984,7 @@ ui.coolSlider = CatchBox:AddSlider("Cooldown", {
 ui.fixRenderToggle = CatchBox:AddToggle("AutoFixRender", {
     Text = "Auto Fix Render",
     Default = S.autoFixRender,
-    Callback = function(v) S.autoFixRender = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoFixRender = v == true; RX.savePrefs() end,
 })
 UI.ButtonRow(CatchBox, {
     { Text = "Catch Now", Func = function() S.busyUntil = 0; S.planId = nil; S.coolUntil = 0; S.lastShotName = nil end },
@@ -982,17 +1020,17 @@ local UpBox = UI:ControlBox(UpTab, "Left", "Upgrades", "arrow-up-circle")
 ui.autoTrainingToggle = UpBox:AddToggle("AutoTraining", {
     Text = "Auto Upgrade Training",
     Default = S.autoTraining,
-    Callback = function(v) S.autoTraining = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoTraining = v == true; RX.savePrefs() end,
 })
 ui.autoPensToggle = UpBox:AddToggle("AutoPens", {
     Text = "Auto Upgrade Pens",
     Default = S.autoPens,
-    Callback = function(v) S.autoPens = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoPens = v == true; RX.savePrefs() end,
 })
 ui.autoTrampToggle = UpBox:AddToggle("AutoTrampoline", {
     Text = "Auto Upgrade Trampoline",
     Default = S.autoTramp,
-    Callback = function(v) S.autoTramp = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoTramp = v == true; RX.savePrefs() end,
 })
 UI.ButtonRow(UpBox, {
     { Text = "Buy Training", Func = function() S.upgBusy = 0; S._forceKind = "Training"; RX.forceUpgrade("Training") end },
@@ -1040,12 +1078,12 @@ local PetsBox = UI:ControlBox(PetsTab, "Left", "Pets", "box")
 ui.autoPenToggle = PetsBox:AddToggle("AutoPen", {
     Text = "Auto Pen Best",
     Default = S.autoPen,
-    Callback = function(v) S.autoPen = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoPen = v == true; RX.savePrefs() end,
 })
 ui.autoSellToggle = PetsBox:AddToggle("AutoSell", {
     Text = "Auto Sell Weak",
     Default = S.autoSell,
-    Callback = function(v) S.autoSell = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoSell = v == true; RX.savePrefs() end,
 })
 ui.sellMaxDropdown = PetsBox:AddDropdown("SellMax", {
     Text = "Sell Up To",
@@ -1089,12 +1127,12 @@ local ClaimBox = UI:ControlBox(RewardsTab, "Left", "Claims", "gift")
 ui.autoClaimToggle = ClaimBox:AddToggle("AutoClaim", {
     Text = "Auto Claim All",
     Default = S.autoClaim,
-    Callback = function(v) S.autoClaim = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoClaim = v == true; RX.savePrefs() end,
 })
 ui.autoMoltToggle = ClaimBox:AddToggle("AutoMolt", {
     Text = "Auto Grow Wings",
     Default = S.autoMolt,
-    Callback = function(v) S.autoMolt = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.autoMolt = v == true; RX.savePrefs() end,
 })
 UI.ButtonRow(ClaimBox, {
     { Text = "Claim All", Func = function() S.claimBusy = 0; RX.claimTick(true) end },
@@ -1156,7 +1194,7 @@ local UtilBox = UI:ControlBox(PlayerTab, "Left", "Character", "user")
 ui.antiAfkToggle = UtilBox:AddToggle("AntiAfk", {
     Text = "Anti AFK",
     Default = S.antiAfk,
-    Callback = function(v) S.antiAfk = v == true; RX.savePrefs() end,
+    Callback = function(v) if S._applying then return end S.antiAfk = v == true; RX.savePrefs() end,
 })
 UI.ButtonRow(UtilBox, {
     { Text = "Go to Nest", Func = function() local nest = RX.nestPos(); if nest then RX.tp(nest, 5); RX.notify("tp ninho") end end },
@@ -1452,7 +1490,11 @@ end
 
 local function setToggle(field, key, value)
     S[field] = value == true
-    if key and ui[key] then pcall(function() ui[key]:SetValue(value == true) end) end
+    if key and ui[key] then
+        S._applying = true
+        pcall(function() ui[key]:SetValue(value == true) end)
+        S._applying = false
+    end
     RX.savePrefs()
 end
 
