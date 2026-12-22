@@ -106,3 +106,41 @@ with the farm off; Auto Ball bought/equipped the next affordable ball.
 * KV `asset:games/blast_through_buildings.lua` 62,706 B (sha256 `eb0f7f79…c507209`).
 * Site: card in `assets/js/config.js`, icon `assets/img/games/blast-through-buildings.png`
   (150×150), `config.js?v=3.7` in index.html/key.html, deployed with `--branch main`.
+
+## Pets deep-dive (v1.1)
+
+* `Pets` attribute = JSON list of entries `"Bunny"` or `"Penguin:1"` (suffix `:N` = evolution stage).
+  `Shop.Pets[key]` has `name` (base / `Enchanted` / `Ascended` / `Transcended`), `bonus`,
+  `rarity`, `stage`, `egg`, `noEvolve` (limited/robux pets cannot evolve).
+* Evolution: **5 copies of the same entry** (`Shop.EvolutionCopies = 5`) merge into one of the next
+  stage. `Shop.Evolutions` 1..3 = Enchanted / Ascended / Transcended (stage 3 = MAXED).
+  Bonus scale example Bunny 2 → 8 → 26 → 80; Kitsune 35 → … → 971.
+* Shot actions (verified live):
+  * `"EvolveAllPets"` — merges every ready group in one call; server replies `PetEvolved | <key>`.
+    Verified: Cat x5 → Cat:1, Chicken x5 → Chicken:1, Bunny x5 → Bunny:1 (30 pets → 23).
+  * `"EquipBest"` — equips the strongest pets (`EquippedPets` changed to Kitsune/RedPanda:1/GrizzlyBear,
+    PetMult 62 → 71). `"UnequipAllPets"` exists too.
+  * `"TogglePet", <entry>` — equip/unequip one entry; `"EvolvePet", <index>, <entry>` single evolve
+    (needs 8 s confirm window in the UI); `"DeletePets", <list>` (never automated).
+  * `"ClaimIndex"` — pays every found pet not claimed yet. Reply
+    `IndexClaimed | 8 | 236000 | 8` (count, scoops, percent training gain); `IndexClaimed`
+    attribute jumps to match `IndexFound`. `"ClaimIndex", <petKey>` claims one pet.
+    Index total = `#Shop.Index` = 139; `PetIndex.pending(found, claimed)` = open rewards.
+* Index rewards give Scoops + % training gain per pet (`Shop.IndexScoopPercentPerPet = 1`).
+
+### Script v1.1 (Pets tab)
+
+* Controls: Egg dropdown, Auto Hatch, **Auto Equip Best**, **Auto Evolve**, **Auto Claim Index**,
+  Hatch, Refresh, Equip Best, Evolve All, Claim Index, Refresh Pets.
+* `RX.petGroups()` aggregates the list by entry (count, stage, name, bonus, noEvolve);
+  `RX.canEvolveGroup(g)` = count >= 5 and stage < 3 and not noEvolve.
+* `RX.petsTick()` (every 1.5 s): refreshes groups / index counts; Auto Evolve fires
+  `EvolveAllPets` when any group is ready (3 s cooldown); Auto Claim Index fires `ClaimIndex`
+  when found > claimed (4 s cooldown); Auto Equip Best fires `EquipBest` whenever the `Pets`
+  attribute changes.
+* Status: tiles Pets/Equipped/Pet Mult, rows Egg/Hatched/Pet Index (found/total · open)/
+  Evolve Ready/Note, ValueList "Groups" (`Enchanted Penguin · x2 · +14`, tags `[equip]`/`[evolve]`).
+* Headless: `Configure {autoEquip, autoEvolve, autoIndex}`; `Fire("equipbest"|"evolveall"|"claimindex")`;
+  `Status` adds `autoEquip/autoEvolve/autoIndex/canEvolve/indexFound/indexClaimed/indexTotal`.
+* Tested live: Cat x5 auto-evolved to Cat:1 while Auto Hatch ran; Index 12/12 claimed;
+  PetMult 71 with auto equip.

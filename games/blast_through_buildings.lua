@@ -1,7 +1,7 @@
 -- [[ Frutuoso HUB - BLAST Through Buildings! ]]
 -- Official BLAST Through Buildings! script (place 127287932283027, Houston Games).
 -- Loaded by the Dispatcher after the key check. Uses the Frutuoso HUB Library.
--- Tabs: Farm - Pets - Balls - World - Rewards - Player - Config
+-- Tabs: Farm - Pets (groups/evolve/equip/index) - Balls - World - Rewards - Player - Config
 -- Headless control: ScreenGui FrutuosoBlastState > BindableFunction FrutuosoBlastControl
 --   Status - Configure - Start - Stop - Fire - Unload
 --
@@ -138,6 +138,9 @@ local S = {
     -- Pets
     autoHatch = false,
     eggId = "Forest",
+    autoEquip = true,
+    autoEvolve = true,
+    autoIndex = true,
     -- Balls
     autoBall = false,
     -- Rewards
@@ -177,6 +180,16 @@ local S = {
     firstAt = 0,
     hatchStage = nil,
     hatchAt = 0,
+    petsAt = 0,
+    evolveAt = 0,
+    indexAt = 0,
+    equipAt = 0,
+    petsRaw = "",
+    petGroups = {},
+    canEvolve = 0,
+    indexFound = 0,
+    indexClaimed = 0,
+    indexTotal = 139,
     ballStage = nil,
     ballAt = 0,
     ballTarget = nil,
@@ -190,8 +203,8 @@ local S = {
 
 local PREF_KEYS = {
     "autoFire", "autoPad", "padMode", "stationSeconds", "autoForge", "autoCraft",
-    "cashReserve", "autoHatch", "eggId", "autoBall", "autoDaily", "autoGift",
-    "autoFirst", "code", "worldId", "antiAfk",
+    "cashReserve", "autoHatch", "eggId", "autoEquip", "autoEvolve", "autoIndex",
+    "autoBall", "autoDaily", "autoGift", "autoFirst", "code", "worldId", "antiAfk",
 }
 
 local RX = {}
@@ -720,6 +733,97 @@ RX.hatchTick = function()
     end
 end
 
+--// ===================== PET GROUPS / EVOLVE / INDEX =====================
+-- Pets attribute holds entries like "Bunny" or "Penguin:1" (":N" = evolution stage).
+-- 5 copies of the same entry evolve into the next stage (Enchanted / Ascended /
+-- Transcended). "EvolveAllPets" merges every ready group, "EquipBest" equips the
+-- strongest pets, "ClaimIndex" pays every found pet that was not claimed yet.
+RX.petGroups = function()
+    local shop = RX.shop()
+    local list = RX.petList()
+    local groups, order = {}, {}
+    for _, key in ipairs(list) do
+        local entry = tostring(key)
+        local g = groups[entry]
+        if not g then
+            local def = shop and shop.Pets[entry] or nil
+            local stage, base = 0, entry
+            local suffix = string.match(entry, ":(%d+)$")
+            if suffix then
+                stage = tonumber(suffix) or 0
+                base = string.sub(entry, 1, -(#suffix + 2))
+            end
+            g = {
+                key = entry,
+                base = base,
+                stage = stage,
+                count = 0,
+                name = def and tostring(def.name) or entry,
+                bonus = def and tonumber(def.bonus) or 0,
+                noEvolve = def ~= nil and def.noEvolve == true,
+            }
+            groups[entry] = g
+            order[#order + 1] = entry
+        end
+        g.count = g.count + 1
+    end
+    table.sort(order, function(a, b)
+        local ga, gb = groups[a], groups[b]
+        if ga.count ~= gb.count then return ga.count > gb.count end
+        if ga.bonus ~= gb.bonus then return ga.bonus > gb.bonus end
+        return a < b
+    end)
+    local out = {}
+    for i, key in ipairs(order) do out[i] = groups[key] end
+    return out
+end
+
+RX.canEvolveGroup = function(g)
+    return g.count >= 5 and g.stage < 3 and not g.noEvolve
+end
+
+RX.petsTick = function()
+    local now = os.clock()
+    if now - S.petsAt < 1.5 then return end
+    S.petsAt = now
+    local raw = tostring(P:GetAttribute("Pets") or "")
+    local groups = RX.petGroups()
+    S.petGroups = groups
+    local ready = 0
+    for _, g in ipairs(groups) do
+        if RX.canEvolveGroup(g) then ready = ready + 1 end
+    end
+    S.canEvolve = ready
+    local indexTotal = 139
+    local shop = RX.shop()
+    if shop and type(shop.Index) == "table" then
+        indexTotal = #shop.Index
+    end
+    S.indexTotal = indexTotal
+    local foundRaw = P:GetAttribute("IndexFound")
+    local claimedRaw = P:GetAttribute("IndexClaimed")
+    S.indexFound = #RX.decode(foundRaw, {})
+    S.indexClaimed = #RX.decode(claimedRaw, {})
+    if S.autoEvolve and ready > 0 and now - S.evolveAt > 3 then
+        S.evolveAt = now
+        RX.fire("EvolveAllPets")
+        RX.notify("evolving " .. tostring(ready) .. " group(s)")
+    end
+    local pending = S.indexFound - S.indexClaimed
+    if S.autoIndex and pending > 0 and now - S.indexAt > 4 then
+        S.indexAt = now
+        RX.fire("ClaimIndex")
+        RX.notify("claiming " .. tostring(pending) .. " index")
+    end
+    if S.autoEquip and raw ~= S.petsRaw then
+        S.petsRaw = raw
+        if now - S.equipAt > 2 then
+            S.equipAt = now
+            RX.fire("EquipBest")
+        end
+    end
+end
+
 --// ===================== BALLS =====================
 RX.ballTick = function()
     if not S.autoBall then
@@ -946,6 +1050,10 @@ RX.refreshLabels = function()
     local pets = RX.petList()
     local equipped = RX.equippedPets()
     local egg = RX.eggDef(S.eggId)
+    local groups = S.petGroups
+    if #groups == 0 then groups = RX.petGroups() end
+    local eqSet = {}
+    for _, k in ipairs(equipped) do eqSet[tostring(k)] = true end
     if ui.pTiles then
         pcall(function() ui.pTiles:Set("pets", tostring(#pets)) end)
         pcall(function() ui.pTiles:Set("equipped", tostring(#equipped)) end)
@@ -955,22 +1063,32 @@ RX.refreshLabels = function()
         ui.pEggRow:SetValue(egg and (egg.name .. " · " .. RX.fmt(egg.price)) or "—")
     end
     if ui.pHatchRow then ui.pHatchRow:SetValue(tostring(S.hatches)) end
+    if ui.pIndexRow then
+        local pending = math.max(0, S.indexFound - S.indexClaimed)
+        ui.pIndexRow:SetValue(tostring(S.indexFound) .. "/" .. tostring(S.indexTotal)
+            .. " · " .. tostring(pending) .. " open")
+    end
+    if ui.pEvolveRow then
+        ui.pEvolveRow:SetValue(tostring(S.canEvolve) .. " group(s)")
+    end
     if ui.pNote then ui.pNote:SetValue(S.hatchNote ~= "" and S.hatchNote or "—") end
     if ui.pList then
         local items = {}
-        local counts = {}
-        for _, n in ipairs(pets) do
-            counts[n] = (counts[n] or 0) + 1
-        end
-        local names = {}
-        for n in pairs(counts) do names[#names + 1] = n end
-        table.sort(names, function(a, b)
-            if counts[a] == counts[b] then return tostring(a) < tostring(b) end
-            return counts[a] > counts[b]
-        end)
-        for i = 1, math.min(#names, 8) do
-            local n = names[i]
-            items[i] = { Name = tostring(n), Value = "x" .. tostring(counts[n]) }
+        for i = 1, math.min(#groups, 10) do
+            local g = groups[i]
+            local tag = nil
+            if eqSet[g.key] then
+                tag = "[equip]"
+            elseif RX.canEvolveGroup(g) then
+                tag = "[evolve]"
+            end
+            items[i] = {
+                Name = g.name,
+                Value = "x" .. tostring(g.count) .. " · +" .. RX.fmt(g.bonus),
+                Dim = g.count < 5 and g.stage == 0 and not eqSet[g.key],
+                Tag = tag,
+                Tone = eqSet[g.key] and "Gold" or (RX.canEvolveGroup(g) and "Success" or nil),
+            }
         end
         ui.pList:SetItems(items)
     end
@@ -1087,7 +1205,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v1.0")
+Window:SetVersion("v1.1")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1255,6 +1373,33 @@ ui.autoHatchToggle = PetsBox:AddToggle("AutoHatch", {
         RX.savePrefs()
     end,
 })
+ui.autoEquipToggle = PetsBox:AddToggle("AutoEquipPets", {
+    Text = "Auto Equip Best",
+    Default = S.autoEquip,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoEquip = v == true
+        RX.savePrefs()
+    end,
+})
+ui.autoEvolveToggle = PetsBox:AddToggle("AutoEvolve", {
+    Text = "Auto Evolve",
+    Default = S.autoEvolve,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoEvolve = v == true
+        RX.savePrefs()
+    end,
+})
+ui.autoIndexToggle = PetsBox:AddToggle("AutoIndex", {
+    Text = "Auto Claim Index",
+    Default = S.autoIndex,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoIndex = v == true
+        RX.savePrefs()
+    end,
+})
 UI.ButtonRow(PetsBox, {
     { Text = "Hatch", Func = function()
         local egg = RX.eggDef(S.eggId)
@@ -1265,6 +1410,27 @@ UI.ButtonRow(PetsBox, {
     { Text = "Refresh", Func = function()
         S.M.eggs = nil
         RX.notify("eggs refreshed")
+    end },
+})
+UI.ButtonRow(PetsBox, {
+    { Text = "Equip Best", Func = function()
+        RX.fire("EquipBest")
+        RX.notify("equip best pets")
+    end },
+    { Text = "Evolve All", Func = function()
+        if S.canEvolve <= 0 then RX.notify("no group with 5 copies") return end
+        RX.fire("EvolveAllPets")
+        RX.notify("evolve all")
+    end },
+})
+UI.ButtonRow(PetsBox, {
+    { Text = "Claim Index", Func = function()
+        RX.fire("ClaimIndex")
+        RX.notify("claim index")
+    end },
+    { Text = "Refresh Pets", Func = function()
+        S.petsAt = 0
+        RX.notify("pets refreshed")
     end },
 })
 
@@ -1279,8 +1445,10 @@ ui.pTiles = UI.Tiles(PetsStatus, {
 })
 ui.pEggRow = UI.Row(PetsStatus, { Label = "Egg", Value = "—" })
 ui.pHatchRow = UI.Row(PetsStatus, { Label = "Hatched", Value = "0" })
+ui.pIndexRow = UI.Row(PetsStatus, { Label = "Pet Index", Value = "0/139" })
+ui.pEvolveRow = UI.Row(PetsStatus, { Label = "Evolve Ready", Value = "0" })
 ui.pNote = UI.Row(PetsStatus, { Label = "Note", Value = "—" })
-ui.pListCap = UI.Caption(PetsStatus, "Pets")
+ui.pListCap = UI.Caption(PetsStatus, "Groups")
 ui.pList = UI.ValueList(PetsStatus, { Empty = "No pets" })
 
 --// ===================== BALLS TAB =====================
@@ -1542,6 +1710,9 @@ RX.applyUI = function()
         if ui.autoForgeToggle then ui.autoForgeToggle:SetValue(S.autoForge) end
         if ui.autoCraftToggle then ui.autoCraftToggle:SetValue(S.autoCraft) end
         if ui.autoHatchToggle then ui.autoHatchToggle:SetValue(S.autoHatch) end
+        if ui.autoEquipToggle then ui.autoEquipToggle:SetValue(S.autoEquip) end
+        if ui.autoEvolveToggle then ui.autoEvolveToggle:SetValue(S.autoEvolve) end
+        if ui.autoIndexToggle then ui.autoIndexToggle:SetValue(S.autoIndex) end
         if ui.autoBallToggle then ui.autoBallToggle:SetValue(S.autoBall) end
         if ui.autoDailyToggle then ui.autoDailyToggle:SetValue(S.autoDaily) end
         if ui.autoFirstToggle then ui.autoFirstToggle:SetValue(S.autoFirst) end
@@ -1599,6 +1770,13 @@ RX.statusTable = function()
         cashReserve = S.cashReserve,
         autoHatch = S.autoHatch,
         eggId = S.eggId,
+        autoEquip = S.autoEquip,
+        autoEvolve = S.autoEvolve,
+        autoIndex = S.autoIndex,
+        canEvolve = S.canEvolve,
+        indexFound = S.indexFound,
+        indexClaimed = S.indexClaimed,
+        indexTotal = S.indexTotal,
         autoBall = S.autoBall,
         autoDaily = S.autoDaily,
         autoGift = S.autoGift,
@@ -1670,6 +1848,11 @@ control.OnInvoke = function(cmd, arg)
                         S.autoHatch = v == true
                         S.hatchStage = nil
                     elseif k == "eggId" then S.eggId = tostring(v)
+                    elseif k == "autoEquip" then
+                        S.autoEquip = v == true
+                        S.petsRaw = ""
+                    elseif k == "autoEvolve" then S.autoEvolve = v == true
+                    elseif k == "autoIndex" then S.autoIndex = v == true
                     elseif k == "autoBall" then
                         S.autoBall = v == true
                         S.ballStage = nil
@@ -1704,6 +1887,18 @@ control.OnInvoke = function(cmd, arg)
                 if not egg then return { ok = false, error = "no egg" } end
                 RX.fire("HatchEgg", egg.id, 1)
                 return { ok = true, egg = egg.id }
+            end
+            if action == "equipbest" then
+                RX.fire("EquipBest")
+                return { ok = true }
+            end
+            if action == "evolveall" then
+                RX.fire("EvolveAllPets")
+                return { ok = true, ready = S.canEvolve }
+            end
+            if action == "claimindex" then
+                RX.fire("ClaimIndex")
+                return { ok = true, pending = math.max(0, S.indexFound - S.indexClaimed) }
             end
             if action == "upgrade" then
                 local plot = RX.plot()
@@ -1802,6 +1997,14 @@ task.spawn(function()
         local okC, errC = pcall(RX.hatchTick)
         if not okC then S.loopErr = "hatch: " .. tostring(errC) end
         task.wait(0.2)
+    end
+end)
+
+task.spawn(function()
+    while S.alive do
+        local okC, errC = pcall(RX.petsTick)
+        if not okC then S.loopErr = "pets: " .. tostring(errC) end
+        task.wait(0.4)
     end
 end)
 
