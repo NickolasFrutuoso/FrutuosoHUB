@@ -143,7 +143,22 @@ local S = {
     -- Rewards
     autoDaily = true,
     autoOffline = true,
+    autoClaim = true,
+    autoFree = true,
+    autoHatch = true,
     claims = 0,
+    claimCount = 0,
+    milestones = 0,
+    missions = 0,
+    lastClaim = "—",
+    claimLoopAt = 0,
+    groupAt = 0,
+    freePulls = 0,
+    freeAt = 0,
+    freeCoolUntil = 0,
+    hatches = 0,
+    lastHatch = "—",
+    hatchAt = 0,
     dailyAt = -1e9,
     offlineAt = -1e9,
     codes = 0,
@@ -166,7 +181,7 @@ local S = {
 local PREF_KEYS = {
     "autoStory", "storyMode", "difficulty", "stage", "autoSpeed", "autoDrop",
     "autoRoll", "rollCount", "minGems", "stopMythic",
-    "autoDaily", "autoOffline", "antiAfk",
+    "autoDaily", "autoOffline", "autoClaim", "autoFree", "autoHatch", "antiAfk",
 }
 
 local RX = {}
@@ -222,6 +237,8 @@ RX.mod = function()
     get("State", "Client", "State")
     get("Defs", "Shared", "Defs")
     get("Story", "Shared", "Story")
+    get("Meta", "Shared", "Meta")
+    get("Pets", "Shared", "Pets")
     return M
 end
 
@@ -594,29 +611,292 @@ RX.rollTick = function()
     RX.doRoll(S.rollCount)
 end
 
---// ===================== COLETAS =====================
+--// ===================== COLETAS (AUTO CLAIM DE TUDO) =====================
+-- Pontos de coleta confirmados no jogo:
+--   Claim:InvokeServer("daily") | ("offline") | ("group") | ("all")
+--   Claim:InvokeServer("milestone", id)   -> IndexRewards (own8..own80) e Achievements (Meta.Achievements)
+--   Claim:InvokeServer("mission", id) e ("bonus") -> missoes diarias (Meta.Missions) + bonus de todas
+--   Roll:InvokeServer(10, nil, "free")    -> 10 pulls gratis a cada 24h (Defs.FreeEvery / FreePulls)
+--   Pet:InvokeServer("hatch", n)          -> choca ovos de pet (Pets.Eggs(d, "egg"))
+-- "all" resgata as conquistas em bloco e devolve reward.count; index/missoes vao um por um.
+-- Meta.Claimable(d) devolve {milestones, daily, index, missions} (booleans) - usado so no status.
+
+RX.claimSummary = function()
+    local M = RX.mod()
+    local Meta = M.Meta
+    local d = RX.data()
+    if not d then return 0, 0, false, false end
+    local milestones, missions, bonus = 0, 0, false
+    if Meta then
+        local function scan(list)
+            if type(list) ~= "table" then return end
+            for _, e in ipairs(list) do
+                local id = e.id
+                if id and not (d.ms and d.ms[id]) then
+                    local ok, prog = pcall(Meta.MilestoneProgress, d, e)
+                    if ok and type(prog) == "number" and type(e.goal) == "number" and prog >= e.goal then
+                        milestones = milestones + 1
+                    end
+                end
+            end
+        end
+        scan(Meta.IndexRewards)
+        scan(Meta.Achievements)
+        local q = d.quest or {}
+        local done = q.done or {}
+        local prog = q.prog or {}
+        local allDone = true
+        for _, mm in ipairs(Meta.Missions or {}) do
+            if not done[mm.id] then
+                allDone = false
+                if (tonumber(prog[mm.stat]) or 0) >= (tonumber(mm.goal) or 0) then
+                    missions = missions + 1
+                end
+            end
+        end
+        bonus = (not q.bonus) and allDone
+    end
+    return milestones, missions, bonus, (d.daily and d.daily.claimed == true)
+end
+
+RX.claimOne = function(kind, id)
+    local Claim = RX.remote("Claim")
+    if not Claim then return false end
+    local ok, r = pcall(function() return Claim:InvokeServer(kind, id) end)
+    if ok and type(r) == "table" and r.ok then
+        S.claims = (S.claims or 0) + 1
+        return true, r
+    end
+    return false, r
+end
+
 RX.claimTick = function(force)
+    if not S.alive then return end
     local Claim = RX.remote("Claim")
     if not Claim then return end
+    local M = RX.mod()
+    local Meta = M.Meta
+    local Defs = M.Defs
+    local d = RX.data()
+    if not d then return end
+
+    -- offline: tenta a cada 2 min (so devolve algo quando ha)
     if (S.autoOffline or force == "offline") and os.clock() - (S.offlineAt or 0) > 120 then
         S.offlineAt = os.clock()
         local ok, r = pcall(function() return Claim:InvokeServer("offline") end)
         if ok and type(r) == "table" and r.ok then
             S.claims = (S.claims or 0) + 1
+            S.lastClaim = "offline"
             S.message = "offline colhido"
         end
     end
+
+    -- daily (login streak)
+    if force == "daily" then S.dailyAt = -1e9 end
     if (S.autoDaily or force == "daily") and os.clock() - (S.dailyAt or 0) > 1800 then
         S.dailyAt = os.clock()
-        local ok, r = pcall(function() return Claim:InvokeServer("daily") end)
-        if ok and type(r) == "table" then
-            if r.ok then
-                S.claims = (S.claims or 0) + 1
-                S.message = "daily colhido"
-            else
-                S.message = "daily: " .. tostring(r.msg)
+        if (not (d.daily and d.daily.claimed)) or force == "daily" then
+            local ok, r = pcall(function() return Claim:InvokeServer("daily") end)
+            if ok and type(r) == "table" then
+                if r.ok then
+                    S.claims = (S.claims or 0) + 1
+                    S.lastClaim = "daily"
+                    S.message = "daily colhido"
+                elseif force == "daily" then
+                    S.message = "daily: " .. tostring(r.msg)
+                end
             end
         end
+    end
+
+    if not S.autoClaim and force == nil then return end
+    local t = os.clock()
+    if force == nil and t - (S.claimLoopAt or 0) < 8 then return end
+    S.claimLoopAt = t
+
+    local did = 0
+
+    -- 1) conquistas em bloco
+    local okA, rA = pcall(function() return Claim:InvokeServer("all") end)
+    if okA and type(rA) == "table" and rA.ok then
+        did = did + 1
+        S.claims = (S.claims or 0) + 1
+        local rw = rA.reward or {}
+        S.lastClaim = string.format("all x%s (+%s gemas)", tostring(rw.count or 0), RX.fmt(tonumber(rw.gems) or 0))
+        S.message = "claim all: +" .. RX.fmt(tonumber(rw.gems) or 0) .. " gemas"
+    end
+
+    -- 2) milestones (IndexRewards + Achievements) um por um
+    if Meta then
+        local readyM = {}
+        local function scan(list)
+            if type(list) ~= "table" then return end
+            for _, e in ipairs(list) do
+                local id = e.id
+                if id and not (d.ms and d.ms[id]) then
+                    local ok, prog = pcall(Meta.MilestoneProgress, d, e)
+                    if ok and type(prog) == "number" and type(e.goal) == "number" and prog >= e.goal then
+                        readyM[#readyM + 1] = id
+                    end
+                end
+            end
+        end
+        scan(Meta.IndexRewards)
+        scan(Meta.Achievements)
+        for i = 1, math.min(#readyM, 4) do
+            local okm = RX.claimOne("milestone", readyM[i])
+            if okm then
+                did = did + 1
+                S.milestones = (S.milestones or 0) + 1
+                S.lastClaim = "milestone " .. tostring(readyM[i])
+            end
+            task.wait(0.2)
+        end
+
+        -- 3) missoes diarias + bonus
+        local q = d.quest or {}
+        local done = q.done or {}
+        local prog = q.prog or {}
+        local allDone = true
+        local mready = {}
+        for _, mm in ipairs(Meta.Missions or {}) do
+            if not done[mm.id] then
+                allDone = false
+                if (tonumber(prog[mm.stat]) or 0) >= (tonumber(mm.goal) or 0) then
+                    mready[#mready + 1] = mm.id
+                end
+            end
+        end
+        for i = 1, math.min(#mready, 5) do
+            local okk = RX.claimOne("mission", mready[i])
+            if okk then
+                did = did + 1
+                S.missions = (S.missions or 0) + 1
+                S.lastClaim = "mission " .. tostring(mready[i])
+            end
+            task.wait(0.2)
+        end
+        if (not q.bonus) and allDone then
+            local okb = RX.claimOne("bonus")
+            if okb then
+                did = did + 1
+                S.missions = (S.missions or 0) + 1
+                S.lastClaim = "bonus"
+            end
+        end
+    end
+
+    -- 4) grupo do jogo (1x por hora; so tenta se o jogador estiver no grupo)
+    if t - (S.groupAt or 0) > 3600 then
+        S.groupAt = t
+        local gid = Defs and tonumber(Defs.Group)
+        if gid then
+            local okg, ing = pcall(function() return P:IsInGroup(gid) end)
+            if okg and ing then
+                local okgr, rgr = pcall(function() return Claim:InvokeServer("group") end)
+                if okgr and type(rgr) == "table" and rgr.ok then
+                    did = did + 1
+                    S.claims = (S.claims or 0) + 1
+                    S.lastClaim = "group"
+                end
+            end
+        end
+    end
+
+    if did > 0 then
+        S.claimCount = (S.claimCount or 0) + did
+    end
+end
+
+--// ===================== FREE PULL (10x gratis por dia) =====================
+RX.freeTick = function(force)
+    if not S.alive then return end
+    if force ~= true and not S.autoFree then return end
+    if os.clock() < (S.freeCoolUntil or 0) then
+        if force ~= true then return end
+    end
+    if os.clock() - (S.freeAt or 0) < 90 and force ~= true then return end
+    local Roll = RX.remote("Roll")
+    if not Roll then return end
+    S.freeAt = os.clock()
+    local ok, res = pcall(function() return Roll:InvokeServer(10, nil, "free", nil, nil) end)
+    if not ok then
+        S.freeCoolUntil = os.clock() + 60
+        return
+    end
+    if type(res) == "table" and res.ok then
+        local list = res.results or {}
+        S.freePulls = (S.freePulls or 0) + #list
+        S.rollsTotal = (S.rollsTotal or 0) + #list
+        local parts = {}
+        local top, topName = 0, "—"
+        for _, x in ipairs(list) do
+            local idx, uname, rname = RX.rankOfKey(tostring(x.key or "?"))
+            parts[#parts + 1] = rname .. " " .. uname
+            S.pullStats[rname] = (S.pullStats[rname] or 0) + 1
+            if idx > top then top, topName = idx, uname end
+            if idx > (S.bestPull or 0) then
+                S.bestPull = idx
+                S.bestPullName = uname
+            end
+            if idx >= 4 then
+                S.mythicCount = (S.mythicCount or 0) + 1
+                S.mythicName = uname
+            end
+        end
+        S.pullText = table.concat(parts, " · ")
+        S.lastClaim = "free 10x"
+        S.message = "free 10x: " .. tostring(#list) .. " pulls"
+        if top >= 4 then S.message = "MYTHIC (free)! " .. topName end
+        S.freeCoolUntil = os.clock() + 3600
+    else
+        local msg = (type(res) == "table" and tostring(res.msg or "")) or tostring(res)
+        if msg:find("free") or msg:find("Free") then
+            S.freeCoolUntil = os.clock() + 1800
+            S.message = "free: " .. msg
+        else
+            S.freeCoolUntil = os.clock() + 300
+            S.message = "free: " .. msg
+        end
+    end
+end
+
+--// ===================== AUTO HATCH (ovos de pet) =====================
+RX.hatchTick = function(force)
+    if not S.alive then return end
+    if force ~= true and not S.autoHatch then return end
+    if os.clock() - (S.hatchAt or 0) < 3 then return end
+    local M = RX.mod()
+    local Pets = M.Pets
+    local Pet = RX.remote("Pet")
+    local d = RX.data()
+    if not (Pets and Pet and d) then return end
+    local eggs = 0
+    local okc, c = pcall(Pets.Eggs, d, "egg")
+    if okc and type(c) == "number" then eggs = c end
+    if eggs <= 0 then
+        if force == true then S.message = "hatch: sem ovos" end
+        return
+    end
+    S.hatchAt = os.clock()
+    local many = tonumber(Pets.HatchMany) or 1
+    local n = math.min(eggs, math.max(many, 1))
+    local room = tonumber(Pets.Room(d)) or n
+    if room < n then n = room end
+    if n <= 0 then
+        S.message = "hatch: pets cheios (" .. tostring(Pets.Count(d)) .. "/" .. tostring(Pets.Cap(d)) .. ")"
+        S.hatchAt = os.clock() + 60
+        return
+    end
+    local ok, r = pcall(function() return Pet:InvokeServer("hatch", n) end)
+    if ok and type(r) == "table" and r.ok then
+        local got = type(r.results) == "table" and #r.results or n
+        S.hatches = (S.hatches or 0) + got
+        S.lastHatch = "+" .. tostring(got) .. " pets"
+        S.message = "hatch " .. tostring(got)
+    else
+        S.message = "hatch: " .. tostring(type(r) == "table" and r.msg or r)
+        S.hatchAt = os.clock() + 30
     end
 end
 
@@ -673,7 +953,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.1")
+Window:SetVersion("v0.2")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -824,6 +1104,21 @@ ui.autoOfflineToggle = ClaimBox:AddToggle("AutoOffline", {
     Default = S.autoOffline,
     Callback = function(v) if S._applying then return end S.autoOffline = v == true; RX.savePrefs() end,
 })
+ui.autoClaimToggle = ClaimBox:AddToggle("AutoClaim", {
+    Text = "Auto Claim All",
+    Default = S.autoClaim,
+    Callback = function(v) if S._applying then return end S.autoClaim = v == true; S.claimLoopAt = 0; RX.savePrefs() end,
+})
+ui.autoFreeToggle = ClaimBox:AddToggle("AutoFree", {
+    Text = "Auto Free Pull",
+    Default = S.autoFree,
+    Callback = function(v) if S._applying then return end S.autoFree = v == true; S.freeCoolUntil = 0; RX.savePrefs() end,
+})
+ui.autoHatchToggle = ClaimBox:AddToggle("AutoHatch", {
+    Text = "Auto Hatch Pets",
+    Default = S.autoHatch,
+    Callback = function(v) if S._applying then return end S.autoHatch = v == true; RX.savePrefs() end,
+})
 UI.ButtonRow(ClaimBox, {
     { Text = "Daily", Func = function() S.dailyAt = -1e9; RX.claimTick("daily") end },
     { Text = "Offline", Func = function() S.offlineAt = -1e9; RX.claimTick("offline") end },
@@ -838,20 +1133,29 @@ ui.codeInput = ClaimBox:AddInput("CodeInput", {
 })
 UI.ButtonRow(ClaimBox, {
     { Text = "Redeem", Func = function() RX.redeemCode(S.codeText) end },
-    { Text = "Claim All", Func = function() S.dailyAt = -1e9; S.offlineAt = -1e9; RX.claimTick("daily"); RX.claimTick("offline") end },
+    { Text = "Claim All", Func = function() S.dailyAt = -1e9; S.offlineAt = -1e9; S.claimLoopAt = 0; RX.claimTick("daily"); RX.claimTick("offline"); RX.claimTick(true) end },
+})
+UI.ButtonRow(ClaimBox, {
+    { Text = "Free Pull", Func = function() RX.freeTick(true) end },
+    { Text = "Hatch", Func = function() RX.hatchTick(true) end },
 })
 
 local RewardsStatus = UI:StatusBox(RewardsTab, "Right", "Status", "activity")
 ui.rTiles = UI.Tiles(RewardsStatus, {
-    Columns = 2,
+    Columns = 3,
     Items = {
         { Key = "claims", Label = "Claims", Value = "0" },
         { Key = "codes", Label = "Codes", Value = "0" },
+        { Key = "free", Label = "Free", Value = "0" },
     },
 })
 ui.rDaily = UI.Row(RewardsStatus, { Label = "Daily", Value = "—" })
 ui.rOffline = UI.Row(RewardsStatus, { Label = "Offline", Value = "—" })
 ui.rLastCode = UI.Row(RewardsStatus, { Label = "Last Code", Value = "—" })
+ui.rClaim = UI.Row(RewardsStatus, { Label = "Last Claim", Value = "—" })
+ui.rMilestones = UI.Row(RewardsStatus, { Label = "Ready Now", Value = "—" })
+ui.rFree = UI.Row(RewardsStatus, { Label = "Free Pull", Value = "—" })
+ui.rHatch = UI.Row(RewardsStatus, { Label = "Hatch", Value = "—" })
 ui.rMessage = UI.Row(RewardsStatus, { Label = "Message", Value = "—", Last = true })
 
 --// ===================== PLAYER TAB =====================
@@ -977,6 +1281,29 @@ RX.refreshLabels = function()
     if ui.rTiles then
         pcall(function() ui.rTiles:Set("claims", tostring(S.claims or 0)) end)
         pcall(function() ui.rTiles:Set("codes", tostring(S.codes or 0)) end)
+        pcall(function() ui.rTiles:Set("free", tostring(S.freePulls or 0)) end)
+    end
+    if ui.rClaim then ui.rClaim:SetValue(S.lastClaim ~= "" and S.lastClaim or "—") end
+    if ui.rMilestones then
+        local rm, rmi, rb, rd = RX.claimSummary()
+        local txt = tostring(rm) .. " milestones · " .. tostring(rmi) .. " missions"
+        if rb then txt = txt .. " · bonus" end
+        if rd then txt = txt .. " · daily ok" end
+        ui.rMilestones:SetValue(txt)
+    end
+    if ui.rFree then
+        local left = math.max((S.freeCoolUntil or 0) - os.clock(), 0)
+        ui.rFree:SetValue(left > 0 and ("prox. " .. tostring(math.ceil(left / 60)) .. " min") or (S.autoFree and "tentando" or "off"))
+    end
+    if ui.rHatch then
+        local M2 = RX.mod()
+        local d2 = d
+        local eggs = 0
+        if M2.Pets and d2 then
+            local okc, c = pcall(M2.Pets.Eggs, d2, "egg")
+            if okc and type(c) == "number" then eggs = c end
+        end
+        ui.rHatch:SetValue(tostring(eggs) .. " ovos · hatches " .. tostring(S.hatches or 0))
     end
     if ui.rDaily then
         local left = math.max(1800 - (os.clock() - (S.dailyAt or 0)), 0)
@@ -1079,6 +1406,16 @@ RX.statusTable = function()
         claims = S.claims,
         codes = S.codes,
         lastCode = S.lastCode,
+        autoClaim = S.autoClaim,
+        autoFree = S.autoFree,
+        autoHatch = S.autoHatch,
+        claimCount = S.claimCount,
+        milestones = S.milestones,
+        missions = S.missions,
+        lastClaim = S.lastClaim,
+        freePulls = S.freePulls,
+        hatches = S.hatches,
+        lastHatch = S.lastHatch,
         antiAfk = S.antiAfk,
         gems = tonumber(d and d.gems) or 0,
         level = tonumber(d and d.level) or 0,
@@ -1144,6 +1481,9 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "stopMythic" then setToggle("stopMythic", "stopMythicToggle", v)
                     elseif k == "autoDaily" then setToggle("autoDaily", "autoDailyToggle", v)
                     elseif k == "autoOffline" then setToggle("autoOffline", "autoOfflineToggle", v)
+                    elseif k == "autoClaim" then setToggle("autoClaim", "autoClaimToggle", v); S.claimLoopAt = 0
+                    elseif k == "autoFree" then setToggle("autoFree", "autoFreeToggle", v); S.freeCoolUntil = 0
+                    elseif k == "autoHatch" then setToggle("autoHatch", "autoHatchToggle", v)
                     elseif k == "antiAfk" then setToggle("antiAfk", "antiAfkToggle", v)
                     end
                 end
@@ -1158,6 +1498,9 @@ control.OnInvoke = function(cmd, arg)
             if action == "roll10" then S.rollCoolUntil = 0; local okr = RX.doRoll(10, true); return { ok = okr == true } end
             if action == "daily" then S.dailyAt = -1e9; RX.claimTick("daily"); return { ok = true } end
             if action == "offline" then S.offlineAt = -1e9; RX.claimTick("offline"); return { ok = true } end
+            if action == "claimall" then S.dailyAt = -1e9; S.offlineAt = -1e9; S.claimLoopAt = 0; RX.claimTick(true); return { ok = true } end
+            if action == "free" then RX.freeTick(true); return { ok = true } end
+            if action == "hatch" then RX.hatchTick(true); return { ok = true } end
             if action:sub(1, 4) == "code" then RX.redeemCode(action:sub(5)); return { ok = true } end
             if action == "rejoin" then RX.rejoin(); return { ok = true } end
             return { ok = false, error = "unknown action" }
@@ -1179,6 +1522,9 @@ setToggle("autoRoll", "autoRollToggle", S.autoRoll)
 setToggle("stopMythic", "stopMythicToggle", S.stopMythic)
 setToggle("autoDaily", "autoDailyToggle", S.autoDaily)
 setToggle("autoOffline", "autoOfflineToggle", S.autoOffline)
+setToggle("autoClaim", "autoClaimToggle", S.autoClaim)
+setToggle("autoFree", "autoFreeToggle", S.autoFree)
+setToggle("autoHatch", "autoHatchToggle", S.autoHatch)
 setToggle("antiAfk", "antiAfkToggle", S.antiAfk)
 pcall(function()
     if ui.storyModeDropdown then
@@ -1226,6 +1572,8 @@ task.spawn(function()
     while S.alive do
         pcall(RX.rollTick)
         pcall(RX.claimTick)
+        pcall(RX.freeTick)
+        pcall(RX.hatchTick)
         pcall(RX.applySpeed)
         pcall(RX.antiAfkTick)
         task.wait(0.25)

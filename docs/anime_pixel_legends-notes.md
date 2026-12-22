@@ -74,3 +74,39 @@ Frutuoso HUB — `games/anime_pixel_legends.lua` (v0.1), Dispatcher `["127888232
   `Defs.RarityOf(key)` (ex.: bamboo = Rare, reaper = Epic).
 - `d.story` usa chaves numericas: `Story.Next(d.story)` = 1 enquanto 1..3 tem 3★; passar `d`
   inteiro devolve 1 sempre (foi por isso que `Next(d, 1)` parecia errado).
+
+## v0.2 — Auto Claim de tudo + Free Pull + Auto Hatch
+
+Pontos de coleta pesquisados (todos por remote oficial):
+
+- `Claim:InvokeServer("all")` — conquistas em bloco; devolve `reward = {count, gems, ore, eggs, gear}`.
+  Ex.: `count=2, gems=2000, eggs=1`. Quando nao ha nada: `{ok=false, msg="Nothing to claim yet"}`.
+- `Claim:InvokeServer("milestone", id)` — IndexRewards (`Meta.IndexRewards`: own8, own16, own32, own48,
+  own64, own80; progresso = nº de lutadores) e Achievements (`Meta.Achievements`, 55 metas: w10..w100,
+  evo1..evo80, story5..stars135, raid1 ...). O flag de resgatado fica em `d.ms[id]`.
+  `Meta.MilestoneProgress(d, entrada)` devolve o progresso atual; `Meta.Claimable(d)` devolve
+  `{milestones, daily, index, missions}` (booleans) — o "all" NAO pega os IndexRewards, por isso o script
+  resgata os dois.
+- `Claim:InvokeServer("mission", id)` — missoes diarias (`Meta.Missions`: waves, kills, specials, bosses, rolls;
+  progresso em `d.quest.prog[stat]`, resgatado em `d.quest.done[id]`). `Claim("bonus")` quando todas feitas
+  (`d.quest.bonus`).
+- `Claim:InvokeServer("daily")` — login streak (`d.daily = {streak, day, claimed}`).
+- `Claim:InvokeServer("offline")` — `Nothing to collect` quando vazio.
+- `Claim:InvokeServer("group")` — grupo do jogo (`Defs.Group = 52278791`); recusa `Join the group first`
+  se `Player:IsInGroup(52278791)` for false (so tenta quando estiver no grupo).
+- `Roll:InvokeServer(10, nil, "free", nil, nil)` — 10 pulls gratis por dia (`Defs.FreeEvery = 86400`,
+  `FreePulls = 10`); recusa `Your next free summon is in 24h`. `d.freeAt` no cliente fica defasado,
+  entao o script tenta e usa a mensagem para o cooldown.
+- `Pet:InvokeServer("hatch", n)` — choca ovos comuns (`Pets.Eggs(d, "egg")`); `n` limitado por
+  `Pets.HatchMany` e `Pets.Room(d)`; variantes `"beast"` (ovos de boss rush) e `PixelmasCrystal`
+  (ovos de inverno). Sem ovos: `{ok=false, msg="No pet eggs - they drop in Inf", noEggs=true}`.
+
+Implementado na v0.2 (aba Rewards): toggles **Auto Claim All**, **Auto Free Pull**, **Auto Hatch Pets**
+(alem de Auto Daily/Auto Offline), botoes Claim All / Free Pull / Hatch e linhas de status
+(Last Claim, Ready Now = milestones+missions+bonus prontos, Free Pull, Hatch). `RX.claimTick(force)` roda
+a cada 8 s com Auto Claim; `RX.freeTick` tenta o 10x gratis e se recusar guarda 30 min;
+`RX.hatchTick` choca ovos quando ha espaco.
+
+Nao automatizado ainda (fica para v0.3 se precisar): Tavern (jogo diario de comida, `d.tav`),
+Pixelmas (evento de calendario, `PixelmasClaim(id, ...)`), Arena (`arenaTickets`), BossRush (`Rush`),
+WorldBoss (`gbossFights`), Raid/Dungeon, salvage de gear (`Gear("autokeep"|"salvage")`), reforge/craft.
