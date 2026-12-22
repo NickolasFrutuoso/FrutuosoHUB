@@ -1,0 +1,108 @@
+# BLAST Through Buildings! — notes (place 127287932283027)
+
+Creator: Houston Games · Universe: 10765942485 · PlaceVersion verified: 596 (22/12/2026)
+Script: `games/blast_through_buildings.lua` (v1.0) · control `FrutuosoBlastControl` in
+`FrutuosoBlastState` · prefs `FrutuosoBlast/prefs.json`
+
+## Game loop (verified live)
+
+The player owns a plot in `workspace.GrassDistrict.Plots[PlotIndex]` with:
+
+| Part | What it does |
+|---|---|
+| `CannonAnchor` → ProximityPrompt `Fire` | Fires the cannon along -Z. `ShotActive` stays true ~5.6 s; buildings from `Rules.Course` (228) break and pay `Cash`. Prompt `Enabled` only within 9 studs. |
+| `ForgeSpot` (billboard "Train") | Standing on it sets `Station = "Forge"`: `ScoopSize` (cannon power) grows every 0.62 s (`Rules.ForgeInterval`). |
+| `ScoopSpot` (billboard "Scoop") | Standing on it sets `Station = "Scoop"`: `Powder` grows (`Rules.ScoopInterval`). |
+| `CannonWorkshop.CraftPad` → `ApplyCannonScrap` | Applies scrap to the cannon craft (`plot.CannonWorkshopProgress`, e.g. `Silver:0.32`). |
+| `ForgeUpgradeAnchor` / `workspace.YourForgeUpgrade.Panel` → `UpgradeForgePad` | Forge upgrade UI (cost `Shop.ForgePrices[ForgeLevel+1]`). |
+
+Important: **firing exits the station** (`Station` becomes `""` and the fill stops). Both pads
+are within the 9 studs of the Fire prompt, so standing on the Train pad fires too — the
+script alternates: enter pad → hold `Hold Time` seconds → fire → wait `ShotActive` false → back.
+
+## Attributes on LocalPlayer (read only)
+
+`Cash`, `ScoopSize`, `Powder`, `Ball`, `Balls` (JSON list), `Pets` / `EquippedPets` (JSON),
+`PetMult`, `World`, `WorldUnlocked`, `ShotActive`, `FurthestShot`, `DailyDay`, `DailyLast`,
+`DailyUnlocked`, `FirstScoopsEligible`, `FirstScoopsReadyAt`, `CashBoostUntil`,
+`ScoopBoostUntil`, `Station`, `Gingerbread`.
+Plot attributes: `ForgeLevel`, `CannonWorkshopProgress`, `Powder`, `OwnerUserId`, `CannonSkin`,
+`HelperActive`, `HelperBank`, `HelperMode`.
+
+## Shot remote — `RS.CannonballPower.Shot:FireServer(action, ...)`
+
+| Action | Args | Notes |
+|---|---|---|
+| `"UpgradeForge"` | `ForgeLevel` (plot attr) | Cost `Shop.ForgePrices[level + 1]`; verified 4 → 5 for 250K. Works from anywhere. |
+| `"HatchEgg"` | `eggId`, `1` or `3` | Refused with `HatchRejected \| eggId \| "Move closer to the egg"` unless near the egg stand. Server replies `HatchPreview` then the client must send `"FinishHatch", eggId` → `HatchGranted`. |
+| `"FinishHatch"` | `eggId` | Grants the pet (verified: Cash -250 and pet added for Forest Egg). |
+| `"AutoHatchEgg"` | `eggId` | Auto hatch (same stand rule). |
+| `"ClaimDaily"` | day index 1..7 | Verified: `DailyDay` 0 → 1, `CashBoostUntil` set (2x cash 10m). Next index = `DailyDay % 7 + 1`. |
+| `"ClaimFirstSessionScoops"` | — | Needs `FirstScoopsEligible == true` and `os.time() >= FirstScoopsReadyAt` (15 min after join). |
+| `"RedeemCode"` | code string (≤50) | |
+| `"TravelWorld"` | world id | Guard with `WorldUnlocked`. |
+| `"BuyCannon"` / `"SelectCannon"` / `"EquipCannon"` | cannon id | Menu actions. |
+| `"BuyPetSlot"`, `"BuyDoubleCash"`, `"BuyTrainingBoost"`, `"BuyScoopPack"`, `"BuyCashPack"`, `"BuyPremiumEgg"`, `"BuyTripleCookie"`, `"BuyGuardianAngel"`, `"BuyGingerbread"` | … | Robux/paid shop actions (not automated). |
+
+Server also broadcasts station ticks (`"Forge" | level | value | name`, `"Scoop" | …`).
+
+## Egg stands
+
+`workspace.GrassDistrict.Hub<EggWorld>.Eggs.<EggId>.EggAnchor` (world 1 = `Hub`, world 2 =
+`Hub2`, … world 5 = `Hub5`). `Shop.Eggs` gives id / name / price / world; the event egg
+(Christmas) lives at `Hub.ChristmasWorkshop.Christmas.EggAnchor` and costs Gingerbread.
+
+## Balls
+
+`Shop.Balls` (50 tiers, `mult`, `price`, `world`). Display stands:
+`workspace.GrassDistrict.Hub<World>.Balls.<BallId>.BallAnchor` with a ProximityPrompt `Ball`.
+`ActionText` is `Buy` / `Equip` / `Equipped`. Firing it while `Buy` pays the price and
+auto-equips (verified: Magma 900K → `Balls` list + `Ball = "Magma"`). Prompt range 8 studs.
+
+## FreeGiftRequest (RemoteFunction)
+
+`RS.CannonballPower.FreeGiftRequest:InvokeServer({action = "Check"})` →
+`{success, member, claimed}` (verified: `member=false` for a player outside the group).
+Claim: `:InvokeServer({action = "Claim", favoriteConfirmed = true})`.
+Config in `FreeGiftConfig`: `GroupId`, `Radius`, `Position`, `RewardName`, `RewardRarity`.
+
+## Other modules worth knowing
+
+* `Shop`: `ForgePrices` (75 levels), `Balls`, `Eggs`, `Pets`, `Index`, `DailyRewards` (7 days),
+  `TrainingBoosts`, `MaxPets` (500), `MaxEquipped` (6, base 3), `DailyCooldown` 86400.
+* `Rules`: `ForgeInterval` / `ScoopInterval` 0.62, `BallSpeed` 120, `StationRadius` 9,
+  `PlotCount` 6, `Course` (228 buildings: z, hp, cash), `Regions` (8 zones), `WorldCount`,
+  `Tutorial` steps, `Regions`/`WorldRegions`.
+* `CannonCraft`: 10 skins (Silver 50 … Riftbreaker 500), `Bands` 12, `DropOdds` 10.
+* Never use `AdminControl` / `AdminBroadcast` (admin remotes).
+
+## Script v1.0
+
+Tabs: Farm · Pets · Balls · World · Rewards · Player · Config (Home + Discord hidden tab).
+
+* **Farm**: Auto Fire, Auto Pad, Pad (Train/Scoop), Hold Time (1–15 s), Auto Upgrade Forge,
+  Auto Apply Scrap, Keep Cash (B), Start/Stop. Status: Tiles Cash/Scoop/Powder, Phase badge,
+  Station, Cannon, Forge, Craft Scrap, Forge Note, Shots, Cash Rate, Message.
+* **Pets**: Egg dropdown (all cash eggs, world 1–5), Auto Hatch, Hatch, Refresh.
+  Status: Tiles Pets/Equipped/Pet Mult, Egg, Hatched, Note, ValueList pets.
+* **Balls**: Auto Buy Ball, Buy Best, Refresh. Status: Tiles Owned/Tier/Mult, Equipped,
+  Best Owned, Next Ball, Note, ValueList balls.
+* **World**: World dropdown 1–5, Travel, Refresh. Status: World/Unlocked/Best Shot + zone row.
+* **Rewards**: Auto Daily, Auto First Scoops, Auto Free Gift, Code input, Redeem, Check Gift.
+  Status: Daily, First Scoops, Free Gift, Cash Boost, Message.
+* **Player**: Anti AFK, To Pad, To Cannon, Rejoin, Save; Status Tiles + message.
+* **Config**: Save, Reload UI, Unload, Copy Game URL, Copy Script URL, Discord + Theme/SaveManager.
+* Headless: `Status`, `Start`, `Stop`, `Configure{...}`, `Fire("shoot"|"hatch"|"upgrade"|
+  "claimdaily"|"travel"|"redeem"|"gift"|"refresh")`, `Unload`.
+
+Farm cycle verified live: `enterPad → hold (Hold Time) → fire → wait ShotActive false → enterPad`;
+Auto Forge upgraded the plot forge (4 → 7) while the cycle ran; Auto Hatch hatched Blossom eggs
+with the farm off; Auto Ball bought/equipped the next affordable ball.
+
+## Publish trail (22/12/2026)
+
+* Dispatcher `GAMES["127287932283027"]` → `/dl/games/blast_through_buildings.lua`,
+  obfuscated (232,700 B) and uploaded to KV `asset:Dispatcher.lua`.
+* KV `asset:games/blast_through_buildings.lua` 62,706 B (sha256 `eb0f7f79…c507209`).
+* Site: card in `assets/js/config.js`, icon `assets/img/games/blast-through-buildings.png`
+  (150×150), `config.js?v=3.7` in index.html/key.html, deployed with `--branch main`.
