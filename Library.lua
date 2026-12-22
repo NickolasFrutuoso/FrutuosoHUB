@@ -20878,10 +20878,17 @@ local HttpService: HttpService = cloneref(game:GetService("HttpService"))
 
 --// Fix is_____ functions for shitsploits, those functions should never error, only return a boolean. (why is this still a problem in the big 2026)
 local isfolder, isfile, listfiles = isfolder, isfile, listfiles
-local isfolder_copy, isfile_copy, listfiles_copy = clonefunction(isfolder), clonefunction(isfile), clonefunction(listfiles)
+local function _safeCloneFileFn(fn)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local success, copy = pcall(clonefunction, fn)
+    return (if success and type(copy) == "function" then copy else fn)
+end
+local isfolder_copy, isfile_copy, listfiles_copy = _safeCloneFileFn(isfolder), _safeCloneFileFn(isfile), _safeCloneFileFn(listfiles)
 local isfolder_success, isfolder_error = pcall(function() return isfolder_copy("test" .. tostring(math.random(1000000, 9999999))) end)
 
-if isfolder_success == false or typeof(isfolder_error) ~= "boolean" then
+if type(isfolder) ~= "function" or type(isfile) ~= "function" or type(listfiles) ~= "function" or isfolder_success == false or typeof(isfolder_error) ~= "boolean" then
     isfolder = function(folder)
         local success, data = pcall(isfolder_copy, folder)
         return (if success then data else false)
@@ -21087,6 +21094,10 @@ function ThemeManager:BuildFolderTree(SkipWhenCreated: boolean?)
         return false
     end
 
+    if type(makefolder) ~= "function" then
+        return false
+    end
+
     if SkipWhenCreated == true then
         if isfolder(Paths[1]) then
             return true
@@ -21096,7 +21107,7 @@ function ThemeManager:BuildFolderTree(SkipWhenCreated: boolean?)
     for _, Path in Paths do
         if isfolder(Path) then continue end
         
-        makefolder(Path)
+        pcall(makefolder, Path)
     end
 
     return true
@@ -22022,10 +22033,18 @@ local HttpService: HttpService = cloneref(game:GetService("HttpService"))
 
 --// Fix is_____ functions for shitsploits, those functions should never error, only return a boolean. (why is this still a problem in the big 2026)
 local isfolder, isfile, listfiles = isfolder, isfile, listfiles
-local isfolder_copy, isfile_copy, listfiles_copy = clonefunction(isfolder), clonefunction(isfile), clonefunction(listfiles)
+local hasFileApi = type(isfolder) == "function" and type(isfile) == "function" and type(listfiles) == "function" and type(makefolder) == "function"
+local function _safeCloneFileFn(fn)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local success, copy = pcall(clonefunction, fn)
+    return (if success and type(copy) == "function" then copy else fn)
+end
+local isfolder_copy, isfile_copy, listfiles_copy = _safeCloneFileFn(isfolder), _safeCloneFileFn(isfile), _safeCloneFileFn(listfiles)
 local isfolder_success, isfolder_error = pcall(function() return isfolder_copy("test" .. tostring(math.random(1000000, 9999999))) end)
 
-if isfolder_success == false or typeof(isfolder_error) ~= "boolean" then
+if type(isfolder) ~= "function" or type(isfile) ~= "function" or type(listfiles) ~= "function" or isfolder_success == false or typeof(isfolder_error) ~= "boolean" then
     isfolder = function(folder)
         local success, data = pcall(isfolder_copy, folder)
         return (if success then data else false)
@@ -22040,6 +22059,10 @@ if isfolder_success == false or typeof(isfolder_error) ~= "boolean" then
         local success, data = pcall(listfiles_copy, folder)
         return (if success then data else {})
     end
+end
+
+if not hasFileApi and type(warn) == "function" then
+    warn("[Frutuoso HUB] file API unavailable: settings and themes will not be saved")
 end
 
 --// Save Manager
@@ -22385,6 +22408,10 @@ function SaveManager:BuildFolderTree(SkipWhenCreated: boolean?)
         return false
     end
 
+    if type(makefolder) ~= "function" then
+        return false
+    end
+
     if SkipWhenCreated == true then
         if isfolder(Paths[1]) then
             return true
@@ -22394,7 +22421,7 @@ function SaveManager:BuildFolderTree(SkipWhenCreated: boolean?)
     for _, Path in Paths do
         if isfolder(Path) then continue end
         
-        makefolder(Path)
+        pcall(makefolder, Path)
     end
 
     return true
@@ -22415,7 +22442,11 @@ function SaveManager:CheckSubFolder(CreateFolder: boolean)
         return FolderExists
     end
 
-    makefolder(SubFolderPath)
+    if type(makefolder) ~= "function" then
+        return false
+    end
+
+    pcall(makefolder, SubFolderPath)
     return true
 end
 
