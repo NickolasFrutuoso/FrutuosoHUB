@@ -144,3 +144,49 @@ with the farm off; Auto Ball bought/equipped the next affordable ball.
   `Status` adds `autoEquip/autoEvolve/autoIndex/canEvolve/indexFound/indexClaimed/indexTotal`.
 * Tested live: Cat x5 auto-evolved to Cat:1 while Auto Hatch ran; Index 12/12 claimed;
   PetMult 71 with auto equip.
+
+## Worlds (v1.2)
+
+Everything in `Rules.Worlds` / `Shop` is per world; all 5 worlds are released (`Rules.worldReleased(i) == true`).
+Travel is gated: `TravelWorld, w` answers `Notice | Complete World 1 to unlock World 2 | ...` until
+`World<N-1>Completed`. The player owns one plot per world: `Plots[PlotIndex + 6*(World-1)]`
+(verified: plots 1, 7, 13, 19, 25 are OwnerUserId 2591274783) and each plot has its own
+`ForgeLevel`, `CannonWorkshopProgress` and `Powder` (world 2+ forge starts at 0).
+
+| World | Zones (8 regions, 18..33 buildings each) | Forge cap | Cash/gain | Eggs (cash + Robux) | Balls (tiers) | Index pets |
+|---|---|---|---|---|---|---|
+| 1 | Grass District → Volcano | 15 | x1 | Forest 250, Blossom 30K, Crystal 15M, Magma 12B (+Galaxy R$49, Singularity R$149) | 1–10 Iron → Prism | 36 |
+| 2 | Jungle Ruins → Celestial Empire | 30 | gain 2e8, price 7.5e9 | Golden 5T, Rainbow 3e15, Royal 5e17 (+Phantom R$) | 11–20 Vine → Celestial | 24 |
+| 3 | Pumpkin Patch → Haunted Highlands | 45 | gain 4e8 | Solar 3.75e22, Nebula 1e27 (+Tempest R$) | 21–30 Jack-o'-Blast → Solar Eclipse | 18 |
+| 4 | Moon Base → Black Hole Core | 60 | gain 13.5e9 | Celestial 2.8e32, Astral 7.5e36 (+Supernova R$) | 31–40 Lunar Crater → Black Hole | 18 |
+| 5 | Skyport Zero → Glitch City | 75 | gain 1.2e8 | Overdrive 2.1e42, Paradox 5.6e46 (+Corrupted R$) | 41–50 Burnout → Reality Breaker | 18 |
+
+* Course scale per world (228 buildings each): W1 hp 2..1.3e12 / cash 5..1.2e10; W2 hp 6e11..2e23 /
+  cash 5e8..1.2e18; W3 hp 9e22..3e34 / cash 5e16..1.2e26; W4 hp 2e34..6.7e45 / cash 5e24..1.2e34;
+  W5 hp 4.5e43..7.9e54 / cash 5e32..1.2e42. Index: 25 limited/event + 36/24/18/18/18 = 139.
+* Hubs: `Hub` (world 1, with FreeGiftDisplay + FeedbackMailbox) and `Hub2..Hub5` (with WorldN spawn);
+  every hub repeats Eggs, Balls, CannonDisplays, PetDisplays, boards. Hubs sit at X = 0/2000/4000/6000/8000.
+* `FreeGiftConfig`: GroupId 328149518, Radius 8 (claim needs to be within 8 studs of
+  `Hub.FreeGiftDisplay` at -76, 0.52, 58), RewardName Peacock; Check/Claim answer
+  `{success=false, message="Please wait a moment."}` when called too often.
+* `Rules.SuperCharge` (GuaranteedFollowUpShot/Intro/Mult/Odds) and `RuneShrine` (Enabled=false,
+  Odds 20, BoostSeconds 600, AutoPlaceSeconds 60, `RegionRuneShrine.DepositTarget`) exist as event
+  systems; the rune event is disabled and neither is an automation target.
+* `Rules.Worlds[i]`: 1 Grass…, 2 Jungle→Celestial (🌌), 3 Pumpkin→Haunted (🎃),
+  4 Moon→Black Hole (🪐), 5 Skyport→Glitch (👾).
+
+### Script v1.2 changes
+
+* `RX.plot()` is world aware: `Plots[PlotIndex + 6*(World-1)]`, so Farm (fire/pads/craft),
+  Forge, CraftPad and forge level follow the current world.
+* `RX.ensureWorld(world, label)` + `RX.travelTo(world)`: Auto Hatch / Auto Buy Ball travel with
+  `TravelWorld` when the chosen egg/ball lives in another unlocked world and show
+  "world N locked" when `world > WorldUnlocked` (rate-limited to one request per 6 s).
+* `RX.forgeMax(world)` = `Shop["World"..w.."ForgeMax"]` (15/30/45/60; world 5 → 75) stops Auto Forge
+  at the world cap ("world cap N"); `RX.gainScale(world)` = `Shop.WorldNGainScale`.
+* Egg dropdown labels carry the world ("W2 Rainbow Egg · 3.00e+15" style formatted) —
+  `RX.fmt` uses K/M/B/T/Qa… suffixes, so prices like 3e15 show as "3.00Qa".
+* World tab: dropdown labels use `Rules.Worlds[i].subtitle` ("1 · Grass District to Volcano"),
+  Status rows World / Forge Cap (Lv + gain) / Completed (W1..W5 flags) / Egg World (here | W2).
+* Free Gift claim teleports to `Hub.FreeGiftDisplay` first (radius 8) and the 25 s check keeps the
+  request rate low to avoid "Please wait a moment.".

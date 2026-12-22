@@ -337,11 +337,16 @@ RX.fire = function(...)
     return ok
 end
 
+-- every world has its own strip of 6 plots (world 1: 1..6, world 2: 7..12, ...)
 RX.plot = function()
     local root = workspace:FindFirstChild("GrassDistrict")
     local plots = root and root:FindFirstChild("Plots")
     if not plots then return nil end
-    local idx = P:GetAttribute("PlotIndex") or 1
+    local idx = tonumber(P:GetAttribute("PlotIndex")) or 1
+    local world = RX.worldNow()
+    local slot = (world - 1) * 6 + idx
+    local plot = plots:FindFirstChild(tostring(slot))
+    if plot then return plot end
     return plots:FindFirstChild(tostring(idx))
 end
 
@@ -371,6 +376,64 @@ end
 
 RX.worldUnlocked = function()
     return tonumber(P:GetAttribute("WorldUnlocked")) or 1
+end
+
+RX.rules = function()
+    if S.M.rules then return S.M.rules end
+    local pkg = RX.pkg()
+    local mod = pkg and pkg:FindFirstChild("Rules")
+    if not mod then return nil end
+    local ok, res = pcall(require, mod)
+    if ok and type(res) == "table" then S.M.rules = res end
+    return S.M.rules
+end
+
+RX.worldDef = function(world)
+    local r = RX.rules()
+    local list = r and r.Worlds
+    if type(list) ~= "table" then return nil end
+    return list[tonumber(world) or 1] or list[1]
+end
+
+RX.worldLabel = function(world)
+    local i = tonumber(world) or 1
+    local d = RX.worldDef(i)
+    local text = d and (d.subtitle or d.name) or nil
+    if text then return tostring(i) .. " · " .. tostring(text) end
+    return tostring(i) .. " · World " .. tostring(i)
+end
+
+RX.forgeMax = function(world)
+    local shop = RX.shop()
+    local w = tonumber(world) or RX.worldNow()
+    local cap = shop and tonumber(shop["World" .. tostring(w) .. "ForgeMax"])
+    return cap or 75
+end
+
+RX.gainScale = function(world)
+    local shop = RX.shop()
+    local w = tonumber(world) or RX.worldNow()
+    if w <= 1 then return 1 end
+    return tonumber(shop and shop["World" .. tostring(w) .. "GainScale"]) or 1
+end
+
+-- TravelWorld is refused until the previous world is completed; the world
+-- attribute changes only after the transition, so rate-limit the request.
+RX.travelTo = function(world)
+    local now = os.clock()
+    if now - (S.travelAt or 0) < 6 then return false end
+    S.travelAt = now
+    RX.fire("TravelWorld", tonumber(world) or 1)
+    RX.notify("travel world " .. tostring(world))
+    return true
+end
+
+RX.ensureWorld = function(world, label)
+    local now = RX.worldNow()
+    if now == world then return true end
+    if world > RX.worldUnlocked() then return false, "world " .. tostring(world) .. " locked" end
+    RX.travelTo(world)
+    return false, "travel to world " .. tostring(world) .. " (" .. tostring(label or "?") .. ")"
 end
 
 RX.ownedBalls = function()
@@ -645,6 +708,11 @@ RX.forgeTick = function()
     local plot = RX.plot()
     if not plot then return end
     local level = tonumber(plot:GetAttribute("ForgeLevel")) or 0
+    local cap = RX.forgeMax()
+    if level >= cap then
+        S.forgeNote = "world cap " .. tostring(cap)
+        return
+    end
     local price = RX.forgeNext(level)
     if not price then
         S.forgeNote = "max level"
@@ -681,6 +749,12 @@ RX.hatchTick = function()
     end
     if RX.cash() - S.cashReserve < egg.price then
         S.hatchNote = "need " .. RX.fmt(egg.price)
+        S.hatchStage = nil
+        return
+    end
+    local okWorld, worldNote = RX.ensureWorld(egg.world, egg.name)
+    if not okWorld then
+        S.hatchNote = worldNote
         S.hatchStage = nil
         return
     end
@@ -876,6 +950,13 @@ RX.ballTick = function()
         S.ballNote = "no prompt"
         return
     end
+    local okWorld, worldNote = RX.ensureWorld(target.world, target.name)
+    if not okWorld then
+        S.ballNote = worldNote
+        S.ballStage = nil
+        S.ballAt = 0
+        return
+    end
     local now = os.clock()
     local stage = S.ballStage
     if stage == nil or stage == "go" then
@@ -935,6 +1016,19 @@ RX.giftCheck = function()
     if not res.member then
         S.gift = "join group"
         return
+    end
+    -- the claim is only accepted within 8 studs of the Hub display
+    local hub = RX.hub(1)
+    local display = hub and hub:FindFirstChild("FreeGiftDisplay")
+    local pos = nil
+    if display then
+        local okp, pv = pcall(function() return display:GetPivot().Position end)
+        if okp then pos = pv end
+    end
+    local _, hrp = RX.char()
+    if pos and hrp and (hrp.Position - pos).Magnitude > 6 then
+        RX.tp(pos)
+        task.wait(0.6)
     end
     local ok2, res2 = pcall(function()
         return rf:InvokeServer({ action = "Claim", favoriteConfirmed = true })
@@ -1149,10 +1243,35 @@ RX.refreshLabels = function()
     end
     if ui.wNote then
         local w = RX.worldNow()
-        local names = { "Grass", "Desert", "Beach", "Snow", "Mountain", "Flower", "Candy", "Volcano" }
-        local n = 0
-        pcall(function() n = math.ceil(w) end)
-        ui.wNote:SetValue("World " .. tostring(w) .. " · " .. tostring(names[math.clamp(n, 1, #names)] or "?"))
+        local def = RX.worldDef(w)
+        if def then
+            ui.wNote:SetValue(tostring(def.name or ("World " .. tostring(w)))
+                .. " · " .. tostring(def.subtitle or "—"))
+        else
+            ui.wNote:SetValue("World " .. tostring(w))
+        end
+    end
+    if ui.wCap then
+        ui.wCap:SetValue("Lv " .. tostring(RX.forgeMax()) .. " · x" .. RX.fmt(RX.gainScale()))
+    end
+    if ui.wDone then
+        local done = {}
+        for i = 1, 5 do
+            if P:GetAttribute("World" .. tostring(i) .. "Completed") == true then
+                done[#done + 1] = "W" .. tostring(i)
+            end
+        end
+        ui.wDone:SetValue(#done > 0 and table.concat(done, " ") or "none")
+    end
+    if ui.wHatchWorld then
+        local egg = RX.eggDef(S.eggId)
+        local w = RX.worldNow()
+        if egg then
+            local tag = egg.world == w and "here" or ("W" .. tostring(egg.world))
+            ui.wHatchWorld:SetValue(egg.name .. " · " .. tag)
+        else
+            ui.wHatchWorld:SetValue("—")
+        end
     end
 
     -- REWARDS
@@ -1205,7 +1324,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v1.1")
+Window:SetVersion("v1.2")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1342,7 +1461,7 @@ local PetsTab = Window:AddTab("Pets", "paw-print")
 local PetsBox = UI:ControlBox(PetsTab, "Left", "Pets", "paw-print")
 local eggNames = {}
 for _, e in ipairs(RX.eggsList()) do
-    eggNames[#eggNames + 1] = e.name .. " · " .. RX.fmt(e.price)
+    eggNames[#eggNames + 1] = "W" .. tostring(e.world) .. " " .. e.name .. " · " .. RX.fmt(e.price)
 end
 if #eggNames == 0 then eggNames = { "Forest" } end
 ui.eggDropdown = PetsBox:AddDropdown("Egg", {
@@ -1499,7 +1618,7 @@ local WorldBox = UI:ControlBox(WorldTab, "Left", "Worlds", "globe")
 ui.worldDropdown = WorldBox:AddDropdown("WorldId", {
     Text = "World",
     Default = 1,
-    Values = { "1 · Grass", "2 · Desert", "3 · Beach", "4 · Snow", "5 · Mountain" },
+    Values = { RX.worldLabel(1), RX.worldLabel(2), RX.worldLabel(3), RX.worldLabel(4), RX.worldLabel(5) },
     Multi = false,
     Callback = function(v)
         if S._applying then return end
@@ -1532,7 +1651,10 @@ ui.wTiles = UI.Tiles(WorldStatus, {
         { Key = "furthest", Label = "Best Shot", Value = "0" },
     },
 })
-ui.wNote = UI.Row(WorldStatus, { Label = "Zone", Value = "—", Last = true })
+ui.wNote = UI.Row(WorldStatus, { Label = "World", Value = "—" })
+ui.wCap = UI.Row(WorldStatus, { Label = "Forge Cap", Value = "—" })
+ui.wDone = UI.Row(WorldStatus, { Label = "Completed", Value = "—" })
+ui.wHatchWorld = UI.Row(WorldStatus, { Label = "Egg World", Value = "—", Last = true })
 
 --// ===================== REWARDS TAB =====================
 local RewardsTab = Window:AddTab("Rewards", "gift")
@@ -1955,10 +2077,8 @@ pcall(function()
     if ui.reserveSlider then ui.reserveSlider:SetValue(S.cashReserve / 1e9) end
     if ui.codeInput then ui.codeInput:SetValue(S.code) end
     if ui.worldDropdown then
-        local zones = { "Grass", "Desert", "Beach", "Snow", "Mountain" }
         local wi = math.clamp(tonumber(S.worldId) or 1, 1, 5)
-        local label = tostring(S.worldId) .. " · " .. tostring(zones[wi])
-        ui.worldDropdown:SetValue(label)
+        ui.worldDropdown:SetValue(RX.worldLabel(wi))
     end
     if ui.eggDropdown then
         for i, e in ipairs(RX.eggsList()) do
