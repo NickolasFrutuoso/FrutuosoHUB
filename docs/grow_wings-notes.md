@@ -244,3 +244,48 @@ Any 23 em 40 s (0 misses); Rare 4 em 40 s com subida automática de ilhas; 5/5 n
 Números v0.4 (ao vivo): Legendary+Mythic → ThunderBat Mythic capturado em ~4 s (radar + 4 pulos),
 depois 40 s de penas (+717); Epic+Legendary+Mythic → CloudSheep (y 201) e Raiju (y 679) capturados,
 0 misses, e volta para as penas; Any → 11 capturas em 20 s (1 miss), 0 erro (`loopErr = nil`).
+
+
+## v0.5 — Walk para penas, raridades acima de Mythic e o que eram os nomes preto/dourado
+
+**O que apareceu na tela (análise)**
+- `Client.Notices.RareSpawn(species, size, bandName, mutation)` anuncia no chat/topo
+  "A <NOME na cor da raridade> appeared in The <band>!" toda vez que o servidor gera um pet raro.
+  A cor vem de `Config.Rarities[r].Color` (hex):
+  - **Secret** (Order 8): cor `0.180,0.180,0.180` = `#2e2e2e` → **preto** (ex.: FeatheredSerpent no
+    band 5, Meganeura, Sphinx, RedPanda, FrostOwl na neve, VoidRaven no band 8).
+  - **Divine** (Order 10): cor `0.984,1,0` = `#fbf000` → **dourado** (CelestialLong, GalaxyDragon,
+    RelicSpinosaur, Narwhal...).
+  - Demais acima de Mythic: Cosmic (7, roxo `#4100aa`), Exclusive (8.5, azul, só de evento),
+    Eternal (9, magenta `#ff1ef0`), Ethereal (11, branco shimmer).
+- Por que o script não pegou: `Config.CatchGuard.MinRarity = "Cosmic"` (Order 7). O script limitava os
+  alvos a `safeOrder() = 6` (até Mythic) porque teleportar para Cosmic+ dá **strike** (3 em 30 s =
+  kick "You were removed for teleporting to rare pets") e, quando não dá kick, o pet **escapa** com
+  "It slipped out of your grip! Try again in a minute." (bloqueia ~60 s).
+- Além disso, essas raridades nascem quase sempre em bands altos: no momento do teste o céu tinha
+  13 Secret e 154 Cosmic+ (Cosmic 141, Mythic 25...), praticamente todos em Y 1500+ até 11k, fora do
+  alcance máximo (~1270 do Tier 5). Exceções de band baixo: FeatheredSerpent (band 5, Y 588-900),
+  Meganeura/Sphinx/etc. (eventos).
+
+**Novidades v0.5**
+- Lista de raridades completa no dropdown: ... Mythic, Cosmic, Secret, Exclusive, Eternal, Divine,
+  Ethereal (`RX.RARITY_LIST`). `RX.guardOrder()` = Order de `CatchGuard.MinRarity`; `RX.isRare(order)`.
+- Toggle `Rare Pets (Cosmic+)` (S.allowRare, padrão OFF): libera essas raridades com um método
+  conservador -> **um único teleporte** até o pet (`S.planGuarded`), sem re-magnet (o ímã normal
+  teleporta ~12x e isso é strike), espera 0,9 s pelo Catch do cliente; se não capturar, `S.rareUntil`
+  = +60 s (cooldown do guard) e avisa "raro nao capturou: espera 1 min (CatchGuard)". Capturou também
+  entra em cooldown (o taint sobe do mesmo jeito). Status: `rareReadyIn`.
+- Radar ignora pets com `Band` vazio (ex.: `w52917 MeteorBeetle Cosmic y=145 band=nil`, o PetRender
+  não cria modelo para ele) e tem `S.radarSkip` (id ignorado 30 s se o modelo não renderizar em 6 s
+  depois de chegar na ilha certa) — antes disso um pet assim deixava o script em "aguardando" para sempre.
+
+**Feather Mode: Walk (novo padrão)**
+- Dropdown `Feather Mode` = `Walk` | `Teleport`. Em `Walk`, `RX.featherWalk` usa
+  `Humanoid:MoveTo(pos)` (reemite a cada 0,3 s; WalkSpeed 22 → ~15 studs/s medidos) até a pena mais
+  perto; o pickup é automático a ~9 studs. Sem pena no chão, caminha até o ninho e espera.
+- Se o personagem estiver no céu/ilha (`FlightState ~= "Grounded"` ou Y >= 40), desce UMA vez para o
+  ninho (`RX.tp`) e segue andando.
+- Anti-travamento: se a distância não cai em 2,2 s -> `Humanoid.Jump = true` e reemite o MoveTo; após
+  3 tentativas sem progresso -> um tp curto para desencalhar. `S.featherDist` no status.
+- Medido: 28 s de modo Walk no plot = +309 penas, personagem andando entre (-24,4,120) e (-71,4,133),
+  fases `penas (walk)` / `penas (ninho)`, 0 erro.
