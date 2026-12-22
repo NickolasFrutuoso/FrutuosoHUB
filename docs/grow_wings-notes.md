@@ -82,23 +82,53 @@ cai para ~0 (bichos escapam).
 - `PenSlots` cresce com `Pens` (3 → 5 → 7 → 9...). Inventário limitado a 200 bichos.
 - `PetIncome(S, Z, M)` dá a renda por segundo de cada bicho (ThunderBat ~$240K/s).
 
-## Abas do script
+## Abas do script (v0.2)
 
-- **Farm** — Auto Catch (ímã), Auto Deposit, Teleport to Pet, Target (Rarity/Near),
-  Max Tier (Mythic padrão = seguro), Delay, Max Height, Cooldown, Auto Fix Render,
-  botões Catch Now / Go to Nest; status: Cash, Stage, Wilds, Phase, Target, Tries, Caught,
-  Misses, Deposits, Carrying, Molt (feathers/need), Cooldown, Message.
+- **Farm** — Auto Catch (ímã), Auto Deposit, Teleport to Pet, Target (Rarity/Near), **Rarity**
+  (Any / Common / Uncommon / Rare / Epic / Legendary / Mythic — escolhe a raridade exata; Any = tudo
+  até Mythic), Delay, Max Height, Cooldown, **Auto Climb**, Auto Fix Render, botões Catch Now /
+  Go to Nest; status: Cash, Stage, Wilds, Phase, Target, Tries, Caught, Misses, Deposits, Carrying,
+  Molt, Cooldown, **Reach** (Y máximo do alvo agora), **Rest** (ilha/ninho onde está descansando),
+  Message. A aba Exploits foi removida (pedido do usuário).
 - **Upgrades** — Auto Training / Pens / Trampoline + botões de compra + níveis e próximos custos.
-- **Pets** — Auto Pen Best (preenche slots livres e faz swap se o de fora render mais),
-  Auto Sell Weak (até raridade X e renda abaixo de $Y/s), status com melhor de fora,
-  pior do curral, Income/s.
-- **Rewards** — Auto Claim All (Daily, Gift, SkyTree, EventPrompt, FreePet, IndexClaim),
-  Auto Grow Wings (Molt), Redeem code, status Feathers/Molts/Claims.
-- **Exploits** — Test Catch x3, Test Guard (mostra CatchGuard e limite seguro),
-  Test Molt, Test Pen, Test Claims, Go to Nest.
-- **Player** — Anti AFK, teleportes (ninho, subir), status de voo/stamina/stage/tutorial.
+- **Pets** — Auto Pen Best, Auto Sell Weak, Sell Up To (raridade), Sell Below ($/s).
+- **Rewards** — Auto Claim All, Auto Grow Wings (Molt), Redeem code.
+- **Player** — Anti AFK, teleportes, status de voo/stamina/stage/tutorial.
 - **Config** — Save/Reload UI/Unload/Rejoin/Copy Script URL.
 
 Controle headless: `ScreenGui FrutuosoGrowWingsState` → `BindableFunction FrutuosoGrowWingsControl`
-(`Status`, `Configure`, `Start`, `Stop`, `Fire` com `catch|gonest|molt|upgrade|upgradetraining|upgradepens|upgradetramp|pen|claims|testcatch|testguard|testmolt|rejoin|code<txt>`, `Unload`).
+(`Status`, `Configure`, `Start`, `Stop`, `Fire` com `catch|gonest|molt|upgrade|upgradetraining|upgradepens|upgradetramp|pen|claims|rejoin|code<txt>`, `Unload`).
 Debug: `getgenv().__frutuosoGrowWingsDebug = {RX, S, ui}`. Prefs: `FrutuosoGrowWings/prefs.json`.
+
+## v0.2 — farm revisado, raridade e ilhas do céu
+
+**Stamina / altura (medido ao vivo)**
+- `Config.Flight.FreeClimbMargin = 60`, `FreeClimbShare = 0.5`, `ClimbCostPerStud = 1.667`;
+  `Config.Stamina.FullRecoverySeconds = 3` (parado no chão/ilha enche em ~3 s).
+- `Config.FreeClimbCap(Y)` = teto de subida grátis (Y + margem até o próximo tier).
+  Pular muito acima dele deixa a stamina **negativa** na hora (teste: de Y 582 para 900 →
+  206k → 16k, vira `Exhausted` e o servidor devolve o jogador ao ninho). Por isso o alvo é
+  limitado por `reachCap`: `FreeClimbCap(âncora) + 55`, com teto absoluto `TARGET_MAX_Y = 520`.
+- A **âncora** (`S.anchorY`) é o último Y com `FlightState == "Grounded"` — não a posição atual.
+  Sem isso cada captura em altura aumentava o alcance e o script escalava até o céu (bichos
+  rápidos, 0 capturas, stamina zerada).
+- **Ilhas do céu**: `workspace.GrowWingsWorld.Islands` (31 modelos) com `SurfaceType="Rest"` e
+  `Tier` 1..5 (Y do topo: T1 ≈ 85-93, T2 ≈ 162-176, T3 ≈ 314-327, T4 ≈ 571-590, T5 ≈ 910-945).
+  Ponto de pouso = maior peça chamada `Top` (+3 studs). Pousar ali dá `Grounded` e recupera a
+  stamina. Ao descansar (stamina < 15% ou `Exhausted`) o script pousa na ilha Rest mais próxima
+  alcançável (`dy <= 100` acima, `>= -900` abaixo; TheRoost e ChristmasIsland ignoradas); com
+  stamina negativa/`Exhausted` vai para o ninho (o servidor puxa de volta se você tentar subir).
+- **Auto Climb**: com raridade escolhida e nenhum bicho dela no alcance, o script pula para a
+  próxima ilha Rest alcançável (`reachCap(150)`, teto `HOP_MAX_Y = 340`) até achar a raridade —
+  T1 → T2 → T3. Ex.: `Rarity = Rare` sobe sozinho para T2/T3 e captura (4 Rares em 40 s, 0-2 misses).
+- Acima de ~500 studs os bichos do céu são rápidos demais para o ímã (muitos misses) — daí o teto.
+
+**Outros bugs corrigidos**
+- Inventário cheio (200/200) fazia o ímã tentar para sempre (tries/misses subindo, 0 capturas):
+  agora para em `inventario cheio` e pede Auto Sell (com Auto Sell ligado ele vende e volta a capturar).
+- Preferência `teleport` salva como false (bug de SetValue em toggle) deixava o farm em `sem bicho`:
+  corrigido com a guarda `S._applying`; prefs agora só salvam com `S.alive`.
+- `RX.islandSpots` quebrava com cache de Vector3 (`spot.Position`); corrigido.
+
+Números v0.2 (ao vivo, mesma sessão): Any 15 capturas em 25 s (4 misses, stamina 100%);
+Any 23 em 40 s (0 misses); Rare 4 em 40 s com subida automática de ilhas; 5/5 no teste manual do ímã.

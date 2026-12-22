@@ -1,7 +1,7 @@
 -- [[ Frutuoso HUB - Grow Wings! ]]
 -- Script oficial do Grow Wings! (place 135213262003668) para o Frutuoso HUB.
 -- Carregado pelo Dispatcher depois da key. Usa a Library do Frutuoso HUB.
--- Abas: Farm (auto catch) - Upgrades - Pets - Rewards - Exploits - Player - Config
+-- Abas: Farm (auto catch) - Upgrades - Pets - Rewards - Player - Config
 -- Controle headless: ScreenGui FrutuosoGrowWingsState > BindableFunction FrutuosoGrowWingsControl
 --   Status - Configure - Start - Stop - Fire - Unload
 --
@@ -32,8 +32,11 @@
 --   * Recusa: "It slipped out of your grip! Try again in a minute." -> depois de qualquer recusa
 --     o servidor segura as capturas (~1 min). O script espera esse cooldown (slider Cooldown) em vez
 --     de insistir. Medido ao vivo: ~0.6 captura/s com Max Height 120 e alvo por Rarity.
---   * Exhausted (stamina 0): nao captura e o servidor devolve pro ninho; o script descansa no chao
---     ate a stamina voltar (>= 60%) antes de tentar de novo.
+--   * Exhausted (stamina <= 0): nao captura; subir acima do teto gratis das asas
+--     (Config.FreeClimbCap) gasta ClimbCostPerStud e pode deixar a stamina NEGATIVA na hora.
+--     O script so mira bichos dentro do alcance (reachCap) e, quando a stamina fica baixa,
+--     pousa numa ilha do ceu (workspace.GrowWingsWorld.Islands com SurfaceType=Rest) para
+--     recuperar (Stamina.FullRecoverySeconds = 3) em vez de voltar pro ninho.
 --   * PetRender (cliente) cria workspace.GWClientPets; se o cliente perder o render
 --     (pasta some), o script chama Client.PetRender.Start() para restaurar (Auto Fix Render).
 
@@ -122,11 +125,12 @@ local S = {
     autoClaim = true,
     antiAfk = true,
     targetMode = "Rarity",
-    maxTier = "Mythic",
+    rarity = "Any",
     delay = 0.35,
-    maxAlt = 120,
+    maxAlt = 3000,
     cooldown = 30,
     autoFixRender = true,
+    autoClimb = true,
     sellBelow = 50,
     sellMax = "Common",
     phase = "idle",
@@ -151,7 +155,10 @@ local S = {
     renders = 0,
     planUntil = 0,
     aimTries = 0,
-    testResult = "—",
+    restPlace = "—",
+    restTarget = nil,
+    anchorY = 0,
+    islandCache = {},
     codeText = "",
     missUntil = {},
     busyUntil = 0,
@@ -166,7 +173,7 @@ local S = {
 local PREF_KEYS = {
     "autoCatch", "autoDeposit", "teleport", "autoMolt", "autoTraining", "autoPens",
     "autoTramp", "autoPen", "autoSell", "autoClaim", "antiAfk", "targetMode",
-    "maxTier", "delay", "maxAlt", "cooldown", "autoFixRender", "sellBelow", "sellMax",
+    "rarity", "delay", "maxAlt", "cooldown", "autoFixRender", "autoClimb", "sellBelow", "sellMax",
 }
 
 local RX = {}
@@ -377,27 +384,122 @@ RX.findPet = function(id)
 end
 
 -- Limite seguro: CatchGuard.MinRarity (Cosmic = 7) da kick com strike; abaixo disso e livre.
-RX.maxOrder = function()
+RX.safeOrder = function()
     local M = RX.mod()
     local cfg = M.Config
     local guard = cfg and cfg.CatchGuard and cfg.CatchGuard.MinRarity or "Cosmic"
-    local safe = (RX.rarityOrder(guard) or 7) - 1
-    if S.maxTier == "Cosmic+" then return 99 end
-    local o = RX.rarityOrder(S.maxTier) or safe
-    return math.min(o, safe)
+    return (RX.rarityOrder(guard) or 7) - 1
+end
+
+-- Altura maxima segura para teleportar: o jogo so deixa subir "de graca" ate FreeClimbCap(Y);
+-- acima disso cada stud custa stamina (e um pulo grande deixa a stamina negativa na hora).
+-- Usa a altura ANCORADA (ultimo ponto no chao / ilha) e nao a posicao atual: senao cada captura
+-- em altura aumenta o alcance e o script escala para o ceu (bichos rapidos) ate esgotar a stamina.
+RX.reachCap = function(extra)
+    local M = RX.mod()
+    local cfg = M.Config
+    local y = tonumber(S.anchorY) or 0
+    local margin = tonumber(extra) or 55
+    local cap = y + 100
+    if cfg and cfg.FreeClimbCap then
+        local ok, v = pcall(cfg.FreeClimbCap, y)
+        if ok and type(v) == "number" and v > 0 and v < 1e8 then cap = v + margin end
+    end
+    return math.min(cap, tonumber(S.maxAlt) or 3000), y
+end
+
+-- Proxima ilha (Rest) acima da ancora que ainda da para alcancar sem estourar a stamina.
+RX.nextHop = function()
+    local reach = RX.reachCap(150)
+    local ch, root = RX.character()
+    local pp = root and root.Position or Vector3.zero
+    local anchor = tonumber(S.anchorY) or 0
+    local best, bestScore
+    for _, e in ipairs(RX.islandSpots()) do
+        if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
+            local y = e.spot.Y
+            if y > anchor + 25 and y <= math.min(reach, RX.HOP_MAX_Y) then
+                local d = Vector3.new(e.spot.X - pp.X, 0, e.spot.Z - pp.Z).Magnitude
+                local score = -y + d * 0.25
+                if not bestScore or score < bestScore then best, bestScore = e, score end
+            end
+        end
+    end
+    return best
+end
+
+-- Bichos acima de ~520 studs ficam rapidos demais (corrente de vento) e o ima falha; acima
+-- disso tambem comeca a custar stamina demais. Entao o alvo e limitado por altura.
+RX.TARGET_MAX_Y = 520
+RX.HOP_MAX_Y = 340
+
+RX.wildAllowed = function(w, reach)
+    if w.order > RX.safeOrder() then return false end
+    if S.rarity ~= "Any" and w.r ~= S.rarity then return false end
+    if w.pos.Y > math.min(reach, RX.TARGET_MAX_Y) then return false end
+    return true
+end
+
+-- Ilhas do ceu (SurfaceType=Rest): pousar nelas recupera stamina. Ponto de pouso = maior peca "Top".
+RX.islandSpots = function()
+    local out = {}
+    local w = workspace:FindFirstChild("GrowWingsWorld")
+    local isl = w and w:FindFirstChild("Islands")
+    if not isl then return out end
+    S.islandCache = S.islandCache or {}
+    for _, m in ipairs(isl:GetChildren()) do
+        if m:IsA("Model") and m:GetAttribute("SurfaceType") == "Rest" then
+            local spot = S.islandCache[m]
+            if not spot then
+                local best, bestArea = nil, -1
+                for _, d in ipairs(m:GetDescendants()) do
+                    if d:IsA("BasePart") and d.Name == "Top" then
+                        local area = d.Size.X * d.Size.Z
+                        if area > bestArea then best, bestArea = d, area end
+                    end
+                end
+                if best then
+                    spot = Vector3.new(best.Position.X, best.Position.Y + best.Size.Y / 2 + 3, best.Position.Z)
+                else
+                    local mp = m:GetPivot().Position
+                    spot = Vector3.new(mp.X, mp.Y + 8, mp.Z)
+                end
+                S.islandCache[m] = spot
+            end
+            out[#out + 1] = { name = m.Name, spot = spot, tier = tonumber(m:GetAttribute("Tier")) or 0 }
+        end
+    end
+    return out
+end
+
+-- Ilha mais proxima que da para alcancar sem gastar stamina (Y ate 100 acima de nos, nao muito abaixo)
+RX.restSpot = function()
+    local ch, root = RX.character()
+    local pp = root and root.Position or Vector3.zero
+    local best, bestScore
+    for _, e in ipairs(RX.islandSpots()) do
+        if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
+            local dy = e.spot.Y - pp.Y
+            if dy <= 100 and dy >= -900 then
+                local d = Vector3.new(e.spot.X - pp.X, 0, e.spot.Z - pp.Z).Magnitude
+                local score = d + math.abs(dy) * 0.5
+                if not bestScore or score < bestScore then best, bestScore = e, score end
+            end
+        end
+    end
+    return best
 end
 
 RX.pickWild = function()
     local list = RX.wilds()
     local now = os.clock()
-    local lim = RX.maxOrder()
     local ch, root = RX.character()
     if not root then return nil end
     local pp = root.Position
+    local reach = RX.reachCap()
     local best, bestScore
-    local maxAlt = tonumber(S.maxAlt) or 600
     for _, w in ipairs(list) do
-        if w.order <= lim and w.pos.Y <= maxAlt and (S.missUntil[w.id] or 0) <= now then
+        if RX.wildAllowed(w, reach) and (S.missUntil[w.id] or 0) <= now then
             local d = (w.pos - pp).Magnitude
             if S.teleport or d <= 30 then
                 local score = d
@@ -481,19 +583,40 @@ RX.catchStep = function()
     local maxStamina = math.max(tonumber(P:GetAttribute("MaxStamina")) or 1, 1)
     local ratio = stamina / maxStamina
     S.staminaRatio = ratio
+    if fc == "Grounded" then S.anchorY = root.Position.Y end
     if fc == "Exhausted" then S.resting = true end
     if not S.resting and ratio < 0.15 then S.resting = true end
     if S.resting then
         S.phase = "resting"
-        local nest = RX.nestPos()
-        if nest then
-            if (root.Position - nest).Magnitude > 14 or now - (S.lastRestTp or 0) > 0.8 then
-                RX.tp(nest, 4)
+        -- stamina positiva => pousa numa ilha do ceu (perto, mesmo tier); negativa/exhausted => ninho
+        local spot = nil
+        if stamina > 0 and fc ~= "Exhausted" then
+            spot = RX.restSpot()
+        end
+        if spot then
+            if S.restTarget ~= spot.name then
+                S.restTarget = spot.name
+                RX.tp(spot.spot, 0)
                 S.lastRestTp = now
+            elseif (root.Position - spot.spot).Magnitude > 10 or now - (S.lastRestTp or 0) > 0.9 then
+                RX.tp(spot.spot, 0)
+                S.lastRestTp = now
+            end
+            S.restPlace = spot.name
+        else
+            S.restTarget = nil
+            S.restPlace = "Nest"
+            local nest = RX.nestPos()
+            if nest then
+                if (root.Position - nest).Magnitude > 14 or now - (S.lastRestTp or 0) > 0.8 then
+                    RX.tp(nest, 4)
+                    S.lastRestTp = now
+                end
             end
         end
         if fc == "Grounded" and ratio >= 0.35 then
             S.resting = false
+            S.restTarget = nil
         else
             return
         end
@@ -535,8 +658,23 @@ RX.catchStep = function()
     -- 2.7) cooldown do CatchGuard depois de uma recusa
     if S.coolUntil and S.coolUntil > now then
         S.phase = "cooldown"
-        S.resting = S.resting
         return
+    end
+
+    -- 2.8) inventario cheio: nao da para capturar; com Auto Sell ligado o petTick libera espaco
+    do
+        local sn = RX.snapshot()
+        local count = sn and sn.Pets and #sn.Pets or 0
+        local cap = sn and tonumber(sn.InventoryCap) or 200
+        if count >= cap - 1 then
+            S.phase = "inventario cheio"
+            if not S.autoSell then
+                S.message = "inventario cheio (" .. tostring(count) .. "/" .. tostring(cap) .. "): ative Auto Sell"
+                return
+            end
+            S.busyUntil = now + 0.5
+            return
+        end
     end
 
     -- 3) "ima": cola no bicho e deixa o PROPRIO cliente disparar Catch ao encostar
@@ -564,7 +702,7 @@ RX.catchStep = function()
             RX.tp(pos, -1)
         end
         S.aimTries = (S.aimTries or 0) + 1
-        if now > (S.planUntil or 0) or S.aimTries > 14 then
+        if now > (S.planUntil or 0) or S.aimTries > 12 then
             S.planId = nil
             S.misses = (S.misses or 0) + 1
             S.missUntil[id] = now + 4
@@ -579,7 +717,20 @@ RX.catchStep = function()
     -- 4) escolhe alvo e gruda nele
     local w = RX.pickWild()
     if not w then
-        S.phase = "sem bicho"
+        -- raridade escolhida nao apareceu no alcance: sobe para a proxima ilha (Rest) alcancavel
+        if S.rarity ~= "Any" and S.autoClimb and ratio > 0.5 and fc == "Grounded" and now >= (S.hopBusy or 0) then
+            local hop = RX.nextHop()
+            if hop then
+                RX.tp(hop.spot, 0)
+                S.hopBusy = now + 1.2
+                S.busyUntil = now + 1.2
+                S.phase = "subindo"
+                S.restPlace = hop.name
+                S.message = "subindo para " .. hop.name
+                return
+            end
+        end
+        if S.rarity ~= "Any" then S.phase = "sem " .. S.rarity else S.phase = "sem bicho" end
         S.target = "—"
         S.busyUntil = now + 0.2
         return
@@ -591,7 +742,7 @@ RX.catchStep = function()
         S.planId = w.id
         S.shots = (S.shots or 0) + 1
         S.aimTries = 0
-        S.planUntil = now + 2.4
+        S.planUntil = now + 1.8
         S.phase = "magnet"
         S.busyUntil = now + 0.16
     else
@@ -813,59 +964,7 @@ RX.antiAfkTick = function()
     end)
 end
 
---// ===================== TESTES =====================
-RX.testCatch = function(n)
-    n = tonumber(n) or 3
-    S.testResult = "testando " .. tostring(n) .. "..."
-    task.spawn(function()
-        local okCount, missCount = 0, 0
-        local lines = {}
-        for i = 1, n do
-            local w = RX.pickWild()
-            if not w then lines[#lines + 1] = "sem bicho"; break end
-            local saved = S.autoCatch
-            S.aimId = nil
-            S.busyUntil = 0
-            local dist = (w.pos - (RX.character() and RX.character():GetPivot().Position or w.pos)).Magnitude
-            RX.tp(w.pos, -3)
-            task.wait(0.3)
-            local box = workspace:FindFirstChild("GWClientPets")
-            local m = box and box:FindFirstChild(w.id)
-            if m then
-                local pos = m:GetPivot().Position
-                if (pos - RX.character():GetPivot().Position).Magnitude > 12 then RX.tp(pos, -3); task.wait(0.15) end
-            end
-            RX.fire("Catch", w.id)
-            task.wait(0.55)
-            if tostring(P:GetAttribute("CarryingPetId") or "") == w.id then
-                okCount = okCount + 1
-                lines[#lines + 1] = w.sp .. "(" .. w.r .. ") OK"
-                local nest = RX.nestPos()
-                if nest then
-                    RX.tp(nest, 5)
-                    task.wait(1.1)
-                    RX.tp(nest, 3)
-                    task.wait(0.6)
-                end
-            else
-                missCount = missCount + 1
-                lines[#lines + 1] = w.sp .. "(" .. w.r .. ") miss d=" .. string.format("%.0f", dist)
-            end
-        end
-        S.testResult = string.format("catch %d/%d: %s", okCount, n, table.concat(lines, ", "))
-        S.message = S.testResult
-    end)
-end
-
-RX.testMolt = function()
-    local before = tonumber(P:GetAttribute("Stage")) or 0
-    RX.moltTick(true)
-    task.wait(3)
-    local after = tonumber(P:GetAttribute("Stage")) or 0
-    S.testResult = string.format("molt: stage %d -> %d | feathers %s/%s", before, after, tostring(S.moltHave), tostring(S.moltNeed))
-    S.message = S.testResult
-end
-
+--// ===================== REJOIN =====================
 RX.rejoin = function()
     S.message = "rejoin..."
     task.spawn(function()
@@ -875,21 +974,6 @@ RX.rejoin = function()
             TS:TeleportToPlaceInstance(game.PlaceId, game.JobId, P)
         end)
     end)
-end
-
-RX.testGuard = function()
-    local M = RX.mod()
-    local cfg = M.Config
-    local g = cfg and cfg.CatchGuard
-    if not g then S.testResult = "CatchGuard sem config"; return end
-    local safe = RX.maxOrder()
-    local topOrder, topName = 0, "—"
-    for _, w in ipairs(RX.wilds()) do
-        if w.order > topOrder then topOrder, topName = w.order, w.sp .. "(" .. w.r .. ")" end
-    end
-    S.testResult = string.format("guard min=%s pad=%s strikes=%s | limite seguro Order<=%d | top no ceu: %s (%d)",
-        tostring(g.MinRarity), tostring(g.Pad), tostring(g.KickStrikes), safe, topName, topOrder)
-    S.message = S.testResult
 end
 
 --// ===================== JANELA =====================
@@ -904,7 +988,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.1")
+Window:SetVersion("v0.2")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -948,12 +1032,12 @@ ui.targetDropdown = CatchBox:AddDropdown("TargetMode", {
     Multi = false,
     Callback = function(v) S.targetMode = tostring(v); RX.savePrefs() end,
 })
-ui.maxTierDropdown = CatchBox:AddDropdown("MaxTier", {
-    Text = "Max Tier",
-    Values = { "Mythic", "Legendary", "Epic", "Rare", "Uncommon", "Common", "Cosmic+" },
-    Default = S.maxTier,
+ui.rarityDropdown = CatchBox:AddDropdown("Rarity", {
+    Text = "Rarity",
+    Values = { "Any", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic" },
+    Default = S.rarity,
     Multi = false,
-    Callback = function(v) S.maxTier = tostring(v); RX.savePrefs() end,
+    Callback = function(v) S.rarity = tostring(v); RX.savePrefs() end,
 })
 ui.delaySlider = CatchBox:AddSlider("Delay", {
     Text = "Delay",
@@ -967,10 +1051,10 @@ ui.delaySlider = CatchBox:AddSlider("Delay", {
 ui.maxAltSlider = CatchBox:AddSlider("MaxHeight", {
     Text = "Max Height",
     Default = S.maxAlt,
-    Min = 50,
+    Min = 100,
     Max = 3000,
     Rounding = 0,
-    Callback = function(v) S.maxAlt = tonumber(v) or 120; RX.savePrefs() end,
+    Callback = function(v) S.maxAlt = tonumber(v) or 3000; RX.savePrefs() end,
 })
 ui.coolSlider = CatchBox:AddSlider("Cooldown", {
     Text = "Cooldown",
@@ -980,6 +1064,11 @@ ui.coolSlider = CatchBox:AddSlider("Cooldown", {
     Rounding = 0,
     Suffix = "s",
     Callback = function(v) S.cooldown = tonumber(v) or 30; RX.savePrefs() end,
+})
+ui.autoClimbToggle = CatchBox:AddToggle("AutoClimb", {
+    Text = "Auto Climb",
+    Default = S.autoClimb,
+    Callback = function(v) if S._applying then return end S.autoClimb = v == true; RX.savePrefs() end,
 })
 ui.fixRenderToggle = CatchBox:AddToggle("AutoFixRender", {
     Text = "Auto Fix Render",
@@ -1012,6 +1101,8 @@ ui.fDeposits = UI.Row(FarmStatus, { Label = "Deposits", Value = "0" })
 ui.fCarrying = UI.Row(FarmStatus, { Right = "Badge", Label = "Carrying", Value = "no", Tone = "Neutral" })
 ui.fMolt = UI.Row(FarmStatus, { Label = "Molt", Value = "—" })
 ui.fCool = UI.Row(FarmStatus, { Label = "Cooldown", Value = "—" })
+ui.fReach = UI.Row(FarmStatus, { Label = "Reach", Value = "—" })
+ui.fRest = UI.Row(FarmStatus, { Label = "Rest", Value = "—" })
 ui.fMessage = UI.Row(FarmStatus, { Label = "Message", Value = "—", Last = true })
 
 --// ===================== UPGRADES TAB =====================
@@ -1164,30 +1255,6 @@ ui.rFreePet = UI.Row(RewardsStatus, { Label = "Free Pet", Value = "—" })
 ui.rGift = UI.Row(RewardsStatus, { Label = "Gift", Value = "—" })
 ui.rMessage = UI.Row(RewardsStatus, { Label = "Message", Value = "—", Last = true })
 
---// ===================== EXPLOITS TAB =====================
-local ExploitsTab = Window:AddTab("Exploits", "shield")
-local ExBox = UI:ControlBox(ExploitsTab, "Left", "Exploits", "shield")
-UI.ButtonRow(ExBox, {
-    { Text = "Test Catch x3", Func = function() RX.testCatch(3) end },
-    { Text = "Test Guard", Func = function() RX.testGuard() end },
-})
-UI.ButtonRow(ExBox, {
-    { Text = "Test Molt", Func = function() RX.testMolt() end },
-    { Text = "Test Pen", Func = function() S.penBusy = 0; RX.petTick(true) end },
-})
-UI.ButtonRow(ExBox, {
-    { Text = "Test Claims", Func = function() S.claimBusy = 0; RX.claimTick(true) end },
-    { Text = "Go to Nest", Func = function() local nest = RX.nestPos(); if nest then RX.tp(nest, 5) end end },
-})
-
-local ExStatus = UI:StatusBox(ExploitsTab, "Right", "Status", "activity")
-ui.exWilds = UI.Row(ExStatus, { Label = "Wilds In View", Value = "0" })
-ui.exTop = UI.Row(ExStatus, { Label = "Top Tier In View", Value = "—" })
-ui.exLimit = UI.Row(ExStatus, { Label = "Safe Limit", Value = "—" })
-ui.exGuard = UI.Row(ExStatus, { Label = "CatchGuard", Value = "—" })
-ui.exTest = UI.Row(ExStatus, { Label = "Last Test", Value = "—" })
-ui.exMessage = UI.Row(ExStatus, { Label = "Message", Value = "—", Last = true })
-
 --// ===================== PLAYER TAB =====================
 local PlayerTab = Window:AddTab("Player", "user")
 local UtilBox = UI:ControlBox(PlayerTab, "Left", "Character", "user")
@@ -1314,6 +1381,11 @@ RX.refreshLabels = function()
         local left = math.max((S.coolUntil or 0) - os.clock(), 0)
         ui.fCool:SetValue(left > 0 and (tostring(math.ceil(left)) .. "s") or "livre")
     end
+    if ui.fReach then
+        local reach, y = RX.reachCap()
+        ui.fReach:SetValue(string.format("Y %.0f (voce %.0f)", reach, y))
+    end
+    if ui.fRest then ui.fRest:SetValue(tostring(S.restPlace or "—")) end
     if ui.fMessage then ui.fMessage:SetValue(S.message ~= "" and S.message or "—") end
 
     if ui.upTiles then
@@ -1362,16 +1434,6 @@ RX.refreshLabels = function()
         ui.rGift:SetValue(tostring(n) .. " claim(s)")
     end
     if ui.rMessage then ui.rMessage:SetValue(S.message ~= "" and S.message or "—") end
-
-    if ui.exWilds then
-        ui.exWilds:SetValue(tostring(wildCount))
-        ui.exTop:SetValue(topName .. " · Order " .. tostring(top))
-        ui.exLimit:SetValue("Order <= " .. tostring(RX.maxOrder()) .. " (Mythic=6)")
-        local g = cfg and cfg.CatchGuard
-        ui.exGuard:SetValue(g and ("min " .. tostring(g.MinRarity) .. " · strikes " .. tostring(g.KickStrikes)) or "—")
-        ui.exTest:SetValue(tostring(S.testResult or "—"))
-        ui.exMessage:SetValue(S.message ~= "" and S.message or "—")
-    end
 
     if ui.plState then
         local fs = tostring(P:GetAttribute("FlightState") or "—")
@@ -1441,7 +1503,7 @@ RX.statusTable = function()
         autoClaim = S.autoClaim,
         antiAfk = S.antiAfk,
         targetMode = S.targetMode,
-        maxTier = S.maxTier,
+        rarity = S.rarity,
         delay = S.delay,
         sellBelow = S.sellBelow,
         sellMax = S.sellMax,
@@ -1457,10 +1519,11 @@ RX.statusTable = function()
         penActions = S.penActions,
         molts = S.molts,
         claims = S.claims,
-        testResult = S.testResult,
         resting = S.resting,
         staminaRatio = S.staminaRatio,
         maxAlt = S.maxAlt,
+        autoClimb = S.autoClimb,
+        anchorY = S.anchorY,
         cooldown = S.cooldown,
         coolUntil = S.coolUntil,
         renders = S.renders or 0,
@@ -1476,7 +1539,9 @@ RX.statusTable = function()
         penSlots = snap and snap.PenSlots or 0,
         wilds = wildCount,
         topWild = topName,
-        safeOrder = RX.maxOrder(),
+        safeOrder = RX.safeOrder(),
+        reach = (RX.reachCap()),
+        restPlace = S.restPlace,
         guard = g and { minRarity = g.MinRarity, pad = g.Pad, strikes = g.KickStrikes } or nil,
         trainingLevel = info.Training and info.Training.level,
         pensLevel = info.Pens and info.Pens.level,
@@ -1518,7 +1583,8 @@ control.OnInvoke = function(cmd, arg)
                     if k == "autoCatch" then setToggle("autoCatch", "autoCatchToggle", v)
                     elseif k == "autoDeposit" then setToggle("autoDeposit", "autoDepositToggle", v)
                     elseif k == "autoFixRender" then setToggle("autoFixRender", "fixRenderToggle", v)
-                    elseif k == "maxAlt" then S.maxAlt = math.clamp(tonumber(v) or 120, 50, 3000)
+                    elseif k == "autoClimb" then setToggle("autoClimb", "autoClimbToggle", v)
+                    elseif k == "maxAlt" then S.maxAlt = math.clamp(tonumber(v) or 3000, 100, 3000)
                         if ui.maxAltSlider then pcall(function() ui.maxAltSlider:SetValue(S.maxAlt) end) end
                     elseif k == "cooldown" then S.cooldown = math.clamp(tonumber(v) or 45, 10, 120)
                         if ui.coolSlider then pcall(function() ui.coolSlider:SetValue(S.cooldown) end) end
@@ -1538,9 +1604,9 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "targetMode" then
                         S.targetMode = tostring(v) == "Near" and "Near" or "Rarity"
                         if ui.targetDropdown then pcall(function() ui.targetDropdown:SetValue(S.targetMode) end) end
-                    elseif k == "maxTier" then
-                        S.maxTier = tostring(v)
-                        if ui.maxTierDropdown then pcall(function() ui.maxTierDropdown:SetValue(S.maxTier) end) end
+                    elseif k == "rarity" then
+                        S.rarity = tostring(v)
+                        if ui.rarityDropdown then pcall(function() ui.rarityDropdown:SetValue(S.rarity) end) end
                     elseif k == "sellMax" then
                         S.sellMax = tostring(v)
                         if ui.sellMaxDropdown then pcall(function() ui.sellMaxDropdown:SetValue(S.sellMax) end) end
@@ -1560,9 +1626,6 @@ control.OnInvoke = function(cmd, arg)
             if action == "upgradetramp" then S.upgBusy = 0; RX.forceUpgrade("Trampoline"); return { ok = true } end
             if action == "pen" then S.penBusy = 0; RX.petTick(true); return { ok = true } end
             if action == "claims" then S.claimBusy = 0; RX.claimTick(true); return { ok = true } end
-            if action == "testcatch" then RX.testCatch(3); return { ok = true } end
-            if action == "testguard" then RX.testGuard(); return { ok = true } end
-            if action == "testmolt" then RX.testMolt(); return { ok = true } end
             if action == "rejoin" then RX.rejoin(); return { ok = true } end
             if action:sub(1, 4) == "code" then RX.redeemCode(action:sub(5)); return { ok = true } end
             return { ok = false, error = "unknown action" }
@@ -1579,6 +1642,7 @@ end
 RX.loadPrefs()
 setToggle("autoCatch", "autoCatchToggle", S.autoCatch)
 setToggle("autoFixRender", "fixRenderToggle", S.autoFixRender)
+setToggle("autoClimb", "autoClimbToggle", S.autoClimb)
 setToggle("autoDeposit", "autoDepositToggle", S.autoDeposit)
 setToggle("teleport", "teleportToggle", S.teleport)
 setToggle("autoMolt", "autoMoltToggle", S.autoMolt)
@@ -1591,7 +1655,7 @@ setToggle("autoClaim", "autoClaimToggle", S.autoClaim)
 setToggle("antiAfk", "antiAfkToggle", S.antiAfk)
 pcall(function()
     if ui.targetDropdown then ui.targetDropdown:SetValue(S.targetMode) end
-    if ui.maxTierDropdown then ui.maxTierDropdown:SetValue(S.maxTier) end
+    if ui.rarityDropdown then ui.rarityDropdown:SetValue(S.rarity) end
     if ui.delaySlider then ui.delaySlider:SetValue(S.delay) end
     if ui.coolSlider then ui.coolSlider:SetValue(S.cooldown) end
     if ui.maxAltSlider then ui.maxAltSlider:SetValue(S.maxAlt) end
