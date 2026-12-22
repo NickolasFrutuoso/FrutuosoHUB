@@ -132,3 +132,59 @@ Debug: `getgenv().__frutuosoGrowWingsDebug = {RX, S, ui}`. Prefs: `FrutuosoGrowW
 
 Números v0.2 (ao vivo, mesma sessão): Any 15 capturas em 25 s (4 misses, stamina 100%);
 Any 23 em 40 s (0 misses); Rare 4 em 40 s com subida automática de ilhas; 5/5 no teste manual do ímã.
+
+
+## v0.3 — Auto Sell, árvore de habilidades (auto buy), Gift/Index (auto collect) e bichos parados
+
+**Auto Sell (limite de pets: inventário 200)**
+- O botão deixou de depender do filtro `$/s`: agora vende também quando o inventário está chegando
+  no limite. Novos controles na aba Pets: `Sell Up To` (raridade máxima que pode ser vendida),
+  `Sell Below` ($/s) e `Keep Free` (slots que devem ficar livres, padrão 8).
+- Regra: vende pet fora do pen, **não marcado como favorito (`L == true`)**, com raridade <= `Sell Up To`
+  e (`income < Sell Below` OU `#Pets >= InventoryCap - Keep Free`). Quando o inventário está cheio a
+  venda tem prioridade e o intervalo cai para 0,45 s (~2 vendas/s).
+- O pen nunca é vendido; o pet de maior `$/s` continua indo para o pen (`Auto Pen`).
+- Se não houver candidato (ex.: só sobraram Uncommon/Rare e `Sell Up To = Common`) aparece
+  `inventario cheio: suba Sell Up To`. Medido: 12 vendas e 12 capturas em 20 s, pets estável em 189.
+
+**Árvore de habilidades (`Config.SkyTree`) — aba Upgrades**
+- `SkyTree.List` = 146 nós: 38 `Spine` (viram `Upgrade(node.Upgrade)`: Training/Pens/Trampoline),
+  100 `Branch`, 4 `Cap`, 3 `Bridge` + `Start`. Estado: `T.Owns(node, owned, upgrades)`,
+  `T.CanReach(node, owned, upgrades)`, `C.NodHidden`/`C.NodeLockZone(node, BestY)`;
+  preço = `T.Price(node, T.CreepFor(node, owned))` (creep encarece nós já comprados).
+- Compra: `SkyTree:InvokeServer("Buy", nodeId)` (Kind ~= Spine) ou `Upgrade:InvokeServer(node.Upgrade)`.
+- `Auto Buy Tree` (padrão ON): a cada ~0,9 s pega o nó comprável mais barato que o dinheiro paga.
+  Aba: tiles Nodes / Bought / Training / Pens, linhas Next Node / Next Cost / Trampoline / Message,
+  botões Buy Node, Refresh, Buy Training, Buy Pens, Buy Trampoline, Buy Any Spine.
+- Medido: 26 nós comprados em 28 s (TreeOwned 10 → 36), depois para em `$698M` (Extra Talon II)
+  quando o dinheiro acaba.
+
+**Presentes (aba de coletas)**
+- `Config.PlaytimeGifts` = 8 faixas (1, 3, 6, 10, 15, 20, 30, 45 min); `ClaimGift(i)` exige
+  `attr GiftPlaytime >= Minutes*60` e `Snapshot.Gifts.Claimed[tostring(i)]` vazio. Retorna `true, "..."`.
+- `Auto Gift` (padrão ON): varre as faixas a cada 3 s e resgata as liberadas. Teste real: 6 faixas
+  resgatadas (3→8) — +dinheiro, stamina e boosts.
+
+**Index (coleção)**
+- `IndexClaim:InvokeServer("All")` resgata tudo que está pendente (espécies + zonas) e devolve
+  `{Species={...}, Zones={...}, Potions, Growth}`; sem nada pendente devolve `nil, "Nothing to claim."`.
+- `Auto Index` (padrão ON): chama `"All"` a cada 8 s; linhas Info: `Index Pets` (descobertas) e
+  `Index Claims`. Teste real: 15 espécies + 3 zonas (`Puff Layer`, `Meadow Air`, `Low Breeze`).
+- `Snapshot.IndexRewards` fica `{}` mesmo depois de resgatar — não usar para calcular pendências.
+
+**Bichos parados x bichos que se mexem (o que o script causou)**
+- `Client.PetRender.Start()` cria uma pasta nova `workspace.GWClientPets`; a pasta antiga **fica órfã**
+  com os modelos congelados (sem atributo de probe, sem atualização). Eram esses os "pets bugados
+  parados". E só os bichos que se mexem podem ser capturados (`Catch` valida no servidor).
+- Causa: o script chamava `PetRender.Start()` para curar o render e nunca limpava a pasta antiga;
+  chegou a empilhar 2-3 pastas. Pior: **destruir** a pasta antiga deixa os `PetTag` do jogo com
+  `Parent` travado (`The Parent property of PetTag is locked, current parent: NULL`) → o `update()`
+  do PetRender passa a dar erro todo frame (atributo `LastError` na pasta) e o render morre de vez.
+- Correções: (1) `RX.healRender` só chama `PetRender.Start()`, **nunca destrói pasta**;
+  (2) `RX.activeBox` escolhe a pasta ativa pela movimentação (amostra 0,15 s; ou attr `ProbeAllMs`),
+  não pelo número de filhos; (3) `RX.wilds` mede movimento por bicho (janela 0,35 s, > 0,3 studs) e
+  `RX.wildAllowed` só aceita `moving == true` (fantasma nunca é alvo);
+  (4) detecção de render morto: todos os bichos parados por > 3 s → `healRender` (máx. 10 curas,
+  intervalo 6 s); se não resolver, `Rejoin` pela aba Config.
+- Medido depois da correção: 12 capturas em 20 s (0 misses), 24 em 30 s, 2 pastas (1 fantasma + 1
+  ativa), `loopErr = nil`.

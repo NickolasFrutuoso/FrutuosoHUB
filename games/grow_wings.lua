@@ -1,7 +1,7 @@
 -- [[ Frutuoso HUB - Grow Wings! ]]
 -- Script oficial do Grow Wings! (place 135213262003668) para o Frutuoso HUB.
 -- Carregado pelo Dispatcher depois da key. Usa a Library do Frutuoso HUB.
--- Abas: Farm (auto catch) - Upgrades - Pets - Rewards - Player - Config
+-- Abas: Farm (auto catch) - Upgrades (arvore) - Pets - Rewards (gift/index) - Player - Config
 -- Controle headless: ScreenGui FrutuosoGrowWingsState > BindableFunction FrutuosoGrowWingsControl
 --   Status - Configure - Start - Stop - Fire - Unload
 --
@@ -23,8 +23,14 @@
 --     custo em Util.UpgradeCost(kind, nivel); atributos TrainingLevel / PenLevel / TrampolineLevel.
 --   * PetAction:InvokeServer(verbo, id[, slot]) com verbo "Pen" | "Store" | "Sell"
 --     (so com FlightState == "Grounded"). "Pen"(id, slot) troca o bicho do slot.
---   * Claims: ClaimDaily, ClaimGift, SkyTree, EventPrompt("Claim"), FreePet("Check"/"Claim"),
---     IndexClaim, RedeemCode(code) - todos RemoteFunction.
+--   * Claims: ClaimDaily, EventPrompt("Claim"), FreePet("Check"/"Claim"), RedeemCode(code);
+--     Gift: ClaimGift(i) com i = indice em Config.PlaytimeGifts (Minutos*60 <= GiftPlaytime);
+--     Index: IndexClaim("All") resgata especies + zonas pendentes (devolve {Species, Zones, ...});
+--     Arvore: SkyTree("Buy", nodeId) ou Upgrade(node.Upgrade) para Kind == "Spine"
+--     (Config.SkyTree.List, Owns/CanReach/Price/CreepFor, attr TreeOwned).
+--   * Bichos PARADOS em GWClientPets sao fantasmas (pasta orfa de PetRender.Start() antigo);
+--     so os que se mexem podem ser capturados -> RX.activeBox escolhe a pasta que mexe e
+--     pickWild exige movimento > 0.3 studs em 0.35 s.
 --
 -- CatchGuard (anti-cheat do servidor, lido em Shared.Config.CatchGuard):
 --   * MinRarity = "Cosmic" (Order 7): teleportar para Cosmic+ = strike e kick
@@ -117,11 +123,14 @@ local S = {
     autoDeposit = true,
     teleport = true,
     autoMolt = true,
-    autoTraining = true,
-    autoPens = true,
+    autoTraining = false,
+    autoPens = false,
     autoTramp = false,
     autoPen = true,
-    autoSell = false,
+    autoSell = true,
+    autoTree = true,
+    autoGift = true,
+    autoIndex = true,
     autoClaim = true,
     antiAfk = true,
     targetMode = "Rarity",
@@ -133,6 +142,7 @@ local S = {
     autoClimb = true,
     sellBelow = 50,
     sellMax = "Common",
+    sellKeep = 8,
     phase = "idle",
     message = "",
     target = "—",
@@ -158,6 +168,16 @@ local S = {
     restPlace = "—",
     restTarget = nil,
     anchorY = 0,
+    movePos = {},
+    moveAt = {},
+    treeBought = 0,
+    treeNext = nil,
+    treeOwned = 0,
+    gifts = 0,
+    indexClaims = 0,
+    giftReady = 0,
+    indexReady = 0,
+    indexDisc = 0,
     islandCache = {},
     codeText = "",
     missUntil = {},
@@ -172,8 +192,8 @@ local S = {
 
 local PREF_KEYS = {
     "autoCatch", "autoDeposit", "teleport", "autoMolt", "autoTraining", "autoPens",
-    "autoTramp", "autoPen", "autoSell", "autoClaim", "antiAfk", "targetMode",
-    "rarity", "delay", "maxAlt", "cooldown", "autoFixRender", "autoClimb", "sellBelow", "sellMax",
+    "autoTramp", "autoPen", "autoSell", "autoTree", "autoGift", "autoIndex", "autoClaim", "antiAfk", "targetMode",
+    "rarity", "delay", "maxAlt", "cooldown", "autoFixRender", "autoClimb", "sellBelow", "sellMax", "sellKeep",
 }
 
 local RX = {}
@@ -209,6 +229,30 @@ end
 
 RX.gw = function()
     return RS:FindFirstChild("GrowWings")
+end
+
+-- Recria a pasta de bichos chamando Client.PetRender.Start(): a pasta ANTIGA vira fantasma (bichos
+-- parados), por isso RX.wilds so aceita bicho que se mexe. NUNCA destruir as pastas: os PetTag do
+-- PetRender ficam com Parent travado (NULL) e o update() passa a dar erro todo frame -> render morto.
+RX.healRender = function()
+    local M = RX.mod()
+    local pr = M.PetRender
+    if pr == nil then
+        local cl = RX.gw() and RX.gw():FindFirstChild("Client")
+        local m = cl and cl:FindFirstChild("PetRender")
+        if m then local ok, res = pcall(require, m) if ok then M.PetRender = res pr = res end end
+    end
+    if not (pr and pr.Start) then return false end
+    S._active = nil
+    S._activeAt = 0
+    S.movePos = {}
+    S.moveAt = {}
+    local ok = pcall(pr.Start)
+    if ok then
+        S.renders = (S.renders or 0) + 1
+        S.lastMoveAt = os.clock()
+    end
+    return ok
 end
 
 RX.remote = function(name)
@@ -321,47 +365,57 @@ end
 
 --// ===================== BICHOS SELVAGENS =====================
 -- Modelos "w<id>" em workspace.GWClientPets; o nome do modelo E o Id usado em Catch:FireServer(Id).
+RX.petFolders = function()
+    local t = {}
+    for _, c in ipairs(workspace:GetChildren()) do
+        if c.Name == "GWClientPets" then t[#t + 1] = c end
+    end
+    return t
+end
+
+-- Pode existir mais de uma pasta GWClientPets (quando PetRender.Start() e chamado de novo e a
+-- pasta antiga fica orfa com os bichos PARADOS = "bichos bugados"). A ativa e a que se mexe.
 RX.activeBox = function()
-    -- Pode existir mais de uma pasta GWClientPets (quando o render e reiniciado pelo script).
-    -- A pasta ativa e a que o PetRender esta atualizando: tem ProbeAllMs ou os modelos se movem.
-    local folders = {}
-    for _, box in ipairs(workspace:GetChildren()) do
-        if box.Name == "GWClientPets" then folders[#folders + 1] = box end
-    end
+    local folders = RX.petFolders()
     if #folders == 0 then return nil end
-    if #folders == 1 then S._active = folders[1] return folders[1] end
-    for _, box in ipairs(folders) do
-        if box:GetAttribute("ProbeAllMs") ~= nil then S._active = box return box end
+    if #folders == 1 then return folders[1] end
+    for _, f in ipairs(folders) do
+        if f:GetAttribute("ProbeAllMs") ~= nil then return f end
     end
-    if S._active and S._active.Parent == workspace then return S._active end
-    -- escolhe pela movimentacao dos bichos
-    local samples = {}
-    for _, box in ipairs(folders) do
-        local sample
-        for _, m in ipairs(box:GetChildren()) do
-            if m.Name:sub(1, 1) == "w" then sample = m break end
+    local now = os.clock()
+    if S._active and S._active.Parent == workspace and now < (S._activeAt or 0) then return S._active end
+    local snaps = {}
+    for _, f in ipairs(folders) do
+        local t = {}
+        for _, m in ipairs(f:GetChildren()) do
+            if m.Name:sub(1, 1) == "w" then t[m] = m:GetPivot().Position end
         end
-        samples[box] = sample and sample:GetPivot().Position
+        snaps[f] = t
     end
-    task.wait(0.12)
-    for _, box in ipairs(folders) do
-        local sample
-        for _, m in ipairs(box:GetChildren()) do
-            if m.Name:sub(1, 1) == "w" then sample = m break end
+    task.wait(0.15)
+    local best, bestMoved = folders[1], -1
+    for _, f in ipairs(folders) do
+        local moved = 0
+        for m, p in pairs(snaps[f]) do
+            if m.Parent == f then
+                local ok, q = pcall(function() return m:GetPivot().Position end)
+                if ok and (q - p).Magnitude > 0.25 then moved = moved + 1 end
+            end
         end
-        if sample and samples[box] and (sample:GetPivot().Position - samples[box]).Magnitude > 0.05 then
-            S._active = box
-            return box
-        end
+        if moved > bestMoved then best, bestMoved = f, moved end
     end
-    S._active = folders[1]
-    return folders[1]
+    S._active = best
+    S._activeAt = now + 0.8
+    return best
 end
 
 RX.wilds = function()
     local out, seen = {}, {}
     local box = RX.activeBox()
-    if not box then return out end
+    if not box then S.wildCount = 0 S.wildMoving = 0 return out end
+    local now = os.clock()
+    S.movePos = S.movePos or {}
+    S.moveAt = S.moveAt or {}
     for _, m in ipairs(box:GetChildren()) do
         if m.Name:sub(1, 1) == "w" and not seen[m.Name] then
             local sp = m:GetAttribute("Species")
@@ -370,11 +424,28 @@ RX.wilds = function()
                 local okp, pos = pcall(function() return m:GetPivot().Position end)
                 if okp and typeof(pos) == "Vector3" then
                     seen[m.Name] = true
-                    out[#out + 1] = { id = m.Name, sp = sp, r = rar, order = order, pos = pos, model = m }
+                    -- so bichos que se mexem podem ser capturados (os parados sao "fantasmas")
+                    local rec = S.movePos[m.Name]
+                    if not rec then
+                        S.movePos[m.Name] = { p = pos, t = now }
+                    elseif now - rec.t >= 0.35 then
+                        if (pos - rec.p).Magnitude > 0.3 then
+                            S.moveAt[m.Name] = now
+                            S.lastMoveAt = now
+                        end
+                        rec.p = pos
+                        rec.t = now
+                    end
+                    local moving = S.moveAt[m.Name] ~= nil and (now - S.moveAt[m.Name]) <= 2.5
+                    out[#out + 1] = { id = m.Name, sp = sp, r = rar, order = order, pos = pos, model = m, moving = moving }
                 end
             end
         end
     end
+    local mv = 0
+    for i = 1, #out do if out[i].moving then mv = mv + 1 end end
+    S.wildCount = #out
+    S.wildMoving = mv
     return out
 end
 
@@ -434,6 +505,7 @@ RX.TARGET_MAX_Y = 520
 RX.HOP_MAX_Y = 340
 
 RX.wildAllowed = function(w, reach)
+    if not w.moving then return false end
     if w.order > RX.safeOrder() then return false end
     if S.rarity ~= "Any" and w.r ~= S.rarity then return false end
     if w.pos.Y > math.min(reach, RX.TARGET_MAX_Y) then return false end
@@ -631,19 +703,22 @@ RX.catchStep = function()
         S.noRenderSince = S.noRenderSince == 0 and now or S.noRenderSince
         if now - S.noRenderSince > 1.5 then
             if S.autoFixRender and (S.renders or 0) < 10 then
-                local M = RX.mod()
-                local pr = M.PetRender
-                if pr == nil then
-                    local cl = RX.gw() and RX.gw():FindFirstChild("Client")
-                    local m = cl and cl:FindFirstChild("PetRender")
-                    if m then local ok, res = pcall(require, m) if ok then M.PetRender = res pr = res end end
-                end
-                if pr and pr.Start then
-                    pcall(pr.Start)
-                    S.renders = (S.renders or 0) + 1
+                if RX.healRender() then
                     S.noRenderSince = 0
                     S.message = "render restaurado #" .. tostring(S.renders)
                 end
+            end
+        end
+        return
+    end
+    -- render vivo mas todos os bichos parados (PetRender morreu com erro): recria via Start()
+    if not S.lastMoveAt then S.lastMoveAt = now end
+    local frozen = (S.wildCount or 0) > 0 and (S.wildMoving or 0) == 0 and now - S.lastMoveAt > 3
+    if frozen and now - (S.healBusy or 0) > 6 then
+        if S.autoFixRender and (S.renders or 0) < 10 then
+            S.healBusy = now
+            if RX.healRender() then
+                S.message = "render parado: recriado #" .. tostring(S.renders)
             end
             if now - S.noRenderSince > 12 then
                 S.phase = "sem render"
@@ -836,6 +911,12 @@ end
 --// ===================== PETS (PEN / VENDER) =====================
 RX.petTick = function(force)
     local now = os.clock()
+    if now - (S._pruneAt or 0) > 30 then
+        S._pruneAt = now
+        for id, t in pairs(S.moveAt or {}) do
+            if now - t > 20 then S.moveAt[id] = nil S.movePos[id] = nil end
+        end
+    end
     if not (S.autoPen or S.autoSell or force) then return end
     if now < (S.penBusy or 0) then return end
     if tostring(P:GetAttribute("FlightState")) ~= "Grounded" then S.penNote = "no ar"; return end
@@ -850,9 +931,12 @@ RX.petTick = function(force)
             penSlot[pid] = tonumber(slot) or slot
         end
     end
-    local worstPen, worstInc, bestOut, bestInc, sellCand, sellInc
+    local worstPen, worstInc, bestOut, bestInc, sellCand, sellInc, weakestOut, weakestInc
     local sellLim = RX.rarityOrder(S.sellMax) or 1
     local sellBelow = tonumber(S.sellBelow) or 50
+    local cap = tonumber(snap.InventoryCap) or 200
+    local keep = math.clamp(tonumber(S.sellKeep) or 8, 0, 60)
+    local full = #snap.Pets >= (cap - keep)
     for _, p in ipairs(snap.Pets) do
         local inc = RX.incomeOf(p)
         local order = RX.rarityOf(p.S)
@@ -860,22 +944,32 @@ RX.petTick = function(force)
             if not worstInc or inc < worstInc then worstPen, worstInc = p, inc end
         else
             if not bestInc or inc > bestInc then bestOut, bestInc = p, inc end
-            if order <= sellLim and inc < sellBelow then
-                if not sellInc or inc < sellInc then sellCand, sellInc = p, inc end
+            if p.L ~= true then
+                if not weakestInc or inc < weakestInc then weakestOut, weakestInc = p, inc end
+                -- vende: abaixo do corte $/s, ou qualquer um (da raridade permitida) quando o
+                -- inventario esta chegando no limite (cap - Keep Free)
+                if order <= sellLim and (inc < sellBelow or full) then
+                    if not sellInc or inc < sellInc then sellCand, sellInc = p, inc end
+                end
             end
         end
     end
     S.penWorst = worstPen and (tostring(worstPen.S) .. " $" .. RX.fmt(worstInc)) or nil
-    local cap = tonumber(snap.InventoryCap) or 200
-    if #snap.Pets >= cap - 5 and not S.autoSell and not S._capWarn then
+    S.petsFull = full
+    if full and not S.autoSell and not S._capWarn then
         S._capWarn = true
         S.message = "inventario cheio (" .. tostring(#snap.Pets) .. "/" .. tostring(cap) .. "): ative Auto Sell"
-    elseif #snap.Pets < cap - 15 then
+    elseif #snap.Pets < cap - keep - 10 then
         S._capWarn = false
     end
     S.penBestOut = bestOut and (tostring(bestOut.S) .. " $" .. RX.fmt(bestInc)) or nil
     S.penBestInc = worstInc
 
+    -- vendendo com inventario cheio a prioridade e vender rapido
+    if (S.autoSell or force) and sellCand and full then
+        RX.sellOne(sellCand, 0.45)
+        return
+    end
     if (S.autoPen or force) and bestOut then
         local freeSlot
         for i = 1, (tonumber(snap.PenSlots) or 0) do
@@ -905,14 +999,20 @@ RX.petTick = function(force)
         end
     end
     if (S.autoSell or force) and sellCand then
-        local ok, a, b = RX.invoke("PetAction", "Sell", sellCand.Id)
-        S.penBusy = now + 1.0
-        if ok and a == true then
-            S.sold = (S.sold or 0) + 1
-            S.message = "vendeu " .. tostring(sellCand.S) .. " " .. tostring(b or "")
-        else
-            S.message = "venda recusada: " .. tostring(b)
-        end
+        RX.sellOne(sellCand, 1.0)
+    elseif full and weakestOut then
+        S.message = "inventario cheio (" .. tostring(#snap.Pets) .. "/" .. tostring(cap) .. "): suba Sell Up To"
+    end
+end
+
+RX.sellOne = function(pet, cd)
+    local ok, a, b = RX.invoke("PetAction", "Sell", pet.Id)
+    S.penBusy = os.clock() + (cd or 1.0)
+    if ok and a == true then
+        S.sold = (S.sold or 0) + 1
+        S.message = "vendeu " .. tostring(pet.S) .. " " .. tostring(b or "")
+    else
+        S.message = "venda recusada: " .. tostring(b)
     end
 end
 
@@ -931,16 +1031,148 @@ RX.claimTick = function(force)
         end
     end
     one("ClaimDaily")
-    one("ClaimGift")
-    one("SkyTree")
     one("EventPrompt", "Claim")
     local okc, has = RX.invoke("FreePet", "Check")
     if okc and has == true then one("FreePet", "Claim") end
-    one("IndexClaim")
     if #got > 0 then
         S.message = "claims: " .. table.concat(got, ", ")
     elseif force then
         S.message = "nada para resgatar"
+    end
+end
+
+--// ===================== PRESENTES (PlaytimeGifts) =====================
+-- ClaimGift(i): i = indice em Config.PlaytimeGifts, exige GiftPlaytime >= Minutes*60.
+RX.giftTick = function(force)
+    local now = os.clock()
+    if now < (S.giftBusy or 0) then return end
+    if not S.autoGift and not force then return end
+    S.giftBusy = now + 3
+    local M = RX.mod()
+    local cfg = M.Config
+    local snap = RX.snapshot()
+    local claimed = (snap and snap.Gifts and snap.Gifts.Claimed) or {}
+    local pt = tonumber(P:GetAttribute("GiftPlaytime")) or 0
+    local ready, done = 0, {}
+    for i, g in ipairs(cfg and cfg.PlaytimeGifts or {}) do
+        if not claimed[tostring(i)] then
+            local need = (tonumber(g.Minutes) or 0) * 60
+            if pt >= need then
+                ready = ready + 1
+                local ok, a, b = RX.invoke("ClaimGift", i)
+                if ok and a == true then
+                    S.gifts = (S.gifts or 0) + 1
+                    done[#done + 1] = tostring(i) .. ":" .. tostring(b or "")
+                end
+                task.wait(0.15)
+            end
+        end
+    end
+    S.giftReady = ready
+    if #done > 0 then
+        S.message = "gift " .. table.concat(done, ", ")
+    elseif force then
+        S.message = "gift: nada para resgatar"
+    end
+end
+
+--// ===================== INDEX (colecao) =====================
+-- IndexClaim("All") resgata todas as recompensas pendentes (especies + zonas) e devolve
+-- {Species={...}, Zones={...}, Potions, Growth}.
+RX.indexTick = function(force)
+    local now = os.clock()
+    if now < (S.indexBusy or 0) then return end
+    if not S.autoIndex and not force then return end
+    S.indexBusy = now + 8
+    local snap = RX.snapshot()
+    local disc = (snap and snap.Discovered) or {}
+    local nd = 0
+    for _ in pairs(disc) do nd = nd + 1 end
+    S.indexDisc = nd
+    local ok, res = RX.invoke("IndexClaim", "All")
+    if ok and type(res) == "table" then
+        local ns = type(res.Species) == "table" and #res.Species or 0
+        local nz = type(res.Zones) == "table" and #res.Zones or 0
+        S.indexReady = ns + nz
+        if ns + nz > 0 then
+            S.indexClaims = (S.indexClaims or 0) + ns + nz
+            S.message = "index: " .. tostring(ns) .. " pets, " .. tostring(nz) .. " zonas"
+        elseif force then
+            S.message = "index: nada para resgatar"
+        end
+    else
+        S.indexReady = 0
+        if force then S.message = "index: nada para resgatar " .. tostring(res):sub(1, 30) end
+    end
+end
+
+--// ===================== ARVORE DE HABILIDADES (SkyTree) =====================
+-- Config.SkyTree.List (146 nos): Spine (vira Upgrade(kind)), Branch, Cap, Bridge, Start.
+-- Compra: SkyTree:InvokeServer("Buy", id) (Kind ~= Spine) ou Upgrade:InvokeServer(node.Upgrade).
+RX.treeInfo = function()
+    local M = RX.mod()
+    local cfg = M.Config
+    local T = cfg and cfg.SkyTree
+    local snap = RX.snapshot()
+    local upgrades = (snap and snap.Upgrades) or {}
+    local owned = {}
+    local ownedCount = 0
+    for id in tostring(P:GetAttribute("TreeOwned") or ""):gmatch("[^,]+") do
+        owned[id] = true
+        ownedCount = ownedCount + 1
+    end
+    local list = {}
+    if T and T.List then
+        local bestY = tonumber(P:GetAttribute("BestY")) or 0
+        for _, n in ipairs(T.List) do
+            if n.Id ~= "Start" and not T.Owns(n, owned, upgrades) then
+                local hid = cfg.NodeHidden and cfg.NodeHidden(n) or false
+                if not hid and T.CanReach(n, owned, upgrades) then
+                    local locked = false
+                    if cfg.NodeLockZone then
+                        local okz, lk = pcall(cfg.NodeLockZone, n, bestY)
+                        if okz and lk then locked = true end
+                    end
+                    if not locked then
+                        local okp, price = pcall(T.Price, n, T.CreepFor(n, owned))
+                        if okp and type(price) == "number" then
+                            list[#list + 1] = { n = n, price = price }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.price < b.price end)
+    return list, ownedCount
+end
+
+RX.treeTick = function(force)
+    local now = os.clock()
+    if now < (S.treeBusy or 0) then return end
+    local list, ownedCount = RX.treeInfo()
+    S.treeOwned = ownedCount
+    S.treeNext = list[1] and { name = tostring(list[1].n.Name), price = list[1].price, id = list[1].n.Id } or nil
+    if not S.autoTree and not force then return end
+    local money = RX.money()
+    for _, e in ipairs(list) do
+        if e.price <= money then
+            local n = e.n
+            local ok, res
+            if n.Kind == "Spine" then
+                ok, res = RX.invoke("Upgrade", n.Upgrade)
+            else
+                ok, res = RX.invoke("SkyTree", "Buy", n.Id)
+            end
+            S.treeBusy = now + 0.9
+            if ok and res == true then
+                S.treeBought = (S.treeBought or 0) + 1
+                S.message = "tree: " .. tostring(n.Name) .. " ($" .. RX.fmt(e.price) .. ")"
+            else
+                S.message = "tree recusado: " .. tostring(n.Name) .. " " .. tostring(res)
+            end
+            return
+        end
     end
 end
 
@@ -988,7 +1220,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.2")
+Window:SetVersion("v0.3")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1105,46 +1337,40 @@ ui.fReach = UI.Row(FarmStatus, { Label = "Reach", Value = "—" })
 ui.fRest = UI.Row(FarmStatus, { Label = "Rest", Value = "—" })
 ui.fMessage = UI.Row(FarmStatus, { Label = "Message", Value = "—", Last = true })
 
---// ===================== UPGRADES TAB =====================
+--// ===================== UPGRADES TAB (ARVORE DE HABILIDADES) =====================
 local UpTab = Window:AddTab("Upgrades", "arrow-up-circle")
-local UpBox = UI:ControlBox(UpTab, "Left", "Upgrades", "arrow-up-circle")
-ui.autoTrainingToggle = UpBox:AddToggle("AutoTraining", {
-    Text = "Auto Upgrade Training",
-    Default = S.autoTraining,
-    Callback = function(v) if S._applying then return end S.autoTraining = v == true; RX.savePrefs() end,
-})
-ui.autoPensToggle = UpBox:AddToggle("AutoPens", {
-    Text = "Auto Upgrade Pens",
-    Default = S.autoPens,
-    Callback = function(v) if S._applying then return end S.autoPens = v == true; RX.savePrefs() end,
-})
-ui.autoTrampToggle = UpBox:AddToggle("AutoTrampoline", {
-    Text = "Auto Upgrade Trampoline",
-    Default = S.autoTramp,
-    Callback = function(v) if S._applying then return end S.autoTramp = v == true; RX.savePrefs() end,
+local UpBox = UI:ControlBox(UpTab, "Left", "Skill Tree", "arrow-up-circle")
+ui.autoTreeToggle = UpBox:AddToggle("AutoTree", {
+    Text = "Auto Buy Tree",
+    Default = S.autoTree,
+    Callback = function(v) if S._applying then return end S.autoTree = v == true; RX.savePrefs() end,
 })
 UI.ButtonRow(UpBox, {
-    { Text = "Buy Training", Func = function() S.upgBusy = 0; S._forceKind = "Training"; RX.forceUpgrade("Training") end },
+    { Text = "Buy Node", Func = function() S.treeBusy = 0; RX.treeTick(true) end },
+    { Text = "Refresh", Func = function() S.treeBusy = 0; RX.treeTick() end },
+})
+UI.ButtonRow(UpBox, {
+    { Text = "Buy Training", Func = function() S.upgBusy = 0; RX.forceUpgrade("Training") end },
     { Text = "Buy Pens", Func = function() S.upgBusy = 0; RX.forceUpgrade("Pens") end },
 })
 UI.ButtonRow(UpBox, {
     { Text = "Buy Trampoline", Func = function() S.upgBusy = 0; RX.forceUpgrade("Trampoline") end },
-    { Text = "Buy Any", Func = function() S.upgBusy = 0; RX.upgradeTick(true) end },
+    { Text = "Buy Any Spine", Func = function() S.upgBusy = 0; RX.upgradeTick(true) end },
 })
 
 local UpStatus = UI:StatusBox(UpTab, "Right", "Status", "activity")
 ui.upTiles = UI.Tiles(UpStatus, {
     Columns = 4,
     Items = {
+        { Key = "owned", Label = "Nodes", Value = "0" },
         { Key = "bought", Label = "Bought", Value = "0" },
         { Key = "training", Label = "Training", Value = "0" },
         { Key = "pens", Label = "Pens", Value = "0" },
-        { Key = "tramp", Label = "Tramp", Value = "0" },
     },
 })
-ui.uTraining = UI.Row(UpStatus, { Label = "Next Training", Value = "—" })
-ui.uPens = UI.Row(UpStatus, { Label = "Next Pens", Value = "—" })
-ui.uTramp = UI.Row(UpStatus, { Label = "Next Trampoline", Value = "—" })
+ui.uNext = UI.Row(UpStatus, { Label = "Next Node", Value = "—" })
+ui.uNextCost = UI.Row(UpStatus, { Label = "Next Cost", Value = "—" })
+ui.uTramp = UI.Row(UpStatus, { Label = "Trampoline", Value = "—" })
 ui.uMessage = UI.Row(UpStatus, { Label = "Message", Value = "—", Last = true })
 
 RX.forceUpgrade = function(kind)
@@ -1192,6 +1418,14 @@ ui.sellBelowSlider = PetsBox:AddSlider("SellBelow", {
     Suffix = "/s",
     Callback = function(v) S.sellBelow = tonumber(v) or 50; RX.savePrefs() end,
 })
+ui.sellKeepSlider = PetsBox:AddSlider("SellKeep", {
+    Text = "Keep Free",
+    Default = S.sellKeep,
+    Min = 0,
+    Max = 40,
+    Rounding = 0,
+    Callback = function(v) S.sellKeep = tonumber(v) or 8; RX.savePrefs() end,
+})
 UI.ButtonRow(PetsBox, {
     { Text = "Pen Best", Func = function() S.penBusy = 0; RX.petTick(true) end },
     { Text = "Sell One", Func = function() S.penBusy = 0; RX.petTick(true) end },
@@ -1225,6 +1459,16 @@ ui.autoMoltToggle = ClaimBox:AddToggle("AutoMolt", {
     Default = S.autoMolt,
     Callback = function(v) if S._applying then return end S.autoMolt = v == true; RX.savePrefs() end,
 })
+ui.autoGiftToggle = ClaimBox:AddToggle("AutoGift", {
+    Text = "Auto Gift",
+    Default = S.autoGift,
+    Callback = function(v) if S._applying then return end S.autoGift = v == true; RX.savePrefs() end,
+})
+ui.autoIndexToggle = ClaimBox:AddToggle("AutoIndex", {
+    Text = "Auto Index",
+    Default = S.autoIndex,
+    Callback = function(v) if S._applying then return end S.autoIndex = v == true; RX.savePrefs() end,
+})
 UI.ButtonRow(ClaimBox, {
     { Text = "Claim All", Func = function() S.claimBusy = 0; RX.claimTick(true) end },
     { Text = "Grow Wings", Func = function() S.moltBusy = 0; RX.moltTick(true) end },
@@ -1253,6 +1497,9 @@ ui.rTiles = UI.Tiles(RewardsStatus, {
 })
 ui.rFreePet = UI.Row(RewardsStatus, { Label = "Free Pet", Value = "—" })
 ui.rGift = UI.Row(RewardsStatus, { Label = "Gift", Value = "—" })
+ui.rGiftReady = UI.Row(RewardsStatus, { Label = "Gift Ready", Value = "0" })
+ui.rIndex = UI.Row(RewardsStatus, { Label = "Index Pets", Value = "0" })
+ui.rIndexClaims = UI.Row(RewardsStatus, { Label = "Index Claims", Value = "0" })
 ui.rMessage = UI.Row(RewardsStatus, { Label = "Message", Value = "—", Last = true })
 
 --// ===================== PLAYER TAB =====================
@@ -1390,19 +1637,13 @@ RX.refreshLabels = function()
 
     if ui.upTiles then
         local info = RX.upgradeInfo()
-        pcall(function() ui.upTiles:Set("bought", tostring(S.upgrades or 0)) end)
+        pcall(function() ui.upTiles:Set("owned", tostring(S.treeOwned or 0)) end)
+        pcall(function() ui.upTiles:Set("bought", tostring(S.treeBought or 0)) end)
         pcall(function() ui.upTiles:Set("training", tostring(info.Training and info.Training.level or 0)) end)
         pcall(function() ui.upTiles:Set("pens", tostring(info.Pens and info.Pens.level or 0)) end)
-        pcall(function() ui.upTiles:Set("tramp", tostring(info.Trampoline and info.Trampoline.level or 0)) end)
     end
-    if ui.uTraining then
-        local e = RX.upgradeInfo().Training
-        ui.uTraining:SetValue(e and e.cost and ("Lv " .. e.level .. " -> " .. (e.level + 1) .. " · $" .. RX.fmt(e.cost)) or "—")
-    end
-    if ui.uPens then
-        local e = RX.upgradeInfo().Pens
-        ui.uPens:SetValue(e and e.cost and ("Lv " .. e.level .. " -> " .. (e.level + 1) .. " · $" .. RX.fmt(e.cost)) or "—")
-    end
+    if ui.uNext then ui.uNext:SetValue(S.treeNext and tostring(S.treeNext.name) or "—") end
+    if ui.uNextCost then ui.uNextCost:SetValue(S.treeNext and ("$" .. RX.fmt(S.treeNext.price)) or "—") end
     if ui.uTramp then
         local e = RX.upgradeInfo().Trampoline
         ui.uTramp:SetValue(e and e.cost and ("Lv " .. e.level .. " -> " .. (e.level + 1) .. " · $" .. RX.fmt(e.cost)) or "—")
@@ -1433,6 +1674,9 @@ RX.refreshLabels = function()
         for _ in pairs(claimed) do n = n + 1 end
         ui.rGift:SetValue(tostring(n) .. " claim(s)")
     end
+    if ui.rGiftReady then ui.rGiftReady:SetValue(tostring(S.giftReady or 0)) end
+    if ui.rIndex then ui.rIndex:SetValue(tostring(S.indexDisc or 0)) end
+    if ui.rIndexClaims then ui.rIndexClaims:SetValue(tostring(S.indexClaims or 0)) end
     if ui.rMessage then ui.rMessage:SetValue(S.message ~= "" and S.message or "—") end
 
     if ui.plState then
@@ -1500,6 +1744,18 @@ RX.statusTable = function()
         autoTramp = S.autoTramp,
         autoPen = S.autoPen,
         autoSell = S.autoSell,
+        autoTree = S.autoTree,
+        autoGift = S.autoGift,
+        autoIndex = S.autoIndex,
+        sellKeep = S.sellKeep,
+        treeBought = S.treeBought or 0,
+        treeOwned = S.treeOwned or 0,
+        treeNext = S.treeNext,
+        gifts = S.gifts or 0,
+        indexClaims = S.indexClaims or 0,
+        giftReady = S.giftReady or 0,
+        indexReady = S.indexReady or 0,
+        indexDisc = S.indexDisc or 0,
         autoClaim = S.autoClaim,
         antiAfk = S.antiAfk,
         targetMode = S.targetMode,
@@ -1595,6 +1851,11 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "autoTramp" then setToggle("autoTramp", "autoTrampToggle", v)
                     elseif k == "autoPen" then setToggle("autoPen", "autoPenToggle", v)
                     elseif k == "autoSell" then setToggle("autoSell", "autoSellToggle", v)
+                    elseif k == "autoTree" then setToggle("autoTree", "autoTreeToggle", v)
+                    elseif k == "autoGift" then setToggle("autoGift", "autoGiftToggle", v)
+                    elseif k == "autoIndex" then setToggle("autoIndex", "autoIndexToggle", v)
+                    elseif k == "sellKeep" then S.sellKeep = math.clamp(tonumber(v) or 8, 0, 40)
+                        if ui.sellKeepSlider then pcall(function() ui.sellKeepSlider:SetValue(S.sellKeep) end) end
                     elseif k == "autoClaim" then setToggle("autoClaim", "autoClaimToggle", v)
                     elseif k == "antiAfk" then setToggle("antiAfk", "antiAfkToggle", v)
                     elseif k == "delay" then S.delay = math.clamp(tonumber(v) or 0.35, 0.2, 1.5)
@@ -1661,6 +1922,7 @@ pcall(function()
     if ui.maxAltSlider then ui.maxAltSlider:SetValue(S.maxAlt) end
     if ui.sellMaxDropdown then ui.sellMaxDropdown:SetValue(S.sellMax) end
     if ui.sellBelowSlider then ui.sellBelowSlider:SetValue(S.sellBelow) end
+    if ui.sellKeepSlider then ui.sellKeepSlider:SetValue(S.sellKeep) end
 end)
 
 getgenv().__frutuosoGrowWingsDebug = { RX = RX, S = S, ui = ui }
@@ -1670,6 +1932,8 @@ Library.ToggleKeybind = Library.Options.MenuKeybind
 Library:SetAdaptiveSize(true)
 Library:SetToggleButtonVisible(true)
 Library:SetIslandEnabled(true)
+
+-- pastas GWClientPets antigas ficam como fantasmas (bichos parados): nao mexa nelas
 
 S.booted = true
 RX.savePrefs()
@@ -1690,8 +1954,11 @@ task.spawn(function()
     while S.alive do
         pcall(RX.moltTick)
         pcall(RX.upgradeTick)
+        pcall(RX.treeTick)
         pcall(RX.petTick)
         pcall(RX.claimTick)
+        pcall(RX.giftTick)
+        pcall(RX.indexTick)
         pcall(RX.antiAfkTick)
         task.wait(0.35)
     end
