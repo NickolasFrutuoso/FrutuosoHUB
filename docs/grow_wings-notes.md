@@ -289,3 +289,20 @@ depois 40 s de penas (+717); Epic+Legendary+Mythic → CloudSheep (y 201) e Raij
   3 tentativas sem progresso -> um tp curto para desencalhar. `S.featherDist` no status.
 - Medido: 28 s de modo Walk no plot = +309 penas, personagem andando entre (-24,4,120) e (-71,4,133),
   fases `penas (walk)` / `penas (ninho)`, 0 erro.
+
+
+## v0.5.1 — Por que "Rare Pets (Cosmic+)" ligado nao pega nada (medido)
+
+- `RX.radarPick` agora guarda `S.rareSky` (raros >= Cosmic na sky) e `S.rareReach` (quantos dentro
+  de `maxTargetY`); a linha `Radar` mostra `— (raros 157 · 0 no alcance)` quando nada e alcancavel.
+- Estado medido na sessao: 423 wilds, 157 raros (>= Cosmic), **0** dentro do teto `maxTargetY = 1270`.
+  O raro mais baixo era MoonMoth (Cosmic, band 7) em Y 2160 — band 7 comeca em 1510.
+- Subir por teleporte: T5 (915) -> 2160 custou **70% da stamina** (100% -> 30%); hover de 1,1 s no
+  pet (CFrame a cada 0,05 s) custou outros ~39% e mesmo assim `Catch` **nao foi disparado** pelo
+  cliente (hook em `Catch.FireServer`: 0 chamadas; modelo renderizou, `CarryingPetId` vazio, sem
+  aviso). Ou seja, alem da altura, o cliente so dispara Catch de raro quando o jogador chega voando
+  de verdade (sem teleporte) — o que o script nao faz.
+- Conclusao: o toggle so serve quando um Cosmic+ nasce dentro do alcance (<= ~1270): FeatheredSerpent
+  (Secret, band 5, so em storm) ou eventos. Para os bands 7+ (Y 1510-11120) nao da por teleporte.
+- Bands e raridades (Config.World.Bands): B5 588-900 (ThunderBat Mythic etc.), B6 930-1478
+  (Pegasus Mythic), B7 1510-2168 (MoonMoth Cosmic, Albatross/Baku/Cockatrice Epic, Owl Rare).
