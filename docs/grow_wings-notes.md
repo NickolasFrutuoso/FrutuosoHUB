@@ -306,3 +306,34 @@ depois 40 s de penas (+717); Epic+Legendary+Mythic → CloudSheep (y 201) e Raij
   (Secret, band 5, so em storm) ou eventos. Para os bands 7+ (Y 1510-11120) nao da por teleporte.
 - Bands e raridades (Config.World.Bands): B5 588-900 (ThunderBat Mythic etc.), B6 930-1478
   (Pegasus Mythic), B7 1510-2168 (MoonMoth Cosmic, Albatross/Baku/Cockatrice Epic, Owl Rare).
+
+
+## v0.6 — High Climb: subir acima do Tier 5 (T6 1492, T7 2181, T8 2979, ... T17 11150)
+
+- As ilhas de Tier 6+ EXISTEM no mundo (Island_T6_1, Island_T7_2, Island_T9_1 ...), mas nao ficam no
+  workspace: StreamingEnabled carrega so as proximas do jogador. Por isso `IslandSpots` antigo so
+  achava T1..T5.
+- Posicao sai de `Config.World.Tiers[t]` = {Y, Count, R, R2, Angle}:
+  angulo = (Angle - 360) + (i - 1) * 360 / Count; raio = R (i impar) / R2 (i par); Y = t.Y + 45.
+  Conferido nos modelos reais: T5_1 r233/ang-102, T6_1 r240/ang-40, T7_2 r430/ang119, T8_1 r224/ang98
+  (Tier 1 e especial e nao segue a formula - por isso sinteticos so para tier >= 6).
+- `RX.hopToward(goalY)`: (1) pulo de graca dentro de `FreeClimbCap(ancora)+200`, preferindo ilha ja
+  carregada e mais perto na horizontal; (2) pulo PAGO (passa do cap) so com `S.allowHighClimb` e
+  stamina >= 92%: vai para o tier mais baixo acima do cap (ate cap+650), pousando numa ilha Rest que
+  recupera a stamina (~1,5 s para 100%).
+- Medido (stamina antes/depois): T5(915)->T6(1494) ~11%; T6->T7(2214) 32%; T7->T8(2992) 40%.
+  Causa: `Config.ThinAirAt(Y)` multiplica o custo de voar: 1x no chao, 25x em 571, 1100x em 1492,
+  6500x em 2181, 20000x em 2979, 80000x em 4259. Acima de ~1500 CADA teleporte custa stamina
+  (hover de 1,1 s em 2160 custou 39%) -> em altura o ima fica limitado a 4 tentativas e para com
+  stamina < 40%; resting em ilha nao teleporta mais (espera parado).
+- `RX.chainTop()` anda a corrente chao->T1->... com cap+650 e para em `RX.CLIMB_MAX_Y = 3100`
+  (T8): ancora 2995 -> reach 3696. `maxTargetY` = min(reach, S.maxAlt) (slider agora 100..4000,
+  padrao 3600).
+- Descida: se o alvo mais raro esta alcancavel de uma ilha mais baixa (`RX.anchorFor(y)`), o script
+  desce para ela em vez de ficar esperando la em cima (ests bailarinas de band 5/6 x 8).
+- Radar ignora `Band` vazio e pets em `radarSkip` por 30 s se o modelo nao renderizar em 6 s.
+- Resultado ao vivo (Epic+Legendary+Mythic, 45 s): 6 capturas (CloudSheep, SkyWhale Legendary,
+  Hummingbird…), subiu a T6/T7/T8 (ancoras 1487, 2214, 2997) e desceu quando o alvo era mais baixo;
+  `loopErr = nil`. Com Any: capturas normais + escada de tiers funcionando.
+- Risco conhecido: em band 8+ a stamina some rapido (ThinAir 20000x) e o PulO PAGO pode falhar se a
+  ilha destino ainda nao carregou -> o personagem cai e re-sobe (15-20 s). Band 5-7 e o ponto doce.
