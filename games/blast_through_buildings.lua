@@ -134,6 +134,7 @@ local S = {
     stationSeconds = 4,
     autoForge = true,
     autoCraft = false,
+    scrapGoal = 0,
     cashReserve = 0,
     -- Pets
     autoHatch = false,
@@ -167,6 +168,7 @@ local S = {
     gift = "—",
     hatchNote = "",
     ballNote = "",
+    goalNote = "",
     -- jobs
     holdAt = 0,
     padTpAt = 0,
@@ -192,6 +194,15 @@ local S = {
     indexTotal = 139,
     ballStage = nil,
     ballAt = 0,
+    goalOn = false,
+    goalAt = 0,
+    goalTpAt = 0,
+    goalFireAt = 0,
+    goalDone = 0,
+    hookSerial = nil,
+    hookGrantedAt = 0,
+    hookReject = nil,
+    sentFinish = false,
     ballTarget = nil,
     ballMode = nil,
     -- internals
@@ -203,7 +214,7 @@ local S = {
 
 local PREF_KEYS = {
     "autoFire", "autoPad", "padMode", "stationSeconds", "autoForge", "autoCraft",
-    "cashReserve", "autoHatch", "eggId", "autoEquip", "autoEvolve", "autoIndex",
+    "scrapGoal", "cashReserve", "autoHatch", "eggId", "autoEquip", "autoEvolve", "autoIndex",
     "autoBall", "autoDaily", "autoGift", "autoFirst", "code", "worldId", "antiAfk",
 }
 
@@ -335,6 +346,41 @@ RX.fire = function(...)
         r:FireServer(table.unpack(args, 1, args.n))
     end)
     return ok
+end
+
+-- CannonCraft attribute: {"applied":2,"balance":98,"skin":"Gold","cost":100,"world":1}
+-- balance = scrap waiting to be applied, applied/cost = progress on the skin.
+RX.craftInfo = function()
+    local info = RX.decode(P:GetAttribute("CannonCraft"), nil)
+    if type(info) ~= "table" then
+        return { balance = 0, applied = 0, cost = 0, skin = "", world = 1 }
+    end
+    return {
+        balance = tonumber(info.balance) or 0,
+        applied = tonumber(info.applied) or 0,
+        cost = tonumber(info.cost) or 0,
+        skin = tostring(info.skin or ""),
+        world = tonumber(info.world) or 1,
+        requiredWorld = tonumber(info.requiredWorld) or 0,
+    }
+end
+
+-- Shot replies: HatchPreview(eggId, results, serial), HatchGranted(eggId, serial),
+-- HatchRejected(eggId, reason). FinishHatch takes the serial, and the server
+-- still grants 3.9 s (Rules.HatchAnimationSeconds) after HatchEgg.
+RX.hookEvents = function()
+    if S.M.hook then return end
+    local r = RX.shotRemote()
+    if not r then return end
+    S.M.hook = r.OnClientEvent:Connect(function(kind, a, b, c)
+        if kind == "HatchPreview" then
+            S.hookSerial = tonumber(c) or (type(b) == "number" and b) or nil
+        elseif kind == "HatchGranted" then
+            S.hookGrantedAt = os.clock()
+        elseif kind == "HatchRejected" then
+            S.hookReject = tostring(b or "rejected")
+        end
+    end)
 end
 
 -- every world has its own strip of 6 plots (world 1: 1..6, world 2: 7..12, ...)
@@ -544,6 +590,10 @@ RX.setStage = function(stage)
 end
 
 RX.farmTick = function()
+    if S.goalOn then
+        S.phase = "scrap goal"
+        return
+    end
     if not S.autoFire and not S.autoPad then
         S.phase = "idle"
         RX.setStage("idle")
@@ -699,6 +749,63 @@ RX.farmTick = function()
     RX.setStage("idle")
 end
 
+--// ===================== SCRAP GOAL =====================
+-- Meta de scrap: quando o balance passa da meta, para o que estiver rodando,
+-- vai ao CraftPad, aplica tudo e volta pro que estava fazendo.
+RX.goalTick = function()
+    local craft = RX.craftInfo()
+    local goal = tonumber(S.scrapGoal) or 0
+    local now = os.clock()
+    if S.goalOn then
+        if craft.balance <= 0 or now - S.goalAt > 30 then
+            S.goalOn = false
+            S.goalDone = S.goalDone + 1
+            S.goalAt = 0
+            S.goalNote = "applied " .. tostring(craft.applied) .. "/" .. tostring(craft.cost)
+            RX.notify("scrap applied (" .. tostring(S.goalDone) .. ")")
+            return
+        end
+        local plot = RX.plot()
+        local ws = plot and plot:FindFirstChild("CannonWorkshop")
+        local pad = ws and ws:FindFirstChild("CraftPad")
+        local pr = RX.prompt(pad)
+        local _, hrp = RX.char()
+        if not (pad and pr and hrp) then
+            S.goalOn = false
+            return
+        end
+        if (hrp.Position - pad.Position).Magnitude > 6 then
+            S.goalNote = "to craft pad"
+            if now - S.goalTpAt > 0.6 then
+                S.goalTpAt = now
+                RX.tp(pad.Position)
+            end
+            return
+        end
+        S.goalNote = "applying scrap " .. tostring(craft.balance)
+        if pr.Enabled and now - S.goalFireAt > 0.4 then
+            S.goalFireAt = now
+            fireproximityprompt(pr)
+            S.crafts = S.crafts + 1
+        end
+        return
+    end
+    if goal <= 0 then
+        S.goalNote = "off"
+        return
+    end
+    if craft.balance >= goal then
+        S.goalOn = true
+        S.goalAt = now
+        S.goalTpAt = 0
+        S.goalFireAt = 0
+        S.goalNote = "applying " .. tostring(craft.balance)
+        RX.notify("scrap goal " .. tostring(craft.balance) .. " -> apply all")
+    else
+        S.goalNote = tostring(craft.balance) .. "/" .. tostring(goal)
+    end
+end
+
 --// ===================== AUTO FORGE =====================
 RX.forgeTick = function()
     if not S.autoForge then
@@ -738,6 +845,10 @@ RX.hatchTick = function()
         S.hatchStage = nil
         return
     end
+    if S.goalOn then
+        S.hatchNote = "scrap goal"
+        return
+    end
     if RX.farmActive() then
         S.hatchNote = "farm running"
         return
@@ -763,46 +874,74 @@ RX.hatchTick = function()
         S.hatchNote = "egg stand missing"
         return
     end
+    RX.hookEvents()
     local now = os.clock()
     local stage = S.hatchStage
-    if stage == nil or stage == "tp" then
-        if stage == nil or now - S.hatchAt > 0.8 then
-            RX.tp(anchor.Position)
-            S.hatchAt = now
-        end
+    if stage == nil then
         S.hatchStage = "go"
         S.hatchNote = "to egg"
-        return
+        stage = "go"
     end
+    -- stay by the egg stand: only walk back when far from it
     if stage == "go" then
         local _, hrp = RX.char()
         if not hrp then return end
-        if (hrp.Position - anchor.Position).Magnitude > 7 then
-            if now - S.hatchAt > 0.9 then
-                RX.tp(anchor.Position)
+        if (hrp.Position - anchor.Position).Magnitude > 8 then
+            S.hatchNote = "moving to egg"
+            if now - S.hatchAt > 0.5 then
                 S.hatchAt = now
+                RX.tp(anchor.Position)
             end
             return
         end
-        S.hatchStage = "hatch"
-        S.hatchAt = now
+        if now - S.hatchAt < 0.2 then return end
+        S.hookSerial = nil
+        S.hookGrantedAt = 0
+        S.hookReject = nil
+        S.sentFinish = false
         RX.fire("HatchEgg", egg.id, 1)
+        S.hatchAt = now
+        S.hatchStage = "wait"
         S.hatchNote = "hatching"
         return
     end
-    if stage == "hatch" then
-        if now - S.hatchAt < 1.0 then return end
-        S.hatchStage = "finish"
-        S.hatchAt = now
-        RX.fire("FinishHatch", egg.id)
-        return
-    end
-    if stage == "finish" then
-        if now - S.hatchAt < 0.8 then return end
-        S.hatches = S.hatches + 1
-        S.hatchStage = "tp"
-        S.hatchAt = 0
-        RX.notify("hatched " .. egg.name)
+    -- wait: FinishHatch as soon as the preview lands (skips the animation),
+    -- the grant itself still arrives 3.9 s after HatchEgg.
+    if stage == "wait" then
+        if S.hookSerial and not S.sentFinish then
+            S.sentFinish = true
+            RX.fire("FinishHatch", S.hookSerial)
+        end
+        if S.hookGrantedAt > 0 and S.hookGrantedAt >= S.hatchAt then
+            S.hatchRejects = 0
+            S.hatches = S.hatches + 1
+            S.petsAt = 0
+            S.hookGrantedAt = 0
+            S.hookSerial = nil
+            S.sentFinish = false
+            S.hatchStage = "go"
+            S.hatchAt = os.clock() - 1
+            RX.notify("hatched " .. egg.name)
+            return
+        end
+        if S.hookReject and now - S.hatchAt < 1.5 then
+            S.hatchRejects = (S.hatchRejects or 0) + 1
+            S.hatchNote = tostring(S.hookReject)
+            S.hookReject = nil
+            S.hatchStage = "go"
+            S.hatchAt = now
+            if S.hatchRejects >= 3 then
+                S.hatchRejects = 0
+                RX.tp(anchor.Position)
+            end
+            return
+        end
+        if now - S.hatchAt > 6 then
+            S.hatchStage = "go"
+            S.hatchNote = "hatch timeout"
+            S.sentFinish = false
+            S.hatchAt = now
+        end
         return
     end
 end
@@ -906,6 +1045,10 @@ RX.ballTick = function()
     end
     if RX.farmActive() then
         S.ballNote = "farm running"
+        return
+    end
+    if S.goalOn then
+        S.ballNote = "scrap goal"
         return
     end
     local owned = RX.ownedBalls()
@@ -1133,6 +1276,21 @@ RX.refreshLabels = function()
         ui.fStation:SetValue(tostring(P:GetAttribute("Station") or "—"))
     end
     if ui.fCraft then ui.fCraft:SetValue(craftProg) end
+    if ui.fScrap or ui.fScrapGoal then
+        local craft = RX.craftInfo()
+        if ui.fScrap then
+            local skin = craft.skin ~= "" and craft.skin or "—"
+            ui.fScrap:SetValue(tostring(craft.balance) .. " · " .. skin
+                .. " " .. tostring(craft.applied) .. "/" .. tostring(craft.cost))
+        end
+        if ui.fScrapGoal then
+            local goal = tonumber(S.scrapGoal) or 0
+            local text = goal > 0 and tostring(goal) or "off"
+            if S.goalOn then text = text .. " · applying" end
+            if S.goalNote ~= "" and S.goalNote ~= "off" then text = text .. " · " .. S.goalNote end
+            ui.fScrapGoal:SetValue(text)
+        end
+    end
     if ui.fForgeNote then ui.fForgeNote:SetValue(S.forgeNote ~= "" and S.forgeNote or "—") end
     if ui.fMessage then ui.fMessage:SetValue(S.message ~= "" and S.message or "—") end
     if ui.fShotRow then
@@ -1324,7 +1482,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v1.2")
+Window:SetVersion("v1.3")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1410,6 +1568,18 @@ ui.autoCraftToggle = FarmBox:AddToggle("AutoCraft", {
         RX.savePrefs()
     end,
 })
+ui.scrapGoalSlider = FarmBox:AddSlider("ScrapGoal", {
+    Text = "Scrap Goal (0 = off)",
+    Default = S.scrapGoal,
+    Min = 0,
+    Max = 500,
+    Rounding = 0,
+    Callback = function(v)
+        if S._applying then return end
+        S.scrapGoal = math.clamp(tonumber(v) or 0, 0, 500)
+        RX.savePrefs()
+    end,
+})
 ui.reserveSlider = FarmBox:AddSlider("CashReserve", {
     Text = "Keep Cash (B)",
     Default = S.cashReserve / 1e9,
@@ -1451,6 +1621,8 @@ ui.fStation = UI.Row(FarmStatus, { Label = "Station", Value = "—" })
 ui.fShotRow = UI.Row(FarmStatus, { Label = "Cannon", Value = "ready" })
 ui.fForge = UI.Row(FarmStatus, { Label = "Forge", Value = "Lv 0" })
 ui.fCraft = UI.Row(FarmStatus, { Label = "Craft Scrap", Value = "—" })
+ui.fScrap = UI.Row(FarmStatus, { Label = "Scrap", Value = "—" })
+ui.fScrapGoal = UI.Row(FarmStatus, { Label = "Scrap Goal", Value = "off" })
 ui.fForgeNote = UI.Row(FarmStatus, { Label = "Forge Note", Value = "—" })
 ui.fShots = UI.Row(FarmStatus, { Label = "Shots", Value = "0" })
 ui.fRate = UI.Row(FarmStatus, { Label = "Cash Rate", Value = "0/h" })
@@ -1840,6 +2012,7 @@ RX.applyUI = function()
         if ui.autoFirstToggle then ui.autoFirstToggle:SetValue(S.autoFirst) end
         if ui.autoGiftToggle then ui.autoGiftToggle:SetValue(S.autoGift) end
         if ui.antiAfkToggle then ui.antiAfkToggle:SetValue(S.antiAfk) end
+        if ui.scrapGoalSlider then ui.scrapGoalSlider:SetValue(S.scrapGoal) end
     end)
     S._applying = false
 end
@@ -1889,6 +2062,11 @@ RX.statusTable = function()
         stationSeconds = S.stationSeconds,
         autoForge = S.autoForge,
         autoCraft = S.autoCraft,
+        scrapGoal = S.scrapGoal,
+        scrapBalance = RX.craftInfo().balance,
+        goalOn = S.goalOn,
+        goalDone = S.goalDone,
+        goalNote = S.goalNote,
         cashReserve = S.cashReserve,
         autoHatch = S.autoHatch,
         eggId = S.eggId,
@@ -1964,6 +2142,8 @@ control.OnInvoke = function(cmd, arg)
                         S.stationSeconds = math.clamp(tonumber(v) or 4, 1, 15)
                     elseif k == "autoForge" then S.autoForge = v == true
                     elseif k == "autoCraft" then S.autoCraft = v == true
+                    elseif k == "scrapGoal" then
+                        S.scrapGoal = math.clamp(tonumber(v) or 0, 0, 500)
                     elseif k == "cashReserve" then
                         S.cashReserve = math.max(0, tonumber(v) or 0)
                     elseif k == "autoHatch" then
@@ -2090,6 +2270,7 @@ pcall(function()
     end
 end)
 RX.antiAfkInit()
+pcall(RX.hookEvents)
 S.sessionAt = os.clock()
 getgenv().__frutuosoBlastDebug = { RX = RX, S = S, ui = ui }
 
@@ -2133,6 +2314,14 @@ task.spawn(function()
         local okC, errC = pcall(RX.ballTick)
         if not okC then S.loopErr = "ball: " .. tostring(errC) end
         task.wait(0.3)
+    end
+end)
+
+task.spawn(function()
+    while S.alive do
+        local okC, errC = pcall(RX.goalTick)
+        if not okC then S.loopErr = "goal: " .. tostring(errC) end
+        task.wait(0.2)
     end
 end)
 

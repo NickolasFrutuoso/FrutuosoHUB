@@ -190,3 +190,42 @@ Travel is gated: `TravelWorld, w` answers `Notice | Complete World 1 to unlock W
   Status rows World / Forge Cap (Lv + gain) / Completed (W1..W5 flags) / Egg World (here | W2).
 * Free Gift claim teleports to `Hub.FreeGiftDisplay` first (radius 8) and the 25 s check keeps the
   request rate low to avoid "Please wait a moment.".
+
+## Scrap goal + hatch loop (v1.3)
+
+### Scrap (CannonCraft)
+
+* Player attribute `CannonCraft` is JSON:
+  `{"applied":24,"balance":76,"skin":"Gold","cost":100,"world":1}` — `balance` is the scrap waiting to
+  be applied, `applied`/`cost` the progress on the current cannon skin. When the world-1 skins are done
+  it becomes `{"applied":0,"balance":0,"skin":"","cost":0,"requiredWorld":2,"world":1}`.
+* Plot attribute `CannonWorkshopProgress` mirrors it as `"Gold:0.24"`.
+* `CannonWorkshop.CraftPad` prompt: ActionText "Apply Scrap", ObjectText "<skin> Cannon",
+  HoldDuration 0, MaxActivationDistance 8, `Enabled` goes false right after a fire.
+* Live: one prompt fire at balance 78 → 76 (`applied` 22 → 24); the rest of the balance drained by
+  itself (`applied` 24 → 98 in <10 s) once the prompt had been fired, so "apply all" = fire once when
+  enabled and wait for `balance == 0`. Scrap is only credited while the world has a skin left
+  (`requiredWorld`); world 1 is already at `requiredWorld = 2`.
+* Script: slider "Scrap Goal (0 = off)" 0..500 (`S.scrapGoal`, pref `scrapGoal`).
+  `RX.goalTick()` (loop 0.2 s): when `balance >= goal` → `S.goalOn = true`, farm/hatch/ball pause,
+  TP to `CraftPad` (throttle 0.6 s), fire the prompt while `Enabled` (0.4 s), finish when
+  `balance <= 0` or after 30 s, then resume the previous activity (`S.goalDone` counts the runs,
+  `S.goalNote` holds the note). Configure key `scrapGoal`. Status rows "Scrap" (balance · skin
+  applied/cost) and "Scrap Goal" (goal · applying · note).
+
+### Hatch loop
+
+* `Shot:FireServer("HatchEgg", eggId, 1)` → server replies `HatchPreview | eggId | results | serial`
+  → client answers `FinishHatch` with **the serial** (not the egg id) → `HatchGranted | eggId | serial`.
+  `HatchRejected | eggId | "Move closer to the egg"` when the character is not at the egg stand
+  (also happens when another loop moves the character during the request).
+* `Rules.HatchAnimationSeconds = 3.9`; the client waits `3.9 - 1.7 = 2.2 s` before `FinishHatch`.
+  The grant is server-timed: sending `FinishHatch(serial)` 0.05 s after the preview gave the grant at
+  3.94 s, sending it at 2.23 s gave 3.93 s — so the animation cannot be cut below ~3.9 s, but the
+  script no longer waits the extra stages: grant → next `HatchEgg` immediately (~4.4 s per egg).
+* `RX.hookEvents()` hooks `Shot.OnClientEvent` once (`HatchPreview`/`HatchGranted`/`HatchRejected`
+  → `S.hookSerial`, `S.hookGrantedAt`, `S.hookReject`).
+* `RX.hatchTick` now stays at the egg: stage "go" only teleports when the character is more than
+  8 studs from `EggAnchor` (0.5 s throttle, no teleport per hatch); stage "wait" sends
+  `FinishHatch(serial)` the moment the preview arrives, counts the hatch on grant, retries after a
+  reject (re-teleports after 3 rejects in a row) and drops the wait after a 6 s timeout.
