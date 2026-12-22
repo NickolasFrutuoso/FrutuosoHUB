@@ -137,9 +137,10 @@ local S = {
     autoFeather = true,
     featherMode = "Walk",
     allowRare = false,
+    allowHighClimb = true,
     rareUntil = 0,
     delay = 0.35,
-    maxAlt = 1200,
+    maxAlt = 3600,
     cooldown = 30,
     autoFixRender = true,
     autoClimb = true,
@@ -207,7 +208,7 @@ local S = {
 local PREF_KEYS = {
     "autoCatch", "autoDeposit", "teleport", "autoMolt", "autoTraining", "autoPens",
     "autoTramp", "autoPen", "autoSell", "autoTree", "autoGift", "autoIndex", "autoClaim", "antiAfk",
-    "rarities", "autoFeather", "featherMode", "allowRare", "delay", "maxAlt", "cooldown", "autoFixRender", "autoClimb", "sellBelow",
+    "rarities", "autoFeather", "featherMode", "allowRare", "allowHighClimb", "delay", "maxAlt", "cooldown", "autoFixRender", "autoClimb", "sellBelow",
     "sellMax", "sellKeep",
 }
 
@@ -481,6 +482,17 @@ end
 -- acima disso cada stud custa stamina (e um pulo grande deixa a stamina negativa na hora).
 -- Usa a altura ANCORADA (ultimo ponto no chao / ilha) e nao a posicao atual: senao cada captura
 -- em altura aumenta o alcance e o script escala para o ceu (bichos rapidos) ate esgotar a stamina.
+RX.freeCap = function(y)
+    local M = RX.mod()
+    local cfg = M.Config
+    y = tonumber(y) or tonumber(S.anchorY) or 0
+    if cfg and cfg.FreeClimbCap then
+        local ok, v = pcall(cfg.FreeClimbCap, y)
+        if ok and type(v) == "number" and v > 0 and v < 1e8 then return v end
+    end
+    return y + 100
+end
+
 RX.reachCap = function(extra)
     local M = RX.mod()
     local cfg = M.Config
@@ -494,76 +506,105 @@ RX.reachCap = function(extra)
     return math.min(cap, tonumber(S.maxAlt) or 3000), y
 end
 
--- Proxima ilha (Rest) acima da ancora que ainda da para alcancar sem estourar a stamina.
-RX.nextHop = function()
-    local reach = RX.reachCap(200)
+-- Proxima ilha (Rest) acima da ancora: primeiro tenta um pulo de graca (dentro de
+-- FreeClimbCap(ancora)+200); se nao houver, um pulo "pago" (passa do cap e gasta stamina) vai para o
+-- TIER MAIS BAIXO acima do cap, so com stamina >= 92% e S.allowHighClimb.
+RX.hopToward = function(goalY)
+    local anchor = tonumber(S.anchorY) or 0
+    local cap = RX.freeCap(anchor)
+    local ratio = tonumber(S.staminaRatio) or 1
+    local maxY = RX.CLIMB_MAX_Y or 3100
     local ch, root = RX.character()
     local pp = root and root.Position or Vector3.zero
-    local anchor = tonumber(S.anchorY) or 0
-    local best, bestScore
+    local function hdist(e)
+        local dx, dz = e.spot.X - pp.X, e.spot.Z - pp.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+    -- (1) pulo de graca: dentro de cap+200; prefere ilha JA carregada e mais perto na horizontal
+    --     (ilha longe demais ainda nao carregou por streaming -> o personagem cai antes de pousar)
+    local best, bestSc
     for _, e in ipairs(RX.islandSpots()) do
         if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
             local y = e.spot.Y
-            if y > anchor + 25 and y <= reach then
-                local d = Vector3.new(e.spot.X - pp.X, 0, e.spot.Z - pp.Z).Magnitude
-                local score = -y + d * 0.25
-                if not bestScore or score < bestScore then best, bestScore = e, score end
+            if y > anchor + 25 and y <= maxY and y <= cap + 200 and (not goalY or y <= goalY + 60) then
+                local sc = (e.synthetic and 100000 or 0) + hdist(e)
+                if not bestSc or sc < bestSc then best, bestSc = e, sc end
             end
         end
     end
-    return best
+    if best then return best, false end
+    -- (2) pulo pago: tier mais baixo acima do cap (menor gasto); empatou no tier -> mais perto
+    if S.allowHighClimb and ratio >= 0.92 then
+        local cands = {}
+        for _, e in ipairs(RX.islandSpots()) do
+            if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
+                local y = e.spot.Y
+                if y > anchor + 25 and y <= maxY and y > cap + 200 and y <= cap + 650 and (not goalY or y <= goalY + 60) then
+                    cands[#cands + 1] = e
+                end
+            end
+        end
+        if #cands > 0 then
+            table.sort(cands, function(x, z)
+                if math.abs(x.spot.Y - z.spot.Y) > 15 then return x.spot.Y < z.spot.Y end
+                return ((x.synthetic and 100000 or 0) + hdist(x)) < ((z.synthetic and 100000 or 0) + hdist(z))
+            end)
+            return cands[1], true
+        end
+    end
+    return nil
 end
 
--- Bichos acima de ~520 studs ficam rapidos demais (corrente de vento) e o ima falha; acima
--- disso tambem comeca a custar stamina demais. Entao o alvo e limitado por altura.
-RX.TARGET_MAX_Y = 520      -- (legado) nao usado quando RX.maxTargetY() existe
-RX.HOP_MAX_Y = 340
+RX.nextHop = function()
+    return RX.hopToward(nil)
+end
 
 -- Teto de altura alcancavel de graca: FreeClimbCap(topo da ilha mais alta) + 55. As ilhas Rest vao
 -- ate o Tier 5 (~912 de Y) -> teto ~1200. Serve para (a) nao perseguir bicho alto demais (ex.: band
 -- 7+ / Cosmic em Y 6000) e (b) limitar o slider Max Height.
--- Anda a corrente de pulos (chao -> T1 -> T2 ...) usando FreeClimbCap(ancora)+200 e devolve a
--- ancora mais alta alcancavel (as ilhas Rest vao ate o Tier 5, ~915; pousar nelas recupera a
--- stamina, entao o pulo T4->T5 medido custou 0 de stamina).
-RX.topIslandY = function()
-    local M = RX.mod()
-    local cfg = M.Config
-    if not (cfg and cfg.FreeClimbCap) then return 575 end
-    local ys = {}
-    for _, e in ipairs(RX.islandSpots()) do
-        if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then ys[#ys + 1] = e.spot.Y end
-    end
-    table.sort(ys)
+RX.CLIMB_MAX_Y = 3100     -- acima disso o ThinAir (custo de stamina) explode: T9 = 80000x
+
+-- Corrente de pulos: chao -> T1 -> T2 ... usando FreeClimbCap(ancora)+650, parando em CLIMB_MAX_Y.
+-- Devolve (ancora mais alta alcancavel, reach = FreeClimbCap(ancora)+55).
+RX.chainTop = function()
+    if S._chain and os.clock() < (S._chainAt or 0) then return S._chainAnchor, S._chain end
+    local spots = RX.islandSpots()
     local anchor = 4
-    for _ = 1, 8 do
-        local ok, cap = pcall(cfg.FreeClimbCap, anchor)
-        local lim = (ok and type(cap) == "number" and cap > 0 and cap < 1e8) and (cap + 200) or (anchor + 200)
+    for _ = 1, 25 do
+        local cap = RX.freeCap(anchor)
         local nxt
-        for _, y in ipairs(ys) do
-            if y > anchor + 25 and y <= lim then nxt = y end
+        for _, e in ipairs(spots) do
+            if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
+                local y = e.spot.Y
+                if y > anchor + 25 and y <= math.min(cap + 650, RX.CLIMB_MAX_Y) then
+                    if not nxt or y < nxt then nxt = y end
+                end
+            end
         end
         if not nxt then break end
         anchor = nxt
     end
-    return anchor
+    S._chainAnchor = anchor
+    S._chain = RX.freeCap(anchor) + 55
+    S._chainAt = os.clock() + 20
+    return anchor, S._chain
+end
+
+RX.topIslandY = function()
+    local a = RX.chainTop()
+    return a
 end
 
 RX.maxTargetY = function()
     if S._maxTargetY and os.clock() < (S._maxTargetAt or 0) then return S._maxTargetY end
-    local M = RX.mod()
-    local cfg = M.Config
-    local cap = 800
-    if cfg and cfg.FreeClimbCap then
-        local ok, v = pcall(cfg.FreeClimbCap, RX.topIslandY())
-        if ok and type(v) == "number" and v > 0 and v < 1e8 then cap = v + 55 end
-    end
-    local y = math.min(cap, tonumber(S.maxAlt) or 1200)
+    local _, reach = RX.chainTop()
+    local cap = math.min(reach, RX.CLIMB_MAX_Y + 900)
+    local y = math.min(cap, tonumber(S.maxAlt) or 3600)
     S._maxTargetY = y
     S._maxTargetAt = os.clock() + 20
     return y
 end
 
--- w e "desejado" pela escolha de raridades (independente de altura/alcance)
 RX.wildWanted = function(w)
     if not w.moving then return false end
     if not RX.rarityWanted(w.r) then return false end
@@ -581,34 +622,67 @@ RX.wildAllowed = function(w, reach)
 end
 
 -- Ilhas do ceu (SurfaceType=Rest): pousar nelas recupera stamina. Ponto de pouso = maior peca "Top".
-RX.islandSpots = function()
+RX.islandSpots = function(force)
+    local now = os.clock()
+    if not force and S._spots and now < (S._spotsAt or 0) then return S._spots end
     local out = {}
+    local M = RX.mod()
+    local cfg = M.Config
     local w = workspace:FindFirstChild("GrowWingsWorld")
     local isl = w and w:FindFirstChild("Islands")
-    if not isl then return out end
     S.islandCache = S.islandCache or {}
-    for _, m in ipairs(isl:GetChildren()) do
-        if m:IsA("Model") and m:GetAttribute("SurfaceType") == "Rest" then
-            local spot = S.islandCache[m]
-            if not spot then
-                local best, bestArea = nil, -1
-                for _, d in ipairs(m:GetDescendants()) do
-                    if d:IsA("BasePart") and d.Name == "Top" then
-                        local area = d.Size.X * d.Size.Z
-                        if area > bestArea then best, bestArea = d, area end
+    local seen = {}
+    if isl then
+        for _, m in ipairs(isl:GetChildren()) do
+            if m:IsA("Model") and m:GetAttribute("SurfaceType") == "Rest" then
+                local spot = S.islandCache[m]
+                if not spot then
+                    local best, bestArea = nil, -1
+                    for _, d in ipairs(m:GetDescendants()) do
+                        if d:IsA("BasePart") and d.Name == "Top" then
+                            local area = d.Size.X * d.Size.Z
+                            if area > bestArea then best, bestArea = d, area end
+                        end
                     end
+                    if best then
+                        spot = Vector3.new(best.Position.X, best.Position.Y + best.Size.Y / 2 + 3, best.Position.Z)
+                    else
+                        local mp = m:GetPivot().Position
+                        spot = Vector3.new(mp.X, mp.Y + 14, mp.Z)
+                    end
+                    S.islandCache[m] = spot
                 end
-                if best then
-                    spot = Vector3.new(best.Position.X, best.Position.Y + best.Size.Y / 2 + 3, best.Position.Z)
-                else
-                    local mp = m:GetPivot().Position
-                    spot = Vector3.new(mp.X, mp.Y + 8, mp.Z)
-                end
-                S.islandCache[m] = spot
+                local tier = tonumber(m:GetAttribute("Tier")) or tonumber(tostring(m.Name):match("Island_T(%d+)_")) or 0
+                seen[m.Name] = true
+                out[#out + 1] = { name = m.Name, spot = spot, tier = tier }
             end
-            out[#out + 1] = { name = m.Name, spot = spot, tier = tonumber(m:GetAttribute("Tier")) or 0 }
         end
     end
+    -- Ilhas de tiers mais altos NAO ficam no workspace (streaming): a posicao sai de
+    -- Config.World.Tiers: angulo = (Angle-360) + (i-1)*360/Count, raio = R (i impar) / R2 (par),
+    -- Y = Tiers.Y + 16 (topo medido: T6 1494, T7 2214, T8 2992).
+    if cfg and cfg.World and cfg.World.Tiers then
+        for tier, t in ipairs(cfg.World.Tiers) do
+            if tier >= 6 and t.Y and t.R and t.Y <= (RX.CLIMB_MAX_Y or 3000) + 400 then
+                local cnt = math.max(1, t.Count or 1)
+                for i = 1, cnt do
+                    local nm = "Island_T" .. tier .. "_" .. i
+                    if not seen[nm] then
+                        local ang = math.rad((t.Angle or 0) - 360 + (i - 1) * (360 / cnt))
+                        local r = (i % 2 == 1) and t.R or (t.R2 or t.R)
+                        out[#out + 1] = {
+                            name = nm,
+                            tier = tier,
+                            spot = Vector3.new(r * math.cos(ang), t.Y + 45, r * math.sin(ang)),
+                            synthetic = true,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    S._spots = out
+    S._spotsAt = now + 1.5
     return out
 end
 
@@ -790,24 +864,6 @@ RX.anchorFor = function(y)
             local ok, cap = pcall(cfg.FreeClimbCap, e.spot.Y)
             if ok and type(cap) == "number" and cap + 55 >= y then
                 if not best or e.spot.Y < best.spot.Y then best = e end
-            end
-        end
-    end
-    return best
-end
-
--- Proximo pulo na direcao do objetivo (goalY): a ilha mais alta que da para alcancar agora
--- (FreeClimbCap(ancora)+200, ja validado: pousar em ilha Rest recupera a stamina) e que nao passe
--- do alvo + 60.
-RX.hopToward = function(goalY)
-    local reach = RX.reachCap(200)
-    local anchor = tonumber(S.anchorY) or 0
-    local best
-    for _, e in ipairs(RX.islandSpots()) do
-        if e.name ~= "TheRoost" and e.name ~= "ChristmasIsland" then
-            local y = e.spot.Y
-            if y > anchor + 25 and y <= reach and (not goalY or y <= goalY + 60) then
-                if not best or y > best.spot.Y then best = e end
             end
         end
     end
@@ -1061,6 +1117,9 @@ RX.catchStep = function()
     if fc == "Grounded" then S.anchorY = root.Position.Y end
     if fc == "Exhausted" then S.resting = true end
     if not S.resting and ratio < 0.15 then S.resting = true end
+    -- em altura (ThinAir) cada tp custa muito: se a stamina caiu, pousa numa ilha e recarrega
+    if not S.resting and (tonumber(S.anchorY) or 0) > 1200 and ratio < 0.45 then S.resting = true end
+    if S.resting and not S.restSince then S.restSince = now end
     if S.resting then
         S.phase = "resting"
         -- stamina positiva => pousa numa ilha do ceu (perto, mesmo tier); negativa/exhausted => ninho
@@ -1068,7 +1127,20 @@ RX.catchStep = function()
         if stamina > 0 and fc ~= "Exhausted" then
             spot = RX.restSpot()
         end
-        if spot then
+        -- em altura, se ja esta pousado numa ilha: NAO teleporta (cada tp em ThinAir custa stamina);
+        -- so espera recuperar parado.
+        if fc == "Grounded" and (tonumber(S.anchorY) or 0) > 1200 then
+            S.restPlace = "ilha"
+            spot = nil
+            if ratio >= 0.35 then
+                S.resting = false
+                S.restSince = nil
+                S.restTarget = nil
+            else
+                return
+            end
+        end
+        if S.resting and spot then
             if S.restTarget ~= spot.name then
                 S.restTarget = spot.name
                 RX.tp(spot.spot, 0)
@@ -1078,7 +1150,7 @@ RX.catchStep = function()
                 S.lastRestTp = now
             end
             S.restPlace = spot.name
-        else
+        elseif S.resting then
             S.restTarget = nil
             S.restPlace = "Nest"
             local nest = RX.nestPos()
@@ -1089,8 +1161,17 @@ RX.catchStep = function()
                 end
             end
         end
+        -- timeout: se em 12 s nao recuperou (ilha sintetica que nao existe, etc.), vai pro ninho
+        if S.resting and now - (S.restSince or now) > 12 and not spot then
+            local nest = RX.nestPos()
+            if nest and now - (S.lastNestTp or 0) > 1.5 then
+                RX.tp(nest, 4)
+                S.lastNestTp = now
+            end
+        end
         if fc == "Grounded" and ratio >= 0.35 then
             S.resting = false
+            S.restSince = nil
             S.restTarget = nil
         else
             return
@@ -1196,6 +1277,18 @@ RX.catchStep = function()
             end
             return
         end
+        -- em altura (ThinAir alto) cada teleporte custa muita stamina: limita as tentativas e para
+        -- antes de zerar a stamina (senao vira Exhausted e o servidor devolve pro ninho)
+        local ratioM = tonumber(S.staminaRatio) or 1
+        local maxTries = (tonumber(S.anchorY) or 0) > 1200 and 4 or 12
+        if ratioM < 0.4 or S.aimTries >= maxTries then
+            S.planId = nil
+            S.planGuarded = false
+            S.misses = (S.misses or 0) + 1
+            S.missUntil[id] = now + 4
+            S.busyUntil = now + 0.15
+            return
+        end
         local okp, pos = pcall(function() return m:GetPivot().Position end)
         if okp and typeof(pos) == "Vector3" then
             RX.tp(pos, -1)
@@ -1229,15 +1322,31 @@ RX.catchStep = function()
         if tgt and S.autoClimb and now >= (S.noHopUntil or 0) then
             local need = RX.anchorFor(tgt.y)
             local anchor = tonumber(S.anchorY) or 0
+            -- alvo e alcancavel de uma ilha MAIS BAIXA: desce para ela (nao fica esperando la em cima)
+            if need and anchor > need.spot.Y + 80 and fc == "Grounded" then
+                RX.tp(need.spot, 0)
+                S.hopBusy = now + 1.0
+                S.busyUntil = now + 1.0
+                S.phase = "descendo"
+                S.restPlace = need.name
+                S.message = "descendo para " .. need.name
+                return
+            end
             if need and anchor + 20 < need.spot.Y and fc == "Grounded" and ratio > 0.35 then
-                local hop = RX.hopToward(need.spot.Y)
+                local hop, paid = RX.hopToward(need.spot.Y)
                 if hop then
                     RX.tp(hop.spot, 0)
                     S.hopBusy = now + 1.2
                     S.busyUntil = now + 1.2
-                    S.phase = "subindo"
+                    S.phase = paid and "subindo (pago)" or "subindo"
                     S.restPlace = hop.name
                     S.message = "subindo para " .. hop.name
+                    return
+                end
+                -- so falta stamina para o pulo pago: espera recarregar pousado (nao desce pras penas)
+                if S.allowHighClimb and ratio < 0.92 then
+                    S.phase = "recarregando"
+                    S.busyUntil = now + 0.2
                     return
                 end
                 S.noHopUntil = now + 8
@@ -1261,14 +1370,19 @@ RX.catchStep = function()
         end
         -- ainda assim, bicho desejado visivel acima do alcance: sobe para a proxima ilha
         if S.wantAbove and S.autoClimb and ratio > 0.5 and fc == "Grounded" and now >= (S.noHopUntil or 0) then
-            local hop = RX.nextHop()
+            local hop, paid = RX.nextHop()
             if hop then
                 RX.tp(hop.spot, 0)
                 S.hopBusy = now + 1.2
                 S.busyUntil = now + 1.2
-                S.phase = "subindo"
+                S.phase = paid and "subindo (pago)" or "subindo"
                 S.restPlace = hop.name
                 S.message = "subindo para " .. hop.name
+                return
+            end
+            if S.allowHighClimb and ratio < 0.92 then
+                S.phase = "recarregando"
+                S.busyUntil = now + 0.2
                 return
             end
             -- nada acima alcancavel: nao fica subindo/descendo a toa, vai farmar pena por um tempo
@@ -1712,7 +1826,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.5.1")
+Window:SetVersion("v0.6")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1761,6 +1875,11 @@ ui.autoFeatherToggle = CatchBox:AddToggle("AutoFeather", {
     Default = S.autoFeather,
     Callback = function(v) if S._applying then return end S.autoFeather = v == true; RX.savePrefs() end,
 })
+ui.allowHighClimbToggle = CatchBox:AddToggle("AllowHighClimb", {
+    Text = "High Climb (stamina)",
+    Default = S.allowHighClimb,
+    Callback = function(v) if S._applying then return end S.allowHighClimb = v == true; RX.savePrefs() end,
+})
 ui.allowRareToggle = CatchBox:AddToggle("AllowRare", {
     Text = "Rare Pets (Cosmic+)",
     Default = S.allowRare,
@@ -1785,9 +1904,9 @@ ui.maxAltSlider = CatchBox:AddSlider("MaxHeight", {
     Text = "Max Height",
     Default = S.maxAlt,
     Min = 100,
-    Max = 1500,
+    Max = 4000,
     Rounding = 0,
-    Callback = function(v) S.maxAlt = tonumber(v) or 1200; RX.savePrefs() end,
+    Callback = function(v) S.maxAlt = tonumber(v) or 3600; S._maxTargetAt = 0; RX.savePrefs() end,
 })
 ui.coolSlider = CatchBox:AddSlider("Cooldown", {
     Text = "Cooldown",
@@ -2292,6 +2411,8 @@ RX.statusTable = function()
         featherMode = S.featherMode,
         featherDist = S.featherDist,
         allowRare = S.allowRare,
+        allowHighClimb = S.allowHighClimb,
+        climbMaxY = RX.CLIMB_MAX_Y,
         rareReadyIn = math.max(0, (S.rareUntil or 0) - os.clock()),
         featherN = S.featherN or 0,
         feathersGot = S.feathersGot or 0,
@@ -2384,7 +2505,8 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "autoDeposit" then setToggle("autoDeposit", "autoDepositToggle", v)
                     elseif k == "autoFixRender" then setToggle("autoFixRender", "fixRenderToggle", v)
                     elseif k == "autoClimb" then setToggle("autoClimb", "autoClimbToggle", v)
-                    elseif k == "maxAlt" then S.maxAlt = math.clamp(tonumber(v) or 1200, 100, 1500)
+                    elseif k == "maxAlt" then S.maxAlt = math.clamp(tonumber(v) or 3600, 100, 4000)
+                        S._maxTargetAt = 0; S._chainAt = 0
                         if ui.maxAltSlider then pcall(function() ui.maxAltSlider:SetValue(S.maxAlt) end) end
                     elseif k == "cooldown" then S.cooldown = math.clamp(tonumber(v) or 45, 10, 120)
                         if ui.coolSlider then pcall(function() ui.coolSlider:SetValue(S.cooldown) end) end
@@ -2408,6 +2530,7 @@ control.OnInvoke = function(cmd, arg)
                         if ui.sellBelowSlider then pcall(function() ui.sellBelowSlider:SetValue(S.sellBelow) end) end
                     elseif k == "autoFeather" then setToggle("autoFeather", "autoFeatherToggle", v)
                     elseif k == "allowRare" then setToggle("allowRare", "allowRareToggle", v)
+                    elseif k == "allowHighClimb" then setToggle("allowHighClimb", "allowHighClimbToggle", v)
                     elseif k == "featherMode" then
                         S.featherMode = tostring(v) == "Teleport" and "Teleport" or "Walk"
                         if ui.featherModeDropdown then pcall(function() ui.featherModeDropdown:SetValue(S.featherMode) end) end
@@ -2459,6 +2582,7 @@ setToggle("autoDeposit", "autoDepositToggle", S.autoDeposit)
 setToggle("teleport", "teleportToggle", S.teleport)
 setToggle("autoFeather", "autoFeatherToggle", S.autoFeather)
 setToggle("allowRare", "allowRareToggle", S.allowRare)
+setToggle("allowHighClimb", "allowHighClimbToggle", S.allowHighClimb)
 setToggle("autoMolt", "autoMoltToggle", S.autoMolt)
 setToggle("autoTraining", "autoTrainingToggle", S.autoTraining)
 setToggle("autoPens", "autoPensToggle", S.autoPens)
