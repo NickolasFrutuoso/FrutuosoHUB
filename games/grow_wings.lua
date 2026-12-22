@@ -766,6 +766,16 @@ RX.radarPick = function()
         end
     end
     S.radarWanted = wanted
+    -- quantos raros (>= Cosmic) existem na sky e quantos estao dentro do alcance (para o status)
+    local rTot, rIn = 0, 0
+    for _, e in ipairs(list) do
+        if RX.isRare(e.order) then
+            rTot = rTot + 1
+            if e.y <= capY then rIn = rIn + 1 end
+        end
+    end
+    S.rareSky = rTot
+    S.rareReach = rIn
     return best
 end
 
@@ -1702,7 +1712,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.5")
+Window:SetVersion("v0.5.1")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -2140,7 +2150,13 @@ RX.refreshLabels = function()
         end
     end
     if ui.fRadar then
-        ui.fRadar:SetValue(S.radarTgt and tostring(S.radarTgt) or ("— (" .. tostring(S.radarWanted or 0) .. " na sky)"))
+        if S.radarTgt then
+            ui.fRadar:SetValue(tostring(S.radarTgt))
+        elseif (S.rareSky or 0) > 0 then
+            ui.fRadar:SetValue("— (raros " .. tostring(S.rareSky) .. " · " .. tostring(S.rareReach or 0) .. " no alcance)")
+        else
+            ui.fRadar:SetValue("— (" .. tostring(S.radarWanted or 0) .. " na sky)")
+        end
     end
     if ui.fFeathers then
         ui.fFeathers:SetValue("+" .. RX.fmt(S.feathersGot or 0) .. " · " .. tostring(S.featherN or 0) .. " no chao")
@@ -2285,6 +2301,8 @@ RX.statusTable = function()
         skyEta = S.skyEta or 0,
         radarTgt = S.radarTgt,
         radarWanted = S.radarWanted or 0,
+        rareSky = S.rareSky or 0,
+        rareReach = S.rareReach or 0,
         maxTargetY = RX.maxTargetY(),
         delay = S.delay,
         sellBelow = S.sellBelow,
