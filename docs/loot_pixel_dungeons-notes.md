@@ -156,3 +156,25 @@ ignora e o CD não muda.
   responde "Finish the current run first". `HardcoreData`: XP x1.5, luck x1.25, uma vida.
 - Testado ao vivo: partySet {hardcore=true} → run medium hardcore vencida (6260 xp, 197 gold, 300/300 hp,
   30 dodges, 17 loots, 4 boons, ~200 s).
+
+## v1.2 — auto sell + navigation grid
+
+### Sell (= salvage)
+- `Inventory:FireServer("salvage", itemId)` (o cliente manda só o id: `send("salvage", id)`).
+  `Inventory` attr JSON: `{items:[{id, base, rarity, plus, ilvl, req, stats, src, cid}], ...}`.
+- `QoL.inventory()` → `{items = {...}, equipped = {slot = itemId}}` (todos os itens, inclusive os
+  equipados, aparecem em `items` → excluir o set de `equipped` antes de vender).
+- Raridades: common < uncommon < rare < epic < legendary < mythical.
+- Ordem do script: `equipBest()` (QoL.bestPlan) → se equipou algo, espera o próximo ciclo → vende
+  os NÃO equipados com raridade <= `sellRarity` (dropdown Common/Uncommon/Rare/Epic/All), 0.22 s entre
+  cada salvage. Testado: "Common" = nothing (itens comuns estavam equipados); "Uncommon" = vendeu os
+  2 uncommons sobrando (grips+0, staff+0) e manteve os 7 equipados (inclusive rings/grimoire uncommons).
+
+### Navegação (colisão)
+- `RX.lineFree(x, z, tx, tz)` testa a linha reta com `Shared.resolveMove` amostrado.
+- `RX.planPath(tx, tz)` = BFS em grade de 1.2 u pelos limites da sala (`floor.rooms[i].x0..x1/z0..z1`),
+  célula vizinha só entra se `resolveMove` do centro atual chegar no centro dela (erro < 0.42 u).
+  Custo medido: ~2–15 ms por plano (resolveMove 8.8 µs/chamada) → cache de 0.7 s.
+- `moveToward` usa a linha reta quando livre; se bloqueada segue o waypoint (4 células à frente).
+- Preso (posição não muda > 0.25 u em 0.6 s): gira 90° a direção e limpa o cache do path.
+- Dodge: escolhe o lado com mais espaço livre testando 2 passos (2.4 u) em cada lado.
