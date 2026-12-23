@@ -11,6 +11,13 @@ local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local P = Players.LocalPlayer
 
+-- Safe global environment: executors provide getgenv(); fall back to a table if missing.
+local GLOBAL_ENV
+do
+    local ok, env = pcall(function() return getgenv() end)
+    if ok and type(env) == "table" then GLOBAL_ENV = env else GLOBAL_ENV = {} end
+end
+
 --// ===================== CLEANUP OF THE PREVIOUS INSTANCE =====================
 local function unloadPrevious()
     local containers = { P:FindFirstChild("PlayerGui") }
@@ -23,7 +30,7 @@ local function unloadPrevious()
             if state.Parent then pcall(function() state:Destroy() end) end
         end
     end
-    local getter = rawget(getgenv(), "FrutuosoGetLibrary")
+    local getter = rawget(GLOBAL_ENV, "FrutuosoGetLibrary")
     if type(getter) == "function" then
         pcall(function()
             local lib = getter()
@@ -41,26 +48,37 @@ task.wait(3)
 -- o GitHub raw / copia local se o worker falhar (evita depender so do GitHub).
 local WORKER_BASE = "https://frutuoso-keys.frutuosohub.workers.dev"
 local function fetchRemoteSource(urls, minBytes)
+    local lastErr = "no source tried"
     for _, url in ipairs(urls or {}) do
-        local sep = url:find("?") and "&" or "?"
-        local okGet, fetched = pcall(function() return game:HttpGet(url .. sep .. "t=" .. os.time()) end)
-        if okGet and type(fetched) == "string" and #fetched > minBytes and not fetched:find("^404") then
-            return fetched
+        local sep = url:find("?", 1, true) and "&" or "?"
+        for attempt = 1, 2 do
+            local okGet, fetched = pcall(function() return game:HttpGet(url .. sep .. "t=" .. os.time()) end)
+            if okGet and type(fetched) == "string" and #fetched >= minBytes and not fetched:find("^404") then
+                return fetched
+            end
+            local gotBytes = (okGet and type(fetched) == "string") and #fetched or 0
+            local why = okGet and (type(fetched) == "string" and "rejected" or "not a string") or "error"
+            lastErr = url .. " (" .. tostring(gotBytes) .. " bytes, " .. why .. ")"
+            if attempt < 2 then task.wait(0.4 * attempt) end
         end
     end
-    return nil
+    return nil, lastErr
 end
 
 local LIB_URLS = {
     WORKER_BASE .. "/dl/Library.lua",
     "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Library.lua",
 }
-local librarySource = fetchRemoteSource(LIB_URLS, 10000)
+local librarySource, libFetchErr = fetchRemoteSource(LIB_URLS, 700000)
 if not librarySource and typeof(readfile) == "function" then
     local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/Library.lua") end)
-    if okRead and type(localSource) == "string" and #localSource > 1000 then librarySource = localSource end
+    if okRead and type(localSource) == "string" and #localSource >= 700000 then
+        librarySource = localSource
+    else
+        libFetchErr = tostring(libFetchErr) .. "; readfile FrutuosoHUB/Library.lua: " .. tostring((okRead and type(localSource) == "string") and (#localSource .. " bytes") or "failed")
+    end
 end
-assert(librarySource, "[Frutuoso HUB] failed to load the Library")
+assert(librarySource, "[Frutuoso HUB] failed to load the Library (last source: " .. tostring(libFetchErr) .. ")")
 local libFn, libErr = loadstring(librarySource, "=FrutuosoHUB")
 assert(libFn, "Failed to compile Frutuoso HUB: " .. tostring(libErr))
 local Library = libFn()
@@ -73,12 +91,16 @@ local UIKIT_URLS = {
     "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/UIKit.luau",
 }
 local function loadUIKit()
-    local source = fetchRemoteSource(UIKIT_URLS, 1000)
+    local source, fetchErr = fetchRemoteSource(UIKIT_URLS, 60000)
     if not source and typeof(readfile) == "function" then
         local okRead, localSource = pcall(function() return readfile("FrutuosoHUB/UIKit.luau") end)
-        if okRead and type(localSource) == "string" and #localSource > 1000 then source = localSource end
+        if okRead and type(localSource) == "string" and #localSource >= 60000 then
+            source = localSource
+        else
+            fetchErr = tostring(fetchErr) .. "; readfile FrutuosoHUB/UIKit.luau: " .. tostring((okRead and type(localSource) == "string") and (#localSource .. " bytes") or "failed")
+        end
     end
-    assert(source, "FrutuosoUIKit: could not load UIKit.luau")
+    assert(source, "FrutuosoUIKit: could not load UIKit.luau (last source: " .. tostring(fetchErr) .. ")")
     local fn, err = loadstring(source, "=FrutuosoUIKit")
     assert(fn, "FrutuosoUIKit: " .. tostring(err))
     local UIKit = fn()
@@ -90,8 +112,17 @@ local UI = UIKit.new(Library)
 local Fmt = UI.Fmt
 
 --// ===================== GAME SERVICES / MODULES =====================
-local Remotes = RS:WaitForChild("Events"):WaitForChild("Remotes")
-local Modules = RS:WaitForChild("Modules")
+local remotesFolder = RS:WaitForChild("Events", 20)
+assert(remotesFolder, "[Frutuoso HUB] Blade Odyssey: game structure changed (Events/Remotes not found)")
+remotesFolder = remotesFolder:WaitForChild("Remotes", 20)
+assert(remotesFolder, "[Frutuoso HUB] Blade Odyssey: game structure changed (Events/Remotes not found)")
+-- Proxy: Remotes.X / Remotes:FindFirstChild(...) keep the same syntax and a missing remote is nil.
+local Remotes = setmetatable({
+    FindFirstChild = function(_, n) return remotesFolder:FindFirstChild(n) end,
+    WaitForChild = function(_, n, t) return remotesFolder:WaitForChild(n, t) end,
+}, { __index = function(_, k) return remotesFolder:FindFirstChild(k) end })
+local Modules = RS:WaitForChild("Modules", 20)
+assert(Modules, "[Frutuoso HUB] Blade Odyssey: game structure changed (Modules not found)")
 local Hold
 do
     local ok, H = pcall(function() return require(Modules:WaitForChild("HoldAttack")) end)
@@ -404,7 +435,7 @@ local function ensureMotion(root)
     S.motion = {
         root = root,
         humanoid = h,
-        autoRotate = h and h.AutoRotate or true,
+        autoRotate = (h and h.AutoRotate) ~= false,
         stateMachine = h and h.EvaluateStateMachine,
         collisions = collisions,
     }
@@ -1263,7 +1294,8 @@ local function farmStep()
     -- Auto Attack e Auto Skills usam os toggles nativos do jogo (RX.nativeSkillsTick).
 end
 
-table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
+local hbErr = { n = 0, last = 0, msg = "" }
+local function heartbeatStep(dt)
     if not S.alive then return end
     -- While the game is casting a skill (e.g. Judgment Cut cutscene), never move the root or
     -- change its state; teleporting/moving during a cast leaves the character invisible and
@@ -1375,6 +1407,17 @@ table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
     -- test (b): if already glued to the destination, do not rewrite the CFrame every frame
     if S.repositionEps > 0 and (root.Position - dest).Magnitude < S.repositionEps then return end
     placeCharacter(root, dest, look)
+end
+
+table.insert(S.connections, RunService.Heartbeat:Connect(function(dt)
+    local ok, err = pcall(heartbeatStep, dt)
+    if ok then return end
+    hbErr.n += 1
+    local now = os.clock()
+    if now - hbErr.last < 5 then return end
+    hbErr.last = now
+    hbErr.msg = tostring(err):sub(1, 160)
+    print("[Frutuoso HUB] Blade Odyssey heartbeat errors: " .. hbErr.n .. " (last: " .. hbErr.msg .. ")")
 end))
 
 --// ===================== WINDOW (FRUTUOSO HUB) =====================
@@ -2903,7 +2946,7 @@ MenuBox:AddButton({
     Text = "Unload",
     Risky = true,
     Func = function()
-        local c = rawget(getgenv(), "__FrutuosoBladeControl")
+        local c = rawget(GLOBAL_ENV, "__FrutuosoBladeControl")
         if c then pcall(function() c:Invoke("Unload") end) else if Library then Library:Unload() end end
     end,
 })
@@ -2967,7 +3010,8 @@ if not Library._PointerTrackerConn then
             Library._PointersDown = (Library._PointersDown or 0) + 1
         end
     end)
-    UserInputService.InputEnded:Connect(function(Input)
+    table.insert(S.connections, Library._PointerTrackerConn)
+    table.insert(S.connections, UserInputService.InputEnded:Connect(function(Input)
         if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
             Library._PointersDown = math.max(0, (Library._PointersDown or 1) - 1)
             if Library._PendingUIScale ~= nil then
@@ -2976,7 +3020,7 @@ if not Library._PointerTrackerConn then
                 Library:SetUserScale(Pending)
             end
         end
-    end)
+    end))
 end
 
 InterfaceBox:AddSlider("UIScale", {
@@ -5276,17 +5320,19 @@ local function refreshAllLabels()
 end
 
 --// read-only debug handle for tests/tools (kit audit, UI state); not used by the script logic
-getgenv().__frutuosoBladeDebug = {
-    RX = RX,
-    kit = UI,
-    ui = ui,
-    state = S,
-    refreshAllLabels = refreshAllLabels,
-    refreshInfo = refreshInfo,
-    refreshSkills = refreshSkills,
-    refreshWeapons = refreshWeapons,
-    updateLabels = updateLabels,
-}
+if rawget(GLOBAL_ENV, "FrutuosoDev") == true then
+    GLOBAL_ENV.__frutuosoBladeDebug = {
+        RX = RX,
+        kit = UI,
+        ui = ui,
+        state = S,
+        refreshAllLabels = refreshAllLabels,
+        refreshInfo = refreshInfo,
+        refreshSkills = refreshSkills,
+        refreshWeapons = refreshWeapons,
+        updateLabels = updateLabels,
+    }
+end
 
 local function trackerTick()
     local now = os.clock()
@@ -5316,12 +5362,17 @@ stateGui.Name = "FrutuosoBladeState"
 stateGui.ResetOnSpawn = false
 stateGui.IgnoreGuiInset = true
 stateGui.DisplayOrder = 999
-stateGui.Parent = P:WaitForChild("PlayerGui")
+local guiParent = P:WaitForChild("PlayerGui")
+if typeof(gethui) == "function" then
+    local ok, hidden = pcall(gethui)
+    if ok and hidden then guiParent = hidden end
+end
+stateGui.Parent = guiParent
 
 local control = Instance.new("BindableFunction")
 control.Name = "FrutuosoBladeControl"
 control.Parent = stateGui
-getgenv().__FrutuosoBladeControl = control
+GLOBAL_ENV.__FrutuosoBladeControl = control
 
 local function unload()
     if not S.alive then return true end
@@ -5360,11 +5411,11 @@ local function unload()
         pcall(function() conn:Disconnect() end)
     end
     table.clear(S.connections)
-    if rawget(getgenv(), "__FrutuosoBladeControl") == control then
-        getgenv().__FrutuosoBladeControl = nil
+    if rawget(GLOBAL_ENV, "__FrutuosoBladeControl") == control then
+        GLOBAL_ENV.__FrutuosoBladeControl = nil
     end
-    if rawget(getgenv(), "__frutuosoBladeDebug") then
-        getgenv().__frutuosoBladeDebug = nil
+    if rawget(GLOBAL_ENV, "__frutuosoBladeDebug") then
+        GLOBAL_ENV.__frutuosoBladeDebug = nil
     end
     if stateGui then pcall(function() stateGui:Destroy() end) end
     pcall(function() RunService:UnbindFromRenderStep("FrutuosoBladeVisFix") end)
