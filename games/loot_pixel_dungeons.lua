@@ -1665,7 +1665,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v1.3")
+Window:SetVersion("v1.4")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
