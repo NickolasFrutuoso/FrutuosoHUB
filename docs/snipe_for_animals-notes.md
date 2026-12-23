@@ -128,7 +128,7 @@ Como o novo Auto Snipe funciona:
   Last catch, Income, Message; tiles: Cash, Range, Pets.
 - Testes ao vivo: 45 s → 12 tiros, 7 abates (7 pets), 3 recusas; antes 16 tiros / 8 abates / 8 recusas.
 
-## Testes ao vivo (cliente Real, NoliarHXH, 21/12/2026)
+## Testes ao vivo (cliente Real, conta de teste, 21/12/2026)
 
 - Carregamento via `loadstring` e via Dispatcher real (`/dl/Dispatcher.lua`) → `control=true`, janela
   `FrutuosoHUB` com 7 abas, sem `loopErr`.

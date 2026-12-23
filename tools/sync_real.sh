@@ -10,7 +10,7 @@
 set -e
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-BASE="${REAL_WORKSPACE:-/c/Users/Frutuoso/AppData/Local/Real/workspace}"
+BASE="${REAL_WORKSPACE:-$HOME/AppData/Local/Real/workspace}"
 DEST="$BASE/FrutuosoHUB"
 
 mkdir -p "$DEST/games"

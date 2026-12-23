@@ -15,7 +15,7 @@ Biblioteca de interface em arquivo único (base para todos os nossos scripts), c
 | `Example.lua` | Script de exemplo (Home, Automation, Quests, Shop, Teleport, Crafting, Settings, Discord) |
 | `Loader.lua` | Loader + sistema de keys (tela "Frutuoso | Loader") |
 | `Dispatcher.lua` | Intermediário: lê o PlaceId e executa o script do jogo certo (ou mostra o aviso de jogo não suportado) |
-| `keys.json` | Lista remota de keys válidas lida pelo Loader |
+| `keys.json` | Legado (fica vazio); a validação é feita pelo servidor (`/api/key/validate`) |
 | `LICENSE` | MIT (Obsidian + Frutuoso) |
 
 ## Documentação
@@ -138,7 +138,7 @@ ThemeManager:ApplyToTab(UISettings)
 
 ## Loader / sistema de keys (`Loader.lua` + `Dispatcher.lua`)
 
-Fluxo completo: o player executa o Loader → cola a key → `Load script` (ou ENTER) → o Loader valida a key no worker do site (`CONFIG.KeyApiUrl`, se preenchido) e no `keys.json` (fallback/premium), baixa e executa o **`Dispatcher.lua`** (intermediário) e fecha.
+Fluxo completo: o player executa o Loader → cola a key → `Load script` (ou ENTER) → o Loader valida a key no worker do site (`CONFIG.KeyApiUrl`), baixa e executa o **`Dispatcher.lua`** (intermediário) e fecha.
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/Loader.lua"))()
@@ -167,19 +167,12 @@ O BLADE ODYSSEY já está mapeado para `games/blade_odyssey.lua` (basta subir o 
 - Console: tecla **F2** (log da checagem de key e erros).
 - `Get a key` copia `BRAND.KeyLink` = `https://frutuoso-hub.pages.dev/key` (a página de key do site); `Hide` mascara o campo; `Delete` limpa a key salva (`FrutuosoLoader/key.txt`).
 - Validação da key (`CONFIG.KeyApiUrl` em `Loader.lua`):
-  - se preenchido (`https://<worker>/api/key/validate`), o Loader chama
+  - a validação é feita pelo servidor (`/api/key/validate`): o Loader chama
     `GET <KeyApiUrl>?key=FRUTUOSO-...` e aceita quando `{ "valid": true }`
     (é o worker de keys em `FrutuosoSite/worker/`, que emite keys de 12 h);
-  - se o worker não existir/estiver vazio, disser `valid: false` ou estiver fora do ar,
-    o Loader cai no fallback `keys.json` (lista estática, ex.: `FRUTU-TEST-0001`,
-    keys premium);
-  - só mostra "Could not reach the key server" quando worker e `keys.json` falham
-    por rede/servidor; key rejeitada pelos dois mostra "Invalid key".
-- Keys válidas ficam em `keys.json` (fallback/lista estática):
-
-```json
-{ "keys": ["FRUTU-TEST-0001", { "key": "FRUTU-YYYY-YYYY", "expires": 1790000000 }] }
-```
+  - `keys.json` é legado e fica vazio (`{"keys": []}`);
+  - "Could not reach the key server" aparece quando o servidor não responde
+    por rede/servidor; key rejeitada mostra "Invalid key".
 
 ## Observações
 

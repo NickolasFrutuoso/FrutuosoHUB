@@ -4,7 +4,6 @@ Tudo que foi aprendido criando e mantendo o `games/blade_odyssey.lua` (e os scri
 Loader/Dispatcher): arquitetura, padrões, APIs do jogo, armadilhas e checklist de teste.
 
 > Arquivo irmão: [`LIBRARY_GUIDE.md`](LIBRARY_GUIDE.md) — API completa da Library.
-> Ciclo operacional: [`WORKFLOW.md`](WORKFLOW.md).
 
 ---
 
@@ -12,13 +11,13 @@ Loader/Dispatcher): arquitetura, padrões, APIs do jogo, armadilhas e checklist 
 
 | Arquivo | Papel |
 |---|---|
-| `Loader.lua` | Tela de login/key (valida `keys.json` no GitHub), intro, abre o Dispatcher |
+| `Loader.lua` | Tela de login/key (valida a key no servidor, `/api/key/validate`), intro, abre o Dispatcher |
 | `Dispatcher.lua` | Lê o `PlaceId`, baixa e executa o script em `games/`, ou mostra "Script temporarily unavailable" |
 | `Library.lua` | UI Library (gerada — nunca editar à mão; ver `docs/LIBRARY_GUIDE.md`) |
 | `Example.lua` | Script de exemplo completo (Home, Automation, Quests, Shop, Teleport, Crafting, Settings, Discord) |
 | `games/<jogo>.lua` | Script do jogo (ex.: `blade_odyssey.lua`), carregado pelo Dispatcher |
-| `docs/` | Guias, workflow e specs (`docs/superpowers/specs/2026-12-20-key-system-design.md` com "Ajustes 1–N") |
-| `tools/sync_real.sh` | Copia Loader/Dispatcher/Library/Example e `games/*.lua` para `%LOCALAPPDATA%/Real/workspace/FrutuosoHUB/` |
+| `docs/` | Guias e notas de desenvolvimento (as specs de design ficam no repositório privado) |
+| `tools/sync_real.sh` | Copia Loader/Dispatcher/Library/Example e `games/*.lua` para o workspace do executor (`${REAL_WORKSPACE:-$HOME/AppData/Local/Real/workspace}/FrutuosoHUB/`) |
 
 Fluxo: **editar no repo → `bash tools/sync_real.sh` → compile check (`loadstring`) →
 `live_reload` → testar headless (`FrutuosoBladeControl`) → commit/push + spec**.
@@ -296,12 +295,12 @@ nunca lançam erro (pcall dentro); `Configure` espelha no widget com `silent`.
 5. Checar `gethui().FrutuosoHUB` para textos/labels novos e `vision_analyze` num
    screenshot (`PrintWindow` via ctypes) quando mexer em layout.
 6. `mcp__real__get_console_output { severity: "errors", since: ... }` sem erros novos.
-7. Atualizar `docs/superpowers/specs/...md` ("Ajustes N"), skill
+7. Atualizar a spec de design (no repositório privado, "Ajustes N"), skill
    `roblox:frutuoso-game-script-dev` (se aprendeu algo novo) e, quando for achado do
    jogo, `mcp__real__remember_game`.
 8. Commit + push (`git -c user.name=... commit`, `GIT_TERMINAL_PROMPT=0 git push`).
 
-## 9. Ferramentas (Real MCP) mais usadas
+## 9. Ferramentas do executor (MCP) mais usadas
 
 `eval` / `execute_file` (Luau no cliente), `live_reload` (recarrega script em loop),
 `script_grep` + `build_script_index` / `get_script_content` / `search_scripts` (código do

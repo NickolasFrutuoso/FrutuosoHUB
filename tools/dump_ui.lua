@@ -1,4 +1,4 @@
--- Dump da árvore de UI (mesmo formato para comparar Loader vs OUROBOROS)
+-- Dump da árvore de UI (formato padronizado para comparar telas)
 return function(sgName, outPath, rootRef)
   local function hex(c)
     if typeof(c) ~= "Color3" then return "?" end
