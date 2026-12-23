@@ -106,3 +106,53 @@ ignora e o CD não muda.
   no centro da próxima sala, não "andar para baixo".
 - `IK._press("dash")` sem source não dispara nada (listeners filtram `sources.touch`).
 - `getgc(true)` trava o cliente no Real — usar `filtergc("table", {Keys = {...}}, true)`.
+
+## v1.1 — dodge, kite, loot, boons, traps, hardcore
+
+### Loot (Fx "drop")
+- `Remotes.Fx.OnClientEvent("drop", {id, kind, x, z, fromX, fromZ, rarity, base, ...})`;
+  `"pickup"` com `{id}` remove. `kind`: `chest` (bau do boss), `item`, `tome`, `gold`, `heal`.
+- Raio de coleta do cliente (`u917.PICK_REACH`): gold 3.4, chest 1.4, item 1.5, tome 1.5. Não há remote de
+  pick: o servidor coleta sozinho quando a posição chega no raio.
+- O bau do boss cai no ponto onde ele morreu (`x=0,z=-247` no golem_arena) e some no `pickup`; os itens
+  (staff/spellweave...) e o gold (43 x6) caem em volta. O script guarda os drops e vai até cada um antes
+  de avançar (fase "loot").
+- Se o jogador já estiver em cima do ponto (ex.: passando pro "exit"), o pickup vem na hora.
+
+### Cartas (boons — `Remotes.Momentum`)
+- Server → cliente: `Momentum.OnClientEvent("boon", {offer, choices, seconds, moment})` com
+  `moment` = "room" | "miniboss" | "vault"; `choices[i] = {id, name, text}`.
+- Escolha: `Momentum:FireServer("boon", index, offer)` (index 1..3 em `choices`, `offer` é o número do
+  evento). O servidor responde `"boonTaken"` e o picker do cliente fecha sozinho.
+- Definições em `MomentumData.BOONS` (17): quick (cd), keen (crit), thunderclap (crit shock), frost,
+  purse (gold), magnet, rally (kill heal), fleet, stone, vigor, mend, tailwind, wingbeat, rod, fireproof,
+  snowstride, grounded. O script pontua por `id` (POWER > SPEED/LOOT > defesa) e pega a melhor.
+
+### Armadilhas (kind "traps")
+- `room.room.spikes = {{X, Y}, ...}` relativo ao centro da sala (`Shared.floor.rooms[i].cx/cz`);
+  mundo = (cx + X, cz + Y). No `spike_run` são duas colunas (±4.17) em 8 linhas de z.
+- O server manda `Fx("spike", {x, z})` a cada disparo (~0.8 s, ciclo de ~6.5 s): é o aviso de onde o
+  espinho subiu. O script desvia com repulsão (raio 3.2) ao andar nas salas de armadilha.
+
+### Dodge / distância
+- `Shared.ENEMIES[kind]`: `attackRange, windup, damage, cooldown, recover, ai, keepAway, arrowSpeed,
+  hitRange, lungeRange, boss, minion, ...`. Summoners: tomb_caller→sand_skitter, rime_caller→ice_wisp,
+  squall_caller→storm_kite, cinder_caller→ember_imp (ai="summoner", summonCount 2, maxMinions 4).
+- Bosses: golem (attackRange 3, waveRange 18, waveTell 1.3, waveEvery 8, boulder 14), frost_lich
+  (attackRange 9, ring), forge_titan (3.6), scorpion (lungeRange 7), ignaros (flight/slam/pounce...).
+- Telelétricos: atributos do inimigo `Windup=true` / `Anim="windup"` (tempo = `def.windup`); o cliente
+  desenha o aviso. `Fx("warn", {x, z, r, t})` = área no chão que vai estourar (usado pelas skills do boss).
+  `Fx("safeZone", ...)` também existe.
+- Script: `RX.danger` lê warns + windups (dá um dodge por windup, janela dos últimos 0.45 s), sai
+  perpendicular + para longe (`resolveMove` sonda o lado livre) e dá dash se tiver carga; fase "dodge".
+- Kite: `kiteRange` (slider 0..10, default 5) → quando o alvo está mais perto que isso, anda para trás
+  (fase "kiting") atirando; se a parede impede, desliza lateral; se ficar preso 1.2 s, para e atira.
+- Prioridade de alvo: boss (-8), summoner (-5), minions (+3) sobre "mais perto".
+
+### Hardcore
+- `Hub:InvokeServer("partySet", {hardcore = true})` liga/desliga (o `Party` ganha `"hardcore":true`);
+  `PixelDungeon.Hardcore == true` durante a run. `partyCreate` também aceita `hardcore`.
+- Só vale antes de `partyStart` ("Already starting" depois); trocar dungeon/dificuldade no meio da run
+  responde "Finish the current run first". `HardcoreData`: XP x1.5, luck x1.25, uma vida.
+- Testado ao vivo: partySet {hardcore=true} → run medium hardcore vencida (6260 xp, 197 gold, 300/300 hp,
+  30 dodges, 17 loots, 4 boons, ~200 s).

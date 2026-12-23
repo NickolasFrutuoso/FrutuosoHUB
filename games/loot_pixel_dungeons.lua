@@ -131,6 +131,12 @@ local S = {
     autoSkills = false,
     autoFinisher = false,
     autoAdvance = false,
+    autoDodge = true,
+    autoLoot = true,
+    autoBoon = true,
+    autoTraps = true,
+    hardcore = false,
+    kiteRange = 5,
     dungeon = "desert",
     difficulty = "easy",
     -- Rewards
@@ -163,6 +169,8 @@ local S = {
     gearNote = "—",
     statNote = "—",
     skillName = "—",
+    boonNote = "—",
+    lootNote = "—",
     bagCount = 0,
     power = 0,
     -- jobs
@@ -174,6 +182,26 @@ local S = {
     equipAt = 0,
     statAt = 0,
     advanceAt = 0,
+    -- runtime (drops / warns / boon / dodge)
+    drops = {},
+    warns = {},
+    boon = nil,
+    dodgeUntil = 0,
+    dodgeX = 1,
+    dodgeZ = 0,
+    dodgeSide = 1,
+    dodgeEnd = 0,
+    wind = {},
+    dodged = {},
+    pinnedAt = 0,
+    lootTarget = "—",
+    dodgeCount = 0,
+    lootCount = 0,
+    boonCount = 0,
+    spikes = {},
+    spikeKey = "",
+    hooked = false,
+    conns = {},
     -- internals
     _applying = false,
     M = {},
@@ -183,6 +211,7 @@ local S = {
 
 local PREF_KEYS = {
     "autoRun", "autoCombat", "autoSkills", "autoFinisher", "autoAdvance",
+    "autoDodge", "autoLoot", "autoBoon", "autoTraps", "hardcore", "kiteRange",
     "dungeon", "difficulty", "autoDaily", "autoEquip", "antiAfk", "autoStats",
     "statName",
 }
@@ -467,6 +496,88 @@ RX.dash = function()
     return ok
 end
 
+-- spike cells of the current room (room.room.spikes are relative to room cx/cz)
+RX.roomSpikes = function()
+    local info = RX.info()
+    local key = tostring(info.runName) .. ":" .. tostring(info.index)
+    if S.spikeKey == key then return S.spikes end
+    S.spikeKey = key
+    S.spikes = {}
+    local f = RX.floor()
+    if f and type(f.rooms) == "table" then
+        local r = f.rooms[info.index] or f.rooms[tostring(info.index)]
+        local room = r and r.room
+        if type(room) == "table" and type(room.spikes) == "table" then
+            local cx, cz = tonumber(r.cx) or 0, tonumber(r.cz) or 0
+            for _, sp in ipairs(room.spikes) do
+                local sx = tonumber(sp.X or sp[1]) or 0
+                local sz = tonumber(sp.Y or sp[2]) or 0
+                S.spikes[#S.spikes + 1] = { x = cx + sx, z = cz + sz }
+            end
+        end
+    end
+    return S.spikes
+end
+
+-- steer the world direction (ux, uz) away from spike cells
+RX.avoidSpikes = function(x, z, ux, uz)
+    if not S.autoTraps then return ux, uz end
+    local spikes = RX.roomSpikes()
+    if #spikes == 0 then return ux, uz end
+    local px, pz = ux, uz
+    for _, sp in ipairs(spikes) do
+        local dx, dz = x - sp.x, z - sp.z
+        local d2 = dx * dx + dz * dz
+        if d2 < 10.24 then
+            local d = math.sqrt(d2)
+            local w = (3.2 - d) * 1.1
+            px = px + (dx / (d + 0.01)) * w
+            pz = pz + (dz / (d + 0.01)) * w
+        end
+    end
+    local l = math.sqrt(px * px + pz * pz)
+    if l < 0.01 then return ux, uz end
+    return px / l, pz / l
+end
+
+RX.setDir = function(dx, dz)
+    local ik = RX.ik()
+    if ik and type(ik._press) == "function" then
+        local sx, sy = RX.joyFor(dx, dz)
+        pcall(function() ik.touchMove = Vector2.new(sx, sy) end)
+        return true
+    end
+    return false
+end
+
+RX.moveAway = function(ex, ez, dt, useDash)
+    local x, z = RX.pos()
+    local dx, dz = x - ex, z - ez
+    local dist = math.sqrt(dx * dx + dz * dz)
+    if dist < 0.01 then return true end
+    local ux, uz = dx / dist, dz / dist
+    ux, uz = RX.avoidSpikes(x, z, ux, uz)
+    -- wall behind me? slide sideways instead of pushing into it
+    if RX.probeFree(x, z, ux * 1.2, uz * 1.2) < 0.5 then
+        local px, pz = -uz, ux
+        local f1 = RX.probeFree(x, z, px * 1.2, pz * 1.2)
+        local f2 = RX.probeFree(x, z, -px * 1.2, -pz * 1.2)
+        if f1 > 0.5 or f2 > 0.5 then
+            local sg = f1 >= f2 and 1 or -1
+            ux, uz = px * sg, pz * sg
+        else
+            RX.stopMove()
+            S.pinnedAt = os.clock()
+            return true
+        end
+    end
+    if RX.setDir(ux, uz) then
+        if useDash and dist < 3 then RX.dash() end
+        return false
+    end
+    return false
+end
+
 RX.moveToward = function(tx, tz, dt, useDash)
     local x, z = RX.pos()
     local dx, dz = tx - x, tz - z
@@ -476,6 +587,7 @@ RX.moveToward = function(tx, tz, dt, useDash)
         return true
     end
     local ux, uz = dx / dist, dz / dist
+    ux, uz = RX.avoidSpikes(x, z, ux, uz)
     local ik = RX.ik()
     if ik and type(ik._press) == "function" then
         local sx, sy = RX.joyFor(ux, uz)
@@ -543,6 +655,197 @@ RX.skillsCast = function(target, x, z, dist, now)
     end
 end
 
+--// ===================== DROPS / WARNS / BOONS / DODGE =====================
+-- Fx "drop" carries the floor loot: {id, kind, x, z, rarity, base, ...}
+-- kind: "chest" (boss chest, reach 1.4), "item", "tome", "gold", "heal".
+-- Fx "pickup" removes it. Fx "warn" = ground telegraph {x, z, r, t}.
+-- Remotes.Momentum "boon" = the 3 cards offer {offer, choices, moment}.
+RX.lootReach = { chest = 1.0, item = 1.25, tome = 1.25, gold = 2.6, heal = 1.5 }
+
+RX.enemyDef = function(kind)
+    local shared = RX.module("Shared")
+    local defs = shared and shared.ENEMIES or nil
+    local e = defs and defs[kind] or nil
+    return type(e) == "table" and e or nil
+end
+
+RX.enemyScore = function(def)
+    if not def then return 0 end
+    if def.boss then return -8 end
+    if def.ai == "summoner" then return -5 end
+    if def.minion then return 3 end
+    return 0
+end
+
+RX.hookEvents = function()
+    if S.hooked then return end
+    local fx = RX.moduleChild("Remotes", "Fx")
+    local mom = RX.moduleChild("Remotes", "Momentum")
+    if not (fx and mom) then return end
+    S.hooked = true
+    pcall(function()
+        table.insert(S.conns, fx.OnClientEvent:Connect(function(action, data)
+            if type(data) ~= "table" then return end
+            if action == "drop" then
+                local id = tostring(data.id or "")
+                if id ~= "" then
+                    S.drops[id] = {
+                        id = id, kind = tostring(data.kind or ""),
+                        x = tonumber(data.x) or 0,
+                        z = tonumber(data.z) or 0,
+                        amount = tonumber(data.amount) or 0,
+                        at = os.clock(),
+                    }
+                end
+            elseif action == "pickup" then
+                local pid = tostring(data.id or "")
+                if S.drops[pid] then S.lootCount = S.lootCount + 1 end
+                S.drops[pid] = nil
+            elseif action == "warn" then
+                S.warns[#S.warns + 1] = {
+                    x = tonumber(data.x) or 0, z = tonumber(data.z) or 0,
+                    r = tonumber(data.r) or 3, t = tonumber(data.t) or 1,
+                    at = os.clock(),
+                }
+                if #S.warns > 24 then table.remove(S.warns, 1) end
+            end
+        end))
+    end)
+    pcall(function()
+        table.insert(S.conns, mom.OnClientEvent:Connect(function(action, data)
+            if action == "boon" and type(data) == "table" then
+                S.boon = { offer = data.offer, choices = data.choices or {},
+                    moment = tostring(data.moment or ""), at = os.clock() }
+                if S.autoBoon then pcall(RX.pickBoon) end
+            elseif action == "boonTaken" then
+                S.boon = nil
+            end
+        end))
+    end)
+end
+
+RX.BOON_SCORE = { quick = 10, keen = 9, thunderclap = 8, rally = 7, frost = 7,
+    purse = 6, magnet = 5, fleet = 5, stone = 4, vigor = 4, mend = 4,
+    tailwind = 3, wingbeat = 3, rod = 3, fireproof = 1, snowstride = 1,
+    grounded = 1 }
+
+RX.pickBoon = function()
+    local b = S.boon
+    if not b then return false end
+    local choices = b.choices
+    if type(choices) ~= "table" or #choices == 0 then return false end
+    local best, bs = 1, -1
+    for i, c in ipairs(choices) do
+        local id = tostring(type(c) == "table" and (c.id or c.name) or c)
+        local sc = RX.BOON_SCORE[id:lower()] or 2
+        if sc > bs then bs, best = sc, i end
+    end
+    local pick = choices[best]
+    local cname = type(pick) == "table" and tostring(pick.name or pick.id)
+        or tostring(best)
+    RX.fire("Momentum", "boon", best, b.offer)
+    S.boon = nil
+    S.boonCount = (S.boonCount or 0) + 1
+    S.boonNote = cname .. " (" .. tostring(b.moment) .. ")"
+    return true
+end
+
+RX.lootPick = function(x, z, radius)
+    local best, bd = nil, radius or 22
+    local now = os.clock()
+    for id, d in pairs(S.drops) do
+        if now - d.at > 28 then
+            S.drops[id] = nil
+        else
+            local dx, dz = d.x - x, d.z - z
+            local dist = math.sqrt(dx * dx + dz * dz)
+            if dist < bd then best, bd = d, dist end
+        end
+    end
+    return best, bd
+end
+
+RX.probeFree = function(x, z, dx, dz)
+    local ok, nx, nz = pcall(function()
+        return RX.stepMove(dx, dz, x, z, RX.module("Shared"))
+    end)
+    if not ok then return 0 end
+    return math.sqrt((nx - x) ^ 2 + (nz - z) ^ 2)
+end
+
+-- returns dodge dir x, z, isDanger
+RX.pruneWarns = function(now)
+    for i = #S.warns, 1, -1 do
+        local w = S.warns[i]
+        if now - w.at > w.t + 0.25 then table.remove(S.warns, i) end
+    end
+end
+
+RX.danger = function(x, z, list, now)
+    if S.dodgeUntil > now then
+        return S.dodgeX, S.dodgeZ, true, true
+    end
+    local wx, wz, wr = nil, nil, 0
+    for i = #S.warns, 1, -1 do
+        local w = S.warns[i]
+        if now - w.at > w.t + 0.25 then
+            table.remove(S.warns, i)
+        else
+            local dx, dz = x - w.x, z - w.z
+            local d = math.sqrt(dx * dx + dz * dz)
+            if d < w.r + 1.0 then
+                local margin = (w.r + 1.0) - d
+                if margin > wr then wr, wx, wz = margin, dx, dz end
+            end
+        end
+    end
+    if wx then
+        local d = math.sqrt(wx * wx + wz * wz)
+        if d < 0.05 then return S.dodgeX, S.dodgeZ, true end
+        return wx / d, wz / d, true
+    end
+    if now - (S.dodgeEnd or 0) < 0.22 then
+        return nil, nil, false
+    end
+    local windTbl = S.wind
+    for _, e in ipairs(list) do
+        local def = RX.enemyDef(e.kind)
+        local key = e.inst.Name
+        local wind = e.inst:GetAttribute("Windup") == true
+            or tostring(e.inst:GetAttribute("Anim")) == "windup"
+        if wind and not windTbl[key] then
+            windTbl[key] = now
+        elseif not wind then
+            windTbl[key] = nil
+            if S.dodged[key] then S.dodged[key] = nil end
+        end
+        if wind and def and windTbl[key] and not S.dodged[key] then
+            local ar = tonumber(def.attackRange) or 2
+            local windDur = tonumber(def.windup) or 0.6
+            local remain = windDur - (now - windTbl[key])
+            local dx, dz = x - e.x, z - e.z
+            local d = math.sqrt(dx * dx + dz * dz)
+            -- strike lands when the windup ends: sidestep in the last 0.45 s
+            if d <= ar + 1.2 and remain <= 0.45 then
+                local px, pz = -dz, dx
+                local l = math.sqrt(px * px + pz * pz)
+                if l < 0.05 then px, pz, l = 1, 0, 1 end
+                px, pz = px / l, pz / l
+                local ax, az = dx / math.max(d, 0.01), dz / math.max(d, 0.01)
+                local f1 = RX.probeFree(x, z, px + ax * 0.6, pz + az * 0.6)
+                local f2 = RX.probeFree(x, z, -px + ax * 0.6, -pz + az * 0.6)
+                local sign = f1 >= f2 and 1 or -1
+                local mx, mz = (px * sign + ax * 0.6), (pz * sign + az * 0.6)
+                local ml = math.sqrt(mx * mx + mz * mz)
+                S.dodgeEnd = now + 0.34
+                S.dodged[key] = true
+                return mx / ml, mz / ml, true
+            end
+        end
+    end
+    return nil, nil, false
+end
+
 RX.combatTick = function()
     local info = RX.info()
     S.zone = info.zone
@@ -577,6 +880,9 @@ RX.combatTick = function()
         S.phase = "not in run"
         S.enemies = 0
         S.target = "—"
+        if next(S.drops) then table.clear(S.drops) end
+        if #S.warns > 0 then table.clear(S.warns) end
+        S.boon = nil
         return
     end
     if info.lobby then
@@ -586,10 +892,31 @@ RX.combatTick = function()
         RX.stopMove()
         return
     end
+    local x, z = RX.pos()
+    RX.hookEvents()
     local list = RX.enemies(info.runName)
     S.enemies = #list
     if #list == 0 then
         S.target = "—"
+        if next(S.wind) then table.clear(S.wind) end
+        if next(S.dodged) then table.clear(S.dodged) end
+        S.pinnedAt = 0
+        RX.pruneWarns(now)
+        if S.autoLoot then
+            local d, dd = RX.lootPick(x, z, 24)
+            if d then
+                local reach = RX.lootReach[d.kind] or 1.4
+                S.lootNote = d.kind .. " " .. tostring(math.floor(dd * 10) / 10)
+                if dd <= reach + 0.2 then
+                    S.drops[d.id] = nil
+                else
+                    S.phase = "loot"
+                    S.lootTarget = d.kind
+                    RX.moveToward(d.x, d.z, 0.16, dd > 6)
+                    return
+                end
+            end
+        end
         if S.autoAdvance then
             local nxt = RX.nextRoom(info.index)
             local tx, tz = nil, nil
@@ -609,25 +936,56 @@ RX.combatTick = function()
         RX.stopMove()
         return
     end
-    local x, z = RX.pos()
-    local best, bd = nil, math.huge
+    -- target: boss/summoner first, minions last, nearest tie-break
+    local best, bd, bscore = nil, math.huge, math.huge
     for _, e in ipairs(list) do
-        local dx, dz = e.x - x, e.z - z
-        local d = math.sqrt(dx * dx + dz * dz)
-        if d < bd then
-            best = e
-            bd = d
+        local edx, edz = e.x - x, e.z - z
+        local d = math.sqrt(edx * edx + edz * edz)
+        local sc = d + RX.enemyScore(RX.enemyDef(e.kind))
+        if sc < bscore then
+            best, bd, bscore = e, d, sc
         end
     end
     if not best then return end
     S.target = best.kind
+    -- dodge: ground warns (Fx "warn") or an enemy winding up close to me
+    local range, cooldown = RX.attackInfo()
+    if S.autoDodge then
+        local ddx, ddz, danger, keep = RX.danger(x, z, list, now)
+        if danger then
+            S.phase = "dodge"
+            S.dodgeX, S.dodgeZ = ddx, ddz
+            if not keep then
+                S.dodgeUntil = now + 0.34
+                S.dodgeCount = S.dodgeCount + 1
+            end
+            RX.setDir(ddx, ddz)
+            if (tonumber(P:GetAttribute("DashCharges")) or 0) > 0 then
+                RX.dash()
+            end
+            if bd <= range - 0.3 and now >= S.nextAttack then
+                S.nextAttack = now + cooldown * 1.06 + 0.03
+                RX.fire("Attack", (best.x - x) / math.max(bd, 0.001),
+                    (best.z - z) / math.max(bd, 0.001), x, z)
+            end
+            if S.autoSkills then RX.skillsCast(best, x, z, bd, now) end
+            return
+        end
+    end
     local ux, uz = (best.x - x) / math.max(bd, 0.001),
         (best.z - z) / math.max(bd, 0.001)
-    local range, cooldown = RX.attackInfo()
+    local kite = tonumber(S.kiteRange) or 0
     if S.autoCombat then
         if bd > range - 0.6 then
             S.phase = "chasing"
             RX.moveToward(best.x, best.z, 0.16, true)
+        elseif kite > 0 and bd < kite and now - (S.pinnedAt or 0) > 1.2 then
+            S.phase = "kiting"
+            RX.moveAway(best.x, best.z, 0.16, true)
+            if now >= S.nextAttack then
+                S.nextAttack = now + cooldown * 1.06 + 0.03
+                RX.fire("Attack", ux, uz, x, z)
+            end
         else
             S.phase = "attacking"
             RX.stopMove()
@@ -675,21 +1033,25 @@ RX.runTick = function()
                 dungeon = tostring(S.dungeon),
                 difficulty = tostring(S.difficulty),
                 public = false,
+                hardcore = S.hardcore == true,
             })
         end)
         S.runNote = "party " .. tostring(ok and res)
         return
     end
-    if party.dungeon ~= S.dungeon or party.difficulty ~= S.difficulty then
+    local hc = S.hardcore == true
+    if party.dungeon ~= S.dungeon or party.difficulty ~= S.difficulty
+        or (party.hardcore == true) ~= hc then
         S.runAt = now
         pcall(function()
             return hub:InvokeServer("partySet", {
                 dungeon = tostring(S.dungeon),
                 difficulty = tostring(S.difficulty),
                 public = false,
+                hardcore = hc,
             })
         end)
-        S.runNote = "party set"
+        S.runNote = "party set" .. (hc and " hc" or "")
         return
     end
     if not party.startsAt then
@@ -804,7 +1166,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v1.0")
+Window:SetVersion("v1.1")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -899,6 +1261,15 @@ ui.autoRunToggle = FarmBox:AddToggle("AutoRun", {
         RX.savePrefs()
     end,
 })
+ui.hardcoreToggle = FarmBox:AddToggle("Hardcore", {
+    Text = "Hardcore",
+    Default = S.hardcore,
+    Callback = function(v)
+        if S._applying then return end
+        S.hardcore = v == true
+        RX.savePrefs()
+    end,
+})
 
 UI.ButtonRow(FarmBox, {
     { Text = "Start Run", Func = function()
@@ -955,6 +1326,36 @@ ui.autoAdvanceToggle = CombatBox:AddToggle("AutoAdvance", {
         RX.savePrefs()
     end,
 })
+ui.autoDodgeToggle = CombatBox:AddToggle("AutoDodge", {
+    Text = "Auto Dodge",
+    Default = S.autoDodge,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoDodge = v == true
+        RX.savePrefs()
+    end,
+})
+ui.kiteSlider = CombatBox:AddSlider("KiteRange", {
+    Text = "Keep Distance (0 = off)",
+    Default = S.kiteRange,
+    Min = 0,
+    Max = 10,
+    Rounding = 0,
+    Callback = function(v)
+        if S._applying then return end
+        S.kiteRange = math.clamp(tonumber(v) or 0, 0, 10)
+        RX.savePrefs()
+    end,
+})
+ui.autoTrapsToggle = CombatBox:AddToggle("AutoTraps", {
+    Text = "Avoid Traps",
+    Default = S.autoTraps,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoTraps = v == true
+        RX.savePrefs()
+    end,
+})
 
 local FarmStatus = UI:StatusBox(FarmTab, "Right", "Status", "activity")
 ui.fTiles = UI.Tiles(FarmStatus, {
@@ -987,6 +1388,24 @@ ui.autoDailyToggle = RewardsBox:AddToggle("AutoDaily", {
         RX.savePrefs()
     end,
 })
+ui.autoLootToggle = RewardsBox:AddToggle("AutoLoot", {
+    Text = "Auto Loot",
+    Default = S.autoLoot,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoLoot = v == true
+        RX.savePrefs()
+    end,
+})
+ui.autoBoonToggle = RewardsBox:AddToggle("AutoBoon", {
+    Text = "Auto Boon Card",
+    Default = S.autoBoon,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoBoon = v == true
+        RX.savePrefs()
+    end,
+})
 UI.ButtonRow(RewardsBox, {
     { Text = "Claim Daily", Func = function()
         S.dailyAt = 0
@@ -995,7 +1414,9 @@ UI.ButtonRow(RewardsBox, {
     end },
 })
 local RewardsStatus = UI:StatusBox(RewardsTab, "Right", "Status", "activity")
-ui.rDaily = UI.Row(RewardsStatus, { Label = "Daily", Value = "—",
+ui.rDaily = UI.Row(RewardsStatus, { Label = "Daily", Value = "—" })
+ui.rBoon = UI.Row(RewardsStatus, { Label = "Boon", Value = "—" })
+ui.rLoot = UI.Row(RewardsStatus, { Label = "Loot", Value = "—",
     Last = true })
 
 --// --------------------- GEAR TAB ---------------------
@@ -1139,6 +1560,17 @@ RX.applyUI = function()
             ui.autoFinisherToggle:SetValue(S.autoFinisher) end
         if ui.autoAdvanceToggle then
             ui.autoAdvanceToggle:SetValue(S.autoAdvance) end
+        if ui.autoDodgeToggle then
+            ui.autoDodgeToggle:SetValue(S.autoDodge) end
+        if ui.autoTrapsToggle then
+            ui.autoTrapsToggle:SetValue(S.autoTraps) end
+        if ui.autoLootToggle then
+            ui.autoLootToggle:SetValue(S.autoLoot) end
+        if ui.autoBoonToggle then
+            ui.autoBoonToggle:SetValue(S.autoBoon) end
+        if ui.hardcoreToggle then
+            ui.hardcoreToggle:SetValue(S.hardcore) end
+        if ui.kiteSlider then ui.kiteSlider:SetValue(S.kiteRange) end
         if ui.autoDailyToggle then ui.autoDailyToggle:SetValue(S.autoDaily) end
         if ui.autoEquipToggle then
             ui.autoEquipToggle:SetValue(S.autoEquip) end
@@ -1166,7 +1598,9 @@ RX.refreshLabels = function()
         local tone = "Neutral"
         local ph = S.phase
         if ph == "attacking" or ph == "chasing" then tone = "Success" end
-        if ph == "advance" or ph == "exit" then tone = "Warning" end
+        if ph == "advance" or ph == "exit" or ph == "dodge" then
+            tone = "Warning" end
+        if ph == "loot" then tone = "Success" end
         if ph == "lobby" or ph == "not in run" then tone = "Muted" end
         ui.fPhase:SetValue(ph, tone)
     end
@@ -1184,6 +1618,11 @@ RX.refreshLabels = function()
         ui.fMessage:SetValue(S.message ~= "" and S.message or "—")
     end
     if ui.rDaily then ui.rDaily:SetValue(tostring(S.dailyNote)) end
+    if ui.rBoon then
+        local bn = S.boonNote
+        if S.boon then bn = "pick..." end
+        ui.rBoon:SetValue(tostring(bn)) end
+    if ui.rLoot then ui.rLoot:SetValue(tostring(S.lootNote)) end
     if ui.gPower then
         ui.gPower:SetValue(RX.fmt(tonumber(P:GetAttribute("Power")) or 0))
     end
@@ -1213,6 +1652,11 @@ local function unload()
     if not S.alive then return true end
     S.alive = false
     pcall(RX.stopMove)
+    pcall(function()
+        for _, c in ipairs(S.conns or {}) do
+            pcall(function() c:Disconnect() end)
+        end
+    end)
     pcall(function() UI:Destroy() end)
     if rawget(getgenv(), "__FrutuosoLootPixelControl") == control then
         getgenv().__FrutuosoLootPixelControl = nil
@@ -1235,6 +1679,22 @@ RX.statusTable = function()
         autoSkills = S.autoSkills,
         autoFinisher = S.autoFinisher,
         autoAdvance = S.autoAdvance,
+        autoDodge = S.autoDodge,
+        autoLoot = S.autoLoot,
+        autoBoon = S.autoBoon,
+        autoTraps = S.autoTraps,
+        hardcore = S.hardcore,
+        kiteRange = S.kiteRange,
+        boonNote = S.boonNote,
+        lootNote = S.lootNote,
+        dodgeCount = S.dodgeCount,
+        lootCount = S.lootCount,
+        boonCount = S.boonCount,
+        dropCount = (function()
+            local n = 0
+            for _ in pairs(S.drops) do n = n + 1 end
+            return n
+        end)(),
         dungeon = S.dungeon,
         difficulty = S.difficulty,
         autoDaily = S.autoDaily,
@@ -1302,6 +1762,13 @@ control.OnInvoke = function(cmd, arg)
                 elseif k == "autoSkills" then S.autoSkills = v == true
                 elseif k == "autoFinisher" then S.autoFinisher = v == true
                 elseif k == "autoAdvance" then S.autoAdvance = v == true
+                elseif k == "autoDodge" then S.autoDodge = v == true
+                elseif k == "autoLoot" then S.autoLoot = v == true
+                elseif k == "autoBoon" then S.autoBoon = v == true
+                elseif k == "autoTraps" then S.autoTraps = v == true
+                elseif k == "hardcore" then S.hardcore = v == true
+                elseif k == "kiteRange" then
+                    S.kiteRange = math.clamp(tonumber(v) or 0, 0, 10)
                 elseif k == "dungeon" then S.dungeon = tostring(v)
                 elseif k == "difficulty" then
                     local d = tostring(v)
