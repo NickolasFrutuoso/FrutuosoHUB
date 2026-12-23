@@ -1686,6 +1686,15 @@ type IconModule = {
 
 local FetchIcons = false
 local Icons: IconModule | nil = nil
+local IconAliases = {
+    ["arrow-up-circle"] = "circle-arrow-up",
+    ["bar-chart-3"] = "chart-column",
+    ["arrow-down-circle"] = "circle-arrow-down",
+    ["alert-circle"] = "circle-alert",
+    ["alert-triangle"] = "triangle-alert",
+    ["check-circle"] = "circle-check",
+    ["x-circle"] = "circle-x",
+}
 
 function Library:GetIcon(IconName: string): Icon?
     if not FetchIcons or not Icons then
@@ -1693,7 +1702,19 @@ function Library:GetIcon(IconName: string): Icon?
     end
 
     local Success, Icon = pcall(Icons.GetAsset, IconName)
-    return if Success then Icon else nil
+    if Success and Icon then
+        return Icon
+    end
+
+    local Alias = IconAliases[IconName]
+    if Alias then
+        local AliasSuccess, AliasIcon = pcall(Icons.GetAsset, Alias)
+        if AliasSuccess and AliasIcon then
+            return AliasIcon
+        end
+    end
+
+    return nil
 end
 
 function Library:GetCustomIcon(IconName: string): any
@@ -2131,24 +2152,39 @@ function Library:SetIconModule(module: IconModule)
     SettingsIcon = Library:GetIcon("settings")
 end
 
-local OnlineFetchIcons, OnlineIcons = pcall(function()
-    return (loadstring(
-        game:HttpGet("https://raw.githubusercontent.com/notpoiu/Molto/refs/heads/main/source.lua")
-    ) :: () -> IconModule)()
-end)
-do
-    if OnlineFetchIcons and OnlineIcons then
-        OnlineIcons.SetProvider("lucide")
-        Library:SetIconModule(OnlineIcons)
-    else
-        OnlineFetchIcons, OnlineIcons = pcall(function()
-            return (loadstring(
-                game:HttpGet("https://raw.githubusercontent.com/notpoiu/lucide-roblox-direct/refs/heads/main/source.lua")
-            ) :: () -> IconModule)()
-        end)
+local IconURLs = {
+    "https://raw.githubusercontent.com/NickolasFrutuoso/FrutuosoHUB/main/icons.lua",
+    "https://raw.githubusercontent.com/notpoiu/lucide-roblox-direct/04f2bbae632268b1c165b4e477340b1566606958/source.lua",
+}
 
-        if OnlineFetchIcons and OnlineIcons then
-            Library:SetIconModule(OnlineIcons)
+local function FetchIconModule(URL: string): IconModule?
+    local Success, Fetched = pcall(function()
+        return game:HttpGet(URL .. "?t=" .. os.time())
+    end)
+
+    if not Success or type(Fetched) ~= "string" or #Fetched < 1000 then
+        return nil
+    end
+
+    local Loaded, Result = pcall(function()
+        return (loadstring(Fetched) :: () -> any)()
+    end)
+
+    if Loaded and type(Result) == "table" and type(Result.GetAsset) == "function" then
+        return Result
+    end
+
+    return nil
+end
+
+for _, URL in IconURLs do
+    local Module = FetchIconModule(URL)
+    if Module then
+        if type(Module.SetProvider) == "function" then
+            pcall(Module.SetProvider, "lucide")
+        end
+        if pcall(Library.SetIconModule, Library, Module) then
+            break
         end
     end
 end
