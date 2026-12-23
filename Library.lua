@@ -19605,9 +19605,9 @@ local function FrutuosoDecorateWindow(W)
                 }):Play()
             end
             if Icon then
-                TweenService:Create(Icon, Library.TweenInfo, {
+                pcall(TweenIcon, Icon, {
                     ImageColor3 = Active and PILL_ACTIVE_ICON or PAINT_MUTED,
-                }):Play()
+                })
             end
         end
 
@@ -19634,11 +19634,11 @@ local function FrutuosoDecorateWindow(W)
                 })
             end
             if Icon then
-                Library:AddToRegistry(Icon, {
+                Library:AddToRegistry(Icon, IconProperties(Icon.ClassName, {
                     ImageColor3 = function()
                         return Btn:GetAttribute("FrutuosoPillActive") and PILL_ACTIVE_ICON or PAINT_MUTED
                     end,
-                })
+                }))
             end
         end
 
