@@ -19057,7 +19057,7 @@ local function FrutuosoDecorateWindow(W)
             Info = { Invite = Info }
         end
         Info = if typeof(Info) == "table" then Info else {}
-        local Invite = tostring(Info.Invite or W.DiscordInvite or "discord.gg/SPzDNe39p8")
+        local Invite = tostring(Info.Invite or W.DiscordInvite or "discord.gg/GdpHRnqG8p")
         local Website = tostring(Info.Website or "https://frutuoso-hub.pages.dev/")
         local Title = tostring(Info.Title or "Frutuoso")
         W.DiscordInvite = Invite

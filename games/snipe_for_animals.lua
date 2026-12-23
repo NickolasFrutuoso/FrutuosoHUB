@@ -1037,14 +1037,14 @@ Window:AddHomeTab({
     GameName = "Snipe For Animals",
     Creator = "Marde Studios",
     Links = {
-        { Title = "Community", Url = "discord.gg/SPzDNe39p8", Icon = "message-circle" },
+        { Title = "Community", Url = "discord.gg/GdpHRnqG8p", Icon = "message-circle" },
         { Title = "Website", Url = "https://frutuoso-hub.pages.dev/", Icon = "globe" },
     },
 })
 
 Window:AddDiscordTab({
     Title = "Frutuoso",
-    Invite = "discord.gg/SPzDNe39p8",
+    Invite = "discord.gg/GdpHRnqG8p",
     Website = "https://frutuoso-hub.pages.dev/",
     Description = "Updates, support and new releases all land in the server first.",
 })

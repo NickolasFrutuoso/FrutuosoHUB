@@ -1489,14 +1489,14 @@ Window:AddHomeTab({
     GameName = "BLAST Through Buildings!",
     Creator = "Houston Games",
     Links = {
-        { Title = "Community", Url = "discord.gg/SPzDNe39p8", Icon = "message-circle" },
+        { Title = "Community", Url = "discord.gg/GdpHRnqG8p", Icon = "message-circle" },
         { Title = "Website", Url = "https://frutuoso-hub.pages.dev/", Icon = "globe" },
     },
 })
 
 Window:AddDiscordTab({
     Title = "Frutuoso",
-    Invite = "discord.gg/SPzDNe39p8",
+    Invite = "discord.gg/GdpHRnqG8p",
     Website = "https://frutuoso-hub.pages.dev/",
     Description = "Updates, support and new releases all land in the server first.",
 })
@@ -1976,7 +1976,7 @@ UI.ButtonRow(ConfigBox, {
     end },
     { Text = "Discord", Func = function()
         if type(setclipboard) == "function" then
-            pcall(setclipboard, "https://discord.gg/SPzDNe39p8")
+            pcall(setclipboard, "https://discord.gg/GdpHRnqG8p")
         end
         RX.notify("discord copied")
     end },
