@@ -178,3 +178,39 @@ ignora e o CD não muda.
 - `moveToward` usa a linha reta quando livre; se bloqueada segue o waypoint (4 células à frente).
 - Preso (posição não muda > 0.25 u em 0.6 s): gira 90° a direção e limpa o cache do path.
 - Dodge: escolhe o lado com mais espaço livre testando 2 passos (2.4 u) em cada lado.
+
+## v1.3 — sell multi + when full, shield mob (flank), drift/climb floors
+
+### Auto sell
+- Dropdown "Sell Rarity" virou MULTI (Common / Uncommon / Rare / Epic / All; `Multi = true`, valor = map `{Common=true,...}`).
+  `RX.sellWanted(rarity)` compara o nome da raridade do item; "All" vende qualquer não-equipado.
+- Toggle "Sell When Full": só roda quando `#inv.items >= BagSize` (attr do player; 36 no início, cresce com
+  BagRows; teto `ItemData.MAX_BAG = 84`). Se o bag enche e nada casa com as raridades → vende qualquer sobra
+  ("sold N (bag full)"). Continua equipando o melhor antes e nunca vende item equipado.
+
+### Mob de escudo (Sandstone Shieldbearer)
+- `CombatData.ENEMIES.sand_shieldbearer`: `ai="shield"`, `frontBlock=0.85` (85% do dano bloqueado de frente),
+  `turn=2.2 rad/s`, `radius=0.6`, `hitRange=2.2`, `attackRange=1.9`, `speed=2.5`, `maxHealth=78`, `damage=9`.
+- Aparece via `CombatData.SUBS.desert.soldier = {{"sand_shieldbearer", 0.16, 2}, {"scarab_charger", 0.16, 2}}`
+  (substitui "soldier" nas ondas com 16% de chance, até 2 por onda).
+- Facing do inimigo = atributos `FX`,`FZ` do folder em `PixelDungeon.Entities`.
+- `combatTick`: se `bdef.frontBlock > 0` ou `bdef.ai == "shield"` → fase `flank`: orbita para
+  `inimigo - facing * orb` (orb = clamp(dist, raio+1.5, raio+3.0)); quando `dot(player-enemy, facing) < 0`
+  (atrás) → `backstab` (para e atira). Como 8.2 u/s >> 2.2 rad/s * orb, o bot fica atrás. Skills continuam.
+  O kite (kiteRange) é ignorado nesse mob (senão ficaria de frente e levaria bloqueio).
+
+### Piso "drift"/"climb" (mapas diferentes)
+- Salas deslocadas em x e pontes em L: `bridge.segs` (v/h), `bridge.pads` (cantos), `bridge.rect` (bbox),
+  `bridge.xs` (x da porta na sala), `floor.shape = "drift" | "climb"`, `floor.forks[i] = {from, rooms={a,b}, to}`.
+- `RX.bridgePoints(b)` = pads (cantos) + ponta do último seg (`z0 - 1.2`), e o avanço segue
+  `S.route` (índice `S.routeI`, avança quando chega a 1.8 u) até o centro da próxima sala.
+- `RX.planPath`: grade 1.0 u (limite 110x110), bounds = sala atual + sala do alvo + pontes adjacentes
+  (`rect`) + posição do player ±4; 4-vizinhos; célula vizinha válida se `Shared.resolveMove` chega nela
+  (erro < 0.35*step).
+- **Armadilha real do piso**: o servidor só aceita posições dentro da sala ativa; salas vizinhas na mesma
+  linha (drift/climb) ficam com piso andável no cliente, e se o player entrar nelas (dodge/kite) o servidor
+  começa a rejeitar tudo → preso num bolsão. Corrigido com `RX.inRoom` + `RX.dirSafe` (setDir puxa para o
+  centro da sala quando o próximo passo sai dos limites com margem 0.9) e clamp do alvo em `moveToward`
+  fora de `advance/exit`.
+- Testado ao vivo (drift, hard): 1 → 2 → 3 pelas pontes em L, fases flank/backstab no shieldbearer,
+  `loopErr` nil. (Dois runs anteriores ficaram presos justamente por terem entrado na sala vizinha.)

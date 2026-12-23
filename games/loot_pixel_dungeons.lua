@@ -136,7 +136,8 @@ local S = {
     autoBoon = true,
     autoTraps = true,
     autoSell = false,
-    sellRarity = "Common",
+    sellRarities = { Common = true },
+    sellWhenFull = false,
     hardcore = false,
     kiteRange = 5,
     dungeon = "desert",
@@ -220,7 +221,7 @@ local S = {
 local PREF_KEYS = {
     "autoRun", "autoCombat", "autoSkills", "autoFinisher", "autoAdvance",
     "autoDodge", "autoLoot", "autoBoon", "autoTraps", "autoSell",
-    "sellRarity", "hardcore", "kiteRange",
+    "sellRarities", "sellWhenFull", "hardcore", "kiteRange",
     "dungeon", "difficulty", "autoDaily", "autoEquip", "antiAfk", "autoStats",
     "statName",
 }
@@ -453,6 +454,59 @@ RX.roomTarget = function(idx)
     return tonumber(r.cx), tonumber(r.cz)
 end
 
+-- door/doorway bridge that leaves the current room (drift layouts put the
+-- doors on the sides, not only on the south/north axis centre)
+RX.nextBridge = function(idx)
+    local f = RX.floor()
+    if not f or type(f.bridges) ~= "table" then return nil end
+    local x, z = RX.pos()
+    local best, bd = nil, math.huge
+    for _, b in ipairs(f.bridges) do
+        if type(b) == "table" and b.south == idx and b.north then
+            local bx = tonumber(b.x) or 0
+            local bz = tonumber(b.jz) or 0
+            if not tonumber(b.jz) and type(b.rect) == "table" then
+                bz = ((tonumber(b.rect.z0) or 0) + (tonumber(b.rect.z1) or 0)) / 2
+            end
+            local d = math.abs(bx - x) + math.abs(bz - z)
+            if d < bd then
+                best, bd = { x = bx, z = bz, north = b.north, b = b }, d
+            end
+        end
+    end
+    return best
+end
+
+-- waypoints along a bridge: pad corners first (L-shaped bridges), then the
+-- far end of the last segment (the entrance of the next room)
+RX.bridgePoints = function(b)
+    local pts = {}
+    if type(b) ~= "table" then return pts end
+    if type(b.pads) == "table" then
+        for _, pd in ipairs(b.pads) do
+            if type(pd) == "table" and tonumber(pd.x) and tonumber(pd.z) then
+                pts[#pts + 1] = { x = tonumber(pd.x), z = tonumber(pd.z) }
+            end
+        end
+    end
+    if #pts == 0 then
+        local x = tonumber(b.xs) or tonumber(b.x) or 0
+        local z = tonumber(b.zB) or tonumber(b.jz)
+        if z then pts[1] = { x = x, z = z } end
+    end
+    local segs = b.segs
+    local last = type(segs) == "table" and segs[#segs] or nil
+    if type(last) == "table" and tonumber(last.z0) and tonumber(last.x0) then
+        local lx = (tonumber(last.x0) + tonumber(last.x1)) / 2
+        if tostring(last.dir) == "v" then
+            pts[#pts + 1] = { x = lx, z = tonumber(last.z0) - 1.2 }
+        else
+            pts[#pts + 1] = { x = lx, z = (tonumber(last.z0) + tonumber(last.z1)) / 2 }
+        end
+    end
+    return pts
+end
+
 RX.roomKind = function(idx)
     local f = RX.floor()
     if not f or type(f.rooms) ~= "table" then return "" end
@@ -549,7 +603,36 @@ RX.avoidSpikes = function(x, z, ux, uz)
     return px / l, pz / l
 end
 
+-- keep combat movement inside the current room: the server only accepts
+-- positions inside the active room, so drifting into a neighbour room's
+-- rectangle (drift/climb layouts share a row) freezes the player.
+RX.inRoom = function(x, z, margin)
+    local info = RX.info()
+    local f = RX.floor()
+    local r = f and type(f.rooms) == "table" and f.rooms[info.index]
+    if type(r) ~= "table" or not tonumber(r.x0) then return true end
+    local m = margin or 0.9
+    return x >= (r.x0 + m) and x <= (r.x1 - m)
+        and z >= (r.z0 + m) and z <= (r.z1 - m)
+end
+
+RX.dirSafe = function(x, z, ux, uz)
+    if ux == 0 and uz == 0 then return ux, uz end
+    if RX.inRoom(x + ux * 1.8, z + uz * 1.8, 0.9) then return ux, uz end
+    local info = RX.info()
+    local f = RX.floor()
+    local r = f and type(f.rooms) == "table" and f.rooms[info.index]
+    if type(r) ~= "table" or not tonumber(r.x0) then return ux, uz end
+    local dx = (tonumber(r.cx) or ((r.x0 + r.x1) / 2)) - x
+    local dz = (tonumber(r.cz) or ((r.z0 + r.z1) / 2)) - z
+    local l = math.sqrt(dx * dx + dz * dz)
+    if l < 0.3 then return 0, 0 end
+    return dx / l, dz / l
+end
+
 RX.setDir = function(dx, dz)
+    local sx0, sz0 = RX.pos()
+    dx, dz = RX.dirSafe(sx0, sz0, dx, dz)
     local ik = RX.ik()
     if ik and type(ik._press) == "function" then
         local sx, sy = RX.joyFor(dx, dz)
@@ -627,10 +710,40 @@ RX.planPath = function(tx, tz)
         x0, x1 = tonumber(r.x0) or x0, tonumber(r.x1) or x1
         z0, z1 = tonumber(r.z0) or z0, tonumber(r.z1) or z1
     end
-    local step = 1.2
+    -- drift layouts: the goal may be in another room / through a side door
+    local function grow(ax0, ax1, az0, az1)
+        if tonumber(ax0) and tonumber(ax1) and tonumber(az0) and tonumber(az1) then
+            x0 = math.min(x0, ax0 - 1)
+            x1 = math.max(x1, ax1 + 1)
+            z0 = math.min(z0, az0 - 1)
+            z1 = math.max(z1, az1 + 1)
+        end
+    end
+    local px0, pz0 = RX.pos()
+    grow(px0 - 4, px0 + 4, pz0 - 4, pz0 + 4)
+    if f then
+        if type(f.rooms) == "table" then
+            for _, rr in ipairs(f.rooms) do
+                if type(rr) == "table" and tx >= (rr.x0 or 99) - 1
+                    and tx <= (rr.x1 or -99) + 1 and tz >= (rr.z0 or 99) - 1
+                    and tz <= (rr.z1 or -99) + 1 then
+                    grow(rr.x0, rr.x1, rr.z0, rr.z1)
+                end
+            end
+        end
+        if type(f.bridges) == "table" then
+            for _, b in ipairs(f.bridges) do
+                if type(b) == "table" and type(b.rect) == "table"
+                    and (b.south == info.index or b.north == info.index) then
+                    grow(b.rect.x0, b.rect.x1, b.rect.z0, b.rect.z1)
+                end
+            end
+        end
+    end
+    local step = 1.0
     local nx = math.floor((x1 - x0) / step) + 1
     local nz = math.floor((z1 - z0) / step) + 1
-    if nx < 2 or nz < 2 or nx > 120 or nz > 120 then return nil end
+    if nx < 2 or nz < 2 or nx > 110 or nz > 110 then return nil end
     local function cellOf(px, pz)
         local cx = math.floor((px - x0) / step + 0.5)
         local cz = math.floor((pz - z0) / step + 0.5)
@@ -692,6 +805,16 @@ end
 
 RX.moveToward = function(tx, tz, dt, useDash)
     local x, z = RX.pos()
+    if S.phase ~= "advance" and S.phase ~= "exit" then
+        local info2 = RX.info()
+        local f2 = RX.floor()
+        local r2 = f2 and type(f2.rooms) == "table" and f2.rooms[info2.index]
+        if type(r2) == "table" and tonumber(r2.x0) then
+            local m2 = 0.9
+            tx = math.clamp(tx, r2.x0 + m2, r2.x1 - m2)
+            tz = math.clamp(tz, r2.z0 + m2, r2.z1 - m2)
+        end
+    end
     local dx, dz = tx - x, tz - z
     local dist = math.sqrt(dx * dx + dz * dz)
     if dist < 0.35 then
@@ -1008,6 +1131,13 @@ RX.combatTick = function()
     S.room = info.room
     S.roomIndex = info.index
     S.roomCount = info.roomCount
+    local rk = tostring(info.index) .. ":" .. tostring(S.room)
+    if S.routeRoom ~= rk then
+        S.routeRoom = rk
+        S.route = nil
+        S.routeKey = nil
+        S.routeI = nil
+    end
     S.wave = info.wave
     S.waveCount = info.waveCount
     S.hp = tonumber(P:GetAttribute("HP")) or 0
@@ -1073,12 +1203,36 @@ RX.combatTick = function()
             end
         end
         if S.autoAdvance then
-            local nxt = RX.nextRoom(info.index)
+            local nb = RX.nextBridge(info.index)
+            local nxt = nb and nb.north or RX.nextRoom(info.index)
             local tx, tz = nil, nil
             if nxt then tx, tz = RX.roomTarget(nxt) end
             if tx then
                 S.phase = "advance"
                 S.nextRoom = nxt
+                if nb then
+                    local key = tostring(info.index) .. ">" .. tostring(nxt)
+                    if S.routeKey ~= key or not S.route then
+                        S.routeKey = key
+                        S.route = RX.bridgePoints(nb.b)
+                        S.routeI = 1
+                    end
+                    local x, z = RX.pos()
+                    local i = S.routeI or 1
+                    while i <= #S.route do
+                        local pt = S.route[i]
+                        local dd = math.sqrt((pt.x - x) ^ 2 + (pt.z - z) ^ 2)
+                        if dd <= 1.8 then
+                            i = i + 1
+                        else
+                            break
+                        end
+                    end
+                    S.routeI = i
+                    if i <= #S.route then
+                        tx, tz = S.route[i].x, S.route[i].z
+                    end
+                end
                 RX.moveToward(tx, tz, 0.16, true)
             else
                 S.phase = "exit"
@@ -1126,6 +1280,42 @@ RX.combatTick = function()
             if S.autoSkills then RX.skillsCast(best, x, z, bd, now) end
             return
         end
+    end
+    -- shield mobs (sand_shieldbearer: ai="shield", frontBlock=0.85, turn=2.2):
+    -- hits from the front are mostly blocked, so orbit behind the shield and
+    -- shoot from the back. Our 8.2 u/s orbit out-turns the mob.
+    local bdef = RX.enemyDef(best.kind)
+    if bdef and ((tonumber(bdef.frontBlock) or 0) > 0
+        or bdef.ai == "shield") then
+        local fx = tonumber(best.inst:GetAttribute("FX")) or 0
+        local fz = tonumber(best.inst:GetAttribute("FZ")) or 0
+        local fl = math.sqrt(fx * fx + fz * fz)
+        local behind = -1
+        if fl > 0.05 then
+            behind = ((x - best.x) * fx + (z - best.z) * fz) / fl
+        end
+        local brad = tonumber(bdef.radius) or 0.5
+        local orb = math.clamp(bd, brad + 1.5, brad + 3.0)
+        local ok = fl > 0.05
+        if behind > -0.1 then
+            S.phase = "flank"
+            if ok then
+                RX.moveToward(best.x - (fx / fl) * orb,
+                    best.z - (fz / fl) * orb, 0.16, bd > 9)
+            else
+                RX.moveToward(best.x, best.z, 0.16, bd > 9)
+            end
+        else
+            S.phase = "backstab"
+            RX.stopMove()
+        end
+        if behind < 0 and bd <= range - 0.3 and now >= S.nextAttack then
+            S.nextAttack = now + cooldown * 1.06 + 0.03
+            RX.fire("Attack", (best.x - x) / math.max(bd, 0.001),
+                (best.z - z) / math.max(bd, 0.001), x, z)
+        end
+        if S.autoSkills then RX.skillsCast(best, x, z, bd, now) end
+        return
     end
     local ux, uz = (best.x - x) / math.max(bd, 0.001),
         (best.z - z) / math.max(bd, 0.001)
@@ -1286,10 +1476,40 @@ RX.RARITY = { common = 1, uncommon = 2, rare = 3, epic = 4, legendary = 5,
     mythical = 6 }
 RX.SELL_LABELS = { "Common", "Uncommon", "Rare", "Epic", "All" }
 
-RX.sellMaxRank = function()
-    local label = tostring(S.sellRarity or "Common"):lower()
-    if label == "all" then return 99 end
-    return RX.RARITY[label] or 1
+RX.sellWanted = function(rarityName)
+    local set = S.sellRarities
+    if type(set) ~= "table" then return false end
+    if set.All or set.all then return true end
+    local label = tostring(rarityName or "common"):lower()
+    for k, v in pairs(set) do
+        if v and tostring(k):lower() == label then return true end
+    end
+    return false
+end
+
+RX.sellLabel = function()
+    local set = S.sellRarities
+    if type(set) ~= "table" then return "—" end
+    local parts = {}
+    for _, label in ipairs(RX.SELL_LABELS) do
+        if set[label] then parts[#parts + 1] = label end
+    end
+    if #parts == 0 then return "—" end
+    return table.concat(parts, "+")
+end
+
+RX.bagInfo = function()
+    local qol = RX.module("QoL")
+    local inv = nil
+    if qol and qol.inventory then
+        local ok, r = pcall(qol.inventory)
+        if ok and type(r) == "table" then inv = r end
+    end
+    local cap = tonumber(P:GetAttribute("BagSize"))
+        or (RX.module("ItemData") and tonumber(RX.module("ItemData").INVENTORY_SIZE))
+        or 36
+    local n = inv and type(inv.items) == "table" and #inv.items or 0
+    return inv, n, cap
 end
 
 RX.equippedIds = function(inv)
@@ -1303,25 +1523,19 @@ RX.equippedIds = function(inv)
     return set
 end
 
-RX.sellSalvage = function()
-    local qol = RX.module("QoL")
-    if not (qol and qol.inventory) then
-        S.sellNote = "no QoL"
-        return 0
-    end
-    local ok, inv = pcall(qol.inventory)
-    if not ok or type(inv) ~= "table" then
+RX.sellSalvage = function(forceAll)
+    local inv, nItems, cap = RX.bagInfo()
+    if not inv then
         S.sellNote = "no bag"
         return 0
     end
     local eq = RX.equippedIds(inv)
-    local maxR = RX.sellMaxRank()
     local n = 0
     for _, it in ipairs(inv.items or {}) do
         local id = tostring(it.id or "")
         if id ~= "" and not eq[id] and not it.fav and not it.locked then
-            local rank = RX.RARITY[tostring(it.rarity or "common"):lower()] or 1
-            if rank <= maxR then
+            local rarity = tostring(it.rarity or "common"):lower()
+            if forceAll or RX.sellWanted(rarity) then
                 RX.fire("Inventory", "salvage", it.id)
                 n = n + 1
                 task.wait(0.22)
@@ -1330,17 +1544,25 @@ RX.sellSalvage = function()
     end
     if n > 0 then
         S.sellCount = (S.sellCount or 0) + n
-        S.sellNote = "sold " .. tostring(n) .. " " .. tostring(S.sellRarity):lower()
+        S.sellNote = "sold " .. tostring(n)
+            .. (forceAll and " (bag full)" or (" " .. RX.sellLabel()))
     else
         S.sellNote = "nothing to sell"
     end
+    S.bagCount = nItems - n
     return n
 end
 
 RX.sellTick = function()
-    if not S.autoSell then return end
+    if not (S.autoSell or S.sellWhenFull) then return end
     local now = os.clock()
     if now - (S.sellAt or 0) < 1.8 or S.selling then return end
+    local inv, nItems, cap = RX.bagInfo()
+    local full = inv ~= nil and nItems >= cap
+    if S.sellWhenFull and not full and not S.autoSell then
+        S.sellNote = "bag " .. tostring(nItems) .. "/" .. tostring(cap)
+        return
+    end
     S.sellAt = now
     -- always equip the best first, then sell what is left
     local okE, eqN = pcall(RX.equipBest)
@@ -1350,7 +1572,13 @@ RX.sellTick = function()
     end
     S.selling = true
     task.spawn(function()
-        local okS, errS = pcall(RX.sellSalvage)
+        local okS, errS = pcall(function()
+            local n = RX.sellSalvage(false)
+            if n == 0 and full then
+                -- bag still full and nothing matched the rarities: sell any spare
+                RX.sellSalvage(true)
+            end
+        end)
         if not okS then S.sellNote = "err " .. tostring(errS):sub(1, 30) end
         S.selling = false
     end)
@@ -1400,7 +1628,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v1.2")
+Window:SetVersion("v1.3")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1676,14 +1904,28 @@ ui.autoSellToggle = GearBox:AddToggle("AutoSell", {
 })
 ui.sellRarityDropdown = GearBox:AddDropdown("SellRarity", {
     Text = "Sell Rarity",
-    Default = S.sellRarity,
+    Default = { "Common" },
     Values = RX.SELL_LABELS,
-    Multi = false,
+    Multi = true,
     Callback = function(v)
         if S._applying then return end
-        local val = v
-        if type(val) == "table" then val = next(val) end
-        if type(val) == "string" then S.sellRarity = val end
+        S.sellRarities = {}
+        if type(v) == "table" then
+            for name, on in pairs(v) do
+                if on then S.sellRarities[tostring(name)] = true end
+            end
+        elseif type(v) == "string" then
+            S.sellRarities[v] = true
+        end
+        RX.savePrefs()
+    end,
+})
+ui.sellFullToggle = GearBox:AddToggle("SellWhenFull", {
+    Text = "Sell When Full",
+    Default = S.sellWhenFull,
+    Callback = function(v)
+        if S._applying then return end
+        S.sellWhenFull = v == true
         RX.savePrefs()
     end,
 })
@@ -1838,7 +2080,9 @@ RX.applyUI = function()
         if ui.autoSellToggle then
             ui.autoSellToggle:SetValue(S.autoSell) end
         if ui.sellRarityDropdown then
-            ui.sellRarityDropdown:SetValue(S.sellRarity) end
+            ui.sellRarityDropdown:SetValue(S.sellRarities) end
+        if ui.sellFullToggle then
+            ui.sellFullToggle:SetValue(S.sellWhenFull) end
         if ui.kiteSlider then ui.kiteSlider:SetValue(S.kiteRange) end
         if ui.autoDailyToggle then ui.autoDailyToggle:SetValue(S.autoDaily) end
         if ui.autoEquipToggle then
@@ -1899,7 +2143,9 @@ RX.refreshLabels = function()
     if ui.gNote then ui.gNote:SetValue(tostring(S.gearNote)) end
     if ui.gSell then
         local sn = S.sellNote
-        if S.autoSell then sn = sn .. " · " .. tostring(S.sellRarity) end
+        if S.autoSell or S.sellWhenFull then
+            sn = sn .. " · " .. RX.sellLabel() .. (S.sellWhenFull and " full" or "")
+        end
         ui.gSell:SetValue(tostring(sn)) end
     if ui.pStat then
         ui.pStat:SetValue("points " .. tostring(P:GetAttribute("StatPoints")
@@ -1964,7 +2210,9 @@ RX.statusTable = function()
         lootCount = S.lootCount,
         boonCount = S.boonCount,
         autoSell = S.autoSell,
-        sellRarity = S.sellRarity,
+        sellWhenFull = S.sellWhenFull,
+        sellRarities = S.sellRarities,
+        sellLabel = RX.sellLabel(),
         sellNote = S.sellNote,
         sellCount = S.sellCount,
         dropCount = (function()
@@ -2045,10 +2293,27 @@ control.OnInvoke = function(cmd, arg)
                 elseif k == "autoTraps" then S.autoTraps = v == true
                 elseif k == "hardcore" then S.hardcore = v == true
                 elseif k == "autoSell" then S.autoSell = v == true
+                elseif k == "sellWhenFull" then S.sellWhenFull = v == true
                 elseif k == "sellRarity" then
                     local r = tostring(v or "")
                     for _, label in ipairs(RX.SELL_LABELS) do
-                        if label:lower() == r:lower() then S.sellRarity = label end
+                        if label:lower() == r:lower() then
+                            S.sellRarities = { [label] = true }
+                        end
+                    end
+                elseif k == "sellRarities" then
+                    S.sellRarities = {}
+                    if type(v) == "table" then
+                        for name, on in pairs(v) do
+                            if on then
+                                local r = tostring(name or ""):lower()
+                                for _, label in ipairs(RX.SELL_LABELS) do
+                                    if label:lower() == r then
+                                        S.sellRarities[label] = true
+                                    end
+                                end
+                            end
+                        end
                     end
                 elseif k == "kiteRange" then
                     S.kiteRange = math.clamp(tonumber(v) or 0, 0, 10)
@@ -2142,7 +2407,7 @@ task.spawn(function()
             local okC, errC = pcall(RX.spendStats)
             if not okC then S.loopErr = "stats: " .. tostring(errC) end
         end
-        if S.autoSell then
+        if S.autoSell or S.sellWhenFull then
             local okC, errC = pcall(RX.sellTick)
             if not okC then S.loopErr = "sell: " .. tostring(errC) end
         end
