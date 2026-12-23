@@ -1709,6 +1709,7 @@ local function dropdownValue(dd, fallback)
 end
 
 --// ===================== FARM TAB =====================
+do
 local FarmTab = Window:AddTab("Farm", "crosshair")
 -- catalogos separados: um dropdown para Mobs e outro para Bosses (dentro de Auto Farm)
 local farmMobChoices, farmBossChoices = {}, {}
@@ -1884,8 +1885,10 @@ ui.farmTiles = UI.Tiles(FarmStatus, {
 ui.farmTargetRow = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
 ui.farmStateRow = UI.Row(FarmStatus, { Label = "State", Right = "Badge", Value = "Idle", Tone = "Neutral" })
 ui.weaponSkillsRow = UI.Row(FarmStatus, { Label = "Skills", Value = "0", Last = true })
+end
 
 --// ===================== BOUNTIES TAB =====================
+do
 local BountyTab = Window:AddTab("Bounties", "scroll")
 local BountyBox = UI:ControlBox(BountyTab, "Left", "Bounties", "scroll")
 ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
@@ -1941,6 +1944,7 @@ ui.bountyFooter = UI.Footer(BountyStatus, {
         { Icon = "clock", Text = "New offer in: —" },
     },
 })
+end
 
 --// ===================== PROGRESS TAB =====================
 local ProgTab = Window:AddTab("Progress", "bar-chart-3")
@@ -1948,6 +1952,7 @@ local ProgTab = Window:AddTab("Progress", "bar-chart-3")
 -- Traits
 local traitConfigOK, TraitConfig = pcall(function() return require(Modules:WaitForChild("TraitConfig")) end)
 local TRAIT_LABELS, TRAIT_ID_BY_LABEL, TRAIT_IDS = {}, {}, {}
+do
 if traitConfigOK and type(TraitConfig) == "table" and type(TraitConfig.TRAITS) == "table" then
     for _, t in ipairs(TraitConfig.TRAITS) do
         local id = t.Id or t.id or t.Name or t.Key
@@ -2079,8 +2084,10 @@ ui.traitGoldRow = UI.Row(ProgStatus, { Label = "Gold", Value = "0", Tone = "Gold
 ui.traitPityRow = UI.Row(ProgStatus, { Label = "Pity", Right = "Chips" })
 ui.raceCaption = UI.Caption(ProgStatus, "Race")
 ui.raceBadge = UI.Row(ProgStatus, { Label = "State", Right = "Badge", Value = "idle", Tone = "Neutral", Last = true })
+end
 
 --// ===================== RELICS TAB =====================
+do
 local RelicTab = Window:AddTab("Relics", "skull")
 
 local RelicBox = UI:ControlBox(RelicTab, "Left", "Relic Farm", "skull")
@@ -2208,6 +2215,7 @@ ui.relicTracesRow = UI.Row(RelicStatus, { Label = "Traces", Value = "—", Tone 
 local VoidStatus = UI:StatusBox(RelicTab, "Right", "Status Void", "activity")
 ui.relicStockList = UI.ValueList(VoidStatus, { Empty = "No stock" })
 ui.relicRefreshBtn = UI.ButtonRow(VoidStatus, { { Text = "Refresh", Func = relicVoidRefresh } })
+end
 
 --// ===================== BOSS RUSH TAB =====================
 function RX.merchantInfo(mname)
@@ -2420,6 +2428,7 @@ ui.dungeonLastRow = UI.Row(DungeonStatus, { Label = "Last", Value = "—", Last 
 end
 
 --// ===================== FISHING TAB =====================
+do
 local FishTab = Window:AddTab("Fishing", "fish")
 local FishBox = UI:ControlBox(FishTab, "Left", "Fishing", "fish")
 ui.fishAutoToggle = FishBox:AddToggle("FishAuto", {
@@ -2480,6 +2489,7 @@ local FishStatus = UI:StatusBox(FishTab, "Right", "Status", "activity")
 ui.fishBagCard = UI.ProgressCard(FishStatus, { Title = "Fish in bag", Right = "—", Progress = 0 })
 ui.fishSoldRow = UI.Row(FishStatus, { Label = "Sold", Value = "0" })
 ui.fishStatusRow = UI.Row(FishStatus, { Label = "Status", Value = "—", Last = true })
+end
 
 --// ===================== COLLECT TAB =====================
 RX.collectCfg = {
@@ -2660,6 +2670,7 @@ do
 end
 
 --// ===================== TELEPORT TAB =====================
+do
 local TPTab = Window:AddTab("Teleport", "map-pin")
 local IslandsBox = UI:ControlBox(TPTab, "Left", "Islands", "map-pin")
 local islandNames = {}
@@ -2835,8 +2846,10 @@ NpcsBox:AddButton({
         end)
     end,
 })
+end
 
 --// ===================== PLAYER TAB =====================
+do
 local PlayerTab = Window:AddTab("Player", "activity")
 local EspBox = UI:ControlBox(PlayerTab, "Left", "ESP & Utilities", "monitor")
 ui.espMobsToggle = EspBox:AddToggle("EspMobs", {
@@ -2870,6 +2883,7 @@ ui.pWeaponRow = UI.Row(StatsBox2, { Label = "Weapon", Value = "—" })
 ui.pFruitRow = UI.Row(StatsBox2, { Label = "Fruit", Value = "—" })
 ui.pPowerRow = UI.Row(StatsBox2, { Label = "Power", Value = "—" })
 ui.pTimeRow = UI.Row(StatsBox2, { Label = "Session", Value = "0 min", Last = true })
+end
 
 --// ===================== CONFIG TAB =====================
 local ConfigTab = Window:AddTab("Config", "settings")
@@ -2915,6 +2929,7 @@ local function RefreshSizeLabel()
         )
     end)
 end
+do
 InterfaceBox:AddButton({
     Text = "Copy size & position",
     Func = function()
@@ -3064,6 +3079,7 @@ ThemeManager:SetFolder("FrutuosoHUB")
 SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
 SaveManager:BuildConfigSection(ConfigTab)
 ThemeManager:ApplyToTab(ConfigTab)
+end
 
 --// ===================== SUBSYSTEMS (TICKS) =====================
 local function invCount(name)
@@ -5294,6 +5310,7 @@ local function trackerTick()
 end
 
 --// ===================== HEADLESS CONTROL =====================
+do
 local stateGui = Instance.new("ScreenGui")
 stateGui.Name = "FrutuosoBladeState"
 stateGui.ResetOnSpawn = false
@@ -5849,6 +5866,7 @@ control.OnInvoke = function(action, data)
     elseif action == "Unload" then
         return unload()
     end
+end
 end
 
 --// ===================== ANTI-AFK =====================
