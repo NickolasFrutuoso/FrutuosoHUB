@@ -365,6 +365,19 @@ RX.info = function()
     if out.index == 0 then
         out.index = tonumber(pd:GetAttribute("RoomIndex")) or 0
     end
+    out.pathPos = out.index
+    -- with forks the server RoomIndex counts main-path slots (the skipped
+    -- branch does not advance it), so always resolve the local floor row
+    -- from the room id: floor.rooms[i].id == RoomId
+    local f = RX.floor()
+    if f and type(f.rooms) == "table" and out.room ~= "—" then
+        for i, rr in ipairs(f.rooms) do
+            if type(rr) == "table" and tostring(rr.id) == out.room then
+                out.index = i
+                break
+            end
+        end
+    end
     return out
 end
 
@@ -1130,6 +1143,7 @@ RX.combatTick = function()
     S.lobby = info.lobby
     S.room = info.room
     S.roomIndex = info.index
+    S.pathPos = info.pathPos
     S.roomCount = info.roomCount
     local rk = tostring(info.index) .. ":" .. tostring(S.room)
     if S.routeRoom ~= rk then
@@ -1236,8 +1250,31 @@ RX.combatTick = function()
                 RX.moveToward(tx, tz, 0.16, true)
             else
                 S.phase = "exit"
-                local _, z0 = RX.pos()
-                RX.moveToward(0, z0 - 8, 0.16, true)
+                -- exit door of the last room: bottom centre (room.cx, room.z0)
+                local f3 = RX.floor()
+                local r3 = f3 and type(f3.rooms) == "table" and f3.rooms[info.index]
+                local ex, ez = 0, 0
+                if type(r3) == "table" and tonumber(r3.z0) then
+                    ex = tonumber(r3.cx) or 0
+                    ez = tonumber(r3.z0) or 0
+                else
+                    local _, zc = RX.pos()
+                    ez = zc
+                end
+                RX.moveToward(ex, ez - 8, 0.16, true)
+                if S.autoDodge then
+                    -- keep dodging ground warnings while standing at the door
+                    local lst3 = RX.enemies(info.runName)
+                    if #lst3 > 0 then
+                        local x3, z3 = RX.pos()
+                        local ddx, ddz, danger, keep = RX.danger(x3, z3, lst3,
+                            os.clock())
+                        if danger and not keep then
+                            S.dodgeUntil = os.clock() + 0.3
+                            RX.setDir(ddx, ddz)
+                        end
+                    end
+                end
             end
             return
         end
@@ -2234,6 +2271,7 @@ RX.statusTable = function()
         inRun = info.inRun,
         room = info.room,
         roomIndex = info.index,
+        pathPos = info.pathPos,
         roomCount = info.roomCount,
         wave = info.wave,
         waveCount = info.waveCount,

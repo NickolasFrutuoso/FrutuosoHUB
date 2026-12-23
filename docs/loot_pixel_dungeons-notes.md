@@ -214,3 +214,19 @@ ignora e o CD não muda.
   fora de `advance/exit`.
 - Testado ao vivo (drift, hard): 1 → 2 → 3 pelas pontes em L, fases flank/backstab no shieldbearer,
   `loopErr` nil. (Dois runs anteriores ficaram presos justamente por terem entrado na sala vizinha.)
+
+## v1.4 — fork index fix (RoomId) + porta de saída da sala do boss
+
+- **Bug do "se perdeu"**: em pisos com fork o `RoomIndex` do servidor conta POSIÇÕES do caminho
+  principal (o ramo pulado não avança o índice), não a linha de `floor.rooms`. Exemplo real: servidor
+  `RoomIndex=7, RoomId="scorpion_den"` enquanto `floor.rooms[7] = sunken_court` e `rooms[8] = scorpion_den`.
+  O script usava `floor.rooms[RoomIndex]` → limites de sala errados (clamp puxava pra sala errada), spikes
+  da sala errada, `nextBridge`/`nextRoom` errados → o bot ia parar no fundo da sala e ficava oscilando.
+- Correção: `RX.info()` resolve o índice local pelo `RoomId` (`floor.rooms[i].id == RoomId`); `info.pathPos`
+  guarda o índice do servidor (status expõe `pathPos` além de `roomIndex`).
+- Fase `exit` (última sala/boss): antes ia para `(0, z-8)` — no golem_arena (cx=-10.5) isso colava na parede
+  a 10 u da porta. Agora vai para `(room.cx, room.z0 - 8)` = porta de saída da sala (com `DoorOpen=true`
+  depois do boss), e continua desviando de warns no caminho.
+- Testado ao vivo (desert hard, piso `climb` com fork, 1→3→4→5→6→7→8→9): shieldbearers com flank/backstab,
+  miniboss, boss Sand Golem morto (loot do baú, ouro 4452→5195), saída concluída, volta pro hub e run
+  seguinte iniciada sozinha; 6 itens vendidos, `loopErr` nil.
