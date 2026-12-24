@@ -1685,28 +1685,6 @@ InterfaceBox:AddSlider("DimAmount", {
     Callback = function(Value) Library:SetBackgroundDim(Library.BackgroundDim, Value / 100) end,
 })
 
-local ThemingBox = UI:ControlBox(ConfigTab, "Left", "Theming", "paintbrush")
-local function BindThemeColor(LabelText, SchemeKey, PickerIdx)
-    local Row = ThemingBox:AddLabel(LabelText)
-    Row:AddColorPicker(PickerIdx, {
-        Default = Library.Scheme[SchemeKey],
-        Title = LabelText,
-        Callback = function(Color)
-            Library.Scheme[SchemeKey] = Color
-            local SchemeOption = Library.Options[SchemeKey]
-            if SchemeOption and SchemeOption ~= Library.Options[PickerIdx] and SchemeOption.SetValueRGB then
-                SchemeOption:SetValueRGB(Color)
-            end
-            Library:UpdateColorsUsingRegistry()
-        end,
-    })
-end
-BindThemeColor("Accent", "AccentColor", "AccentPicker")
-BindThemeColor("Backgrounds", "BackgroundColor", "BackgroundPicker")
-BindThemeColor("Main Backgrounds", "MainColor", "MainPicker")
-BindThemeColor("Outline", "OutlineColor", "OutlinePicker")
-BindThemeColor("Text Color", "FontColor", "FontPicker")
-
 local ThemeManager = Library.ThemeManager
 local SaveManager = Library.SaveManager
 ThemeManager:SetLibrary(Library)

@@ -9954,6 +9954,7 @@ do
             end
 
             Dropdown.Value[Entry.Value] = WantActive and true or nil
+            Dropdown.PendingValue = nil
             DragActiveCount += WantActive and 1 or -1
         end
 
@@ -10129,6 +10130,7 @@ do
                     else
                         Dropdown.Value = Selected and Entry.Value or nil
                     end
+                    Dropdown.PendingValue = nil
 
                     for _, OtherRow in Pool do
                         OtherRow:UpdateButton()
@@ -10329,6 +10331,13 @@ do
             Dropdown:RunChanged()
         end
 
+        --// Frutuoso: a saved value that is not in the list yet (games fill lists after the config
+        --// loads: accessories, skills, quests...) is kept here and applied by SetValues when it shows up \\
+        function Dropdown:SetPendingValue(Value)
+            Dropdown.PendingValue = Value
+            Dropdown.PendingUntil = os.clock() + 120
+        end
+
         function Dropdown:SetValues(Values)
             Dropdown.Values = Values
 
@@ -10344,6 +10353,42 @@ do
             elseif Dropdown.Value ~= nil and not ValueExists(Dropdown.Value) then
                 Dropdown.Value = nil
                 Changed = true
+            end
+
+            local Pending = Dropdown.PendingValue
+            if Pending ~= nil and os.clock() > (Dropdown.PendingUntil or 0) then
+                Dropdown.PendingValue = nil
+            elseif Pending ~= nil then
+                if Info.Multi then
+                    if typeof(Pending) == "string" then
+                        Pending = { [Pending] = true }
+                    end
+                    local Left = false
+                    if typeof(Pending) == "table" then
+                        for Val, Active in Pending do
+                            local Name = if typeof(Active) == "boolean" then Val else Active
+                            if typeof(Active) ~= "boolean" or Active then
+                                if ValueExists(Name) then
+                                    if not Dropdown.Value[Name] then
+                                        Dropdown.Value[Name] = true
+                                        Changed = true
+                                    end
+                                else
+                                    Left = true
+                                end
+                            end
+                        end
+                    end
+                    if not Left then
+                        Dropdown.PendingValue = nil
+                    end
+                elseif ValueExists(Pending) then
+                    if Dropdown.Value ~= Pending then
+                        Dropdown.Value = Pending
+                        Changed = true
+                    end
+                    Dropdown.PendingValue = nil
+                end
             end
 
             Dropdown:BuildDropdownList()
@@ -22211,6 +22256,9 @@ local ElementParser = {}; do
         end,
         function(Element: any?, Data: any)
             if not Element then return end
+            if typeof(Element.SetPendingValue) == "function" then
+                Element:SetPendingValue(Data.value)
+            end
             if Element.Value == Data.value then
                 Element:RunChanged()
                 return
@@ -22815,6 +22863,12 @@ function SaveManager:SaveAutoloadConfig(ConfigName: string): (boolean, string?)
 end
 
 function SaveManager:LoadAutoloadConfig()
+    --// Frutuoso: runs once per session (BuildConfigSection schedules it; a game may also call it) \\
+    if SaveManager.AutoloadDone then
+        return
+    end
+    SaveManager.AutoloadDone = true
+
     local ConfigName, Success, FetchErrorMessage = SaveManager:GetAutoloadConfig()
     if not Success or FetchErrorMessage then
         if FetchErrorMessage ~= "Autoload config is not set" then
@@ -23202,6 +23256,20 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     --// Refresh
     RefreshAutoloadConfigLabel()
     SaveManager:SetIgnoreIndexes({ "SaveManager_ConfigList", "SaveManager_ConfigName", "SaveManager_JSON" })
+
+    --// Frutuoso: load the autoload config by itself. The delay lets the game finish building its
+    --// UI and start its loops; values of lists filled later stay pending (Dropdown:SetPendingValue).
+    --// A game can set SaveManager.AutoloadAutomatic = false to call LoadAutoloadConfig itself. \\
+    if SaveManager.AutoloadAutomatic ~= false and not SaveManager.AutoloadDone then
+        task.delay(tonumber(SaveManager.AutoloadDelay) or 3, function()
+            if SaveManager.Library and SaveManager.Library.Unloaded then
+                return
+            end
+            pcall(function()
+                SaveManager:LoadAutoloadConfig()
+            end)
+        end)
+    end
 
     return ConfigurationBox
 end
