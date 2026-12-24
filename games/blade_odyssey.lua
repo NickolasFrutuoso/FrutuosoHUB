@@ -3136,6 +3136,8 @@ do
     ui.questGoldenList = UI.ValueList(QuestStatus, { Empty = "No quests" })
     ui.questGuildCaption = UI.Caption(QuestStatus, "Guild")
     ui.questGuildList = UI.ValueList(QuestStatus, { Empty = "No guild quests" })
+    ui.questPathCaption = UI.Caption(QuestStatus, "Paths")
+    ui.questPathList = UI.ValueList(QuestStatus, { Empty = "No path quests" })
 end
 
 --// ===================== TELEPORT TAB =====================
@@ -7494,6 +7496,74 @@ function RX.questsGuildTasks()
     return out
 end
 
+-- "Kill X enemies anywhere": the fastest mob to farm
+RX["questsPickAnyMob"] = function()
+    for _, nm in ipairs({ "Desert Statue", "Bandit", "Pirate" }) do
+        if ROWS[nm] then return nm end
+    end
+    return "Bandit"
+end
+
+-- Sequential quest lines (Ghoul Path / Gambler Path): one quest at a time. Request<Id>() returns
+-- { Ids, Index, Progress, Total }; RequestClaim<Id>(questId) claims and moves to the next one.
+-- Each line is one fixed task in the list (sys "path", id ghoul/gambler) so the selection sticks
+-- while the quest advances. Objectives the engine cannot do yet are marked "Manual".
+RX["questsPathTasks"] = function()
+    local Q = S.quests
+    if Q.pathTasks and os.clock() < (Q.pathNext or 0) then return Q.pathTasks end
+    local out = {}
+    local lines = Modules:FindFirstChild("QuestLines")
+    for _, p in ipairs({
+        { id = "ghoul", mod = "GhoulPath", label = "Ghoul Path", short = "Gh" },
+        { id = "gambler", mod = "GamblerPath", label = "Gambler Path", short = "Gb" },
+    }) do
+        local req = Remotes:FindFirstChild("Request" .. p.mod)
+        local ms = lines and lines:FindFirstChild(p.mod)
+        if req and ms then
+            local okM, mod = pcall(require, ms)
+            local ok, d = inv(req)
+            if okM and type(mod) == "table" and ok and type(d) == "table" and type(d.Ids) == "table" then
+                local idx = tonumber(d.Index) or 1
+                local total = tonumber(d.Total) or #d.Ids
+                local qid = d.Ids[idx] or d.Ids[tostring(idx)]
+                local def = nil
+                if qid and type(mod.GetDefById) == "function" then
+                    local okD, dd = pcall(mod.GetDefById, qid)
+                    if okD and type(dd) == "table" then def = dd end
+                end
+                if def and idx <= total then
+                    local obj = type(def.Objective) == "table" and def.Objective or {}
+                    local cat, target = "Manual", nil
+                    local ev, tg = obj.Event, obj.Target
+                    if obj.Type == "Event" and (ev == "DefeatEnemy" or ev == "DefeatBoss") then
+                        if tg == nil then
+                            cat, target = "MobKilled", RX["questsPickAnyMob"]()
+                        elseif ROWS[tostring(tg)] then
+                            cat, target = "MobKilled", tostring(tg)
+                        end
+                    elseif obj.Type == "Event" and ev == "Collect" and tg ~= nil
+                        and RX.collectCfg and RX.collectCfg.items[tostring(tg)] then
+                        cat, target = "CollectItem", tostring(tg)
+                    elseif obj.Type == "StatGain" and obj.Stat == "Gold" then
+                        cat = "Damage"
+                    elseif obj.Type == "PlayTime" then
+                        cat = "PlayTime"
+                    end
+                    out[#out + 1] = {
+                        sys = "path", id = p.id, path = p.mod, label = p.label, short = p.short,
+                        qid = tostring(qid), index = idx, total = total, cat = cat, target = target,
+                        goal = tonumber(def.Goal) or 1, progress = tonumber(d.Progress) or 0,
+                        claimed = false, desc = tostring(def.Description or def.Name or qid),
+                    }
+                end
+            end
+        end
+    end
+    Q.pathTasks = out
+    Q.pathNext = os.clock() + 5
+    return out
+end
+
 function RX.questsFetch()
     local Q = S.quests
     local tasks, rawG, rawBp = {}, nil, nil
@@ -7560,6 +7630,7 @@ function RX.questsFetch()
         end
     end
     for _, t in ipairs(RX.questsGuildTasks()) do tasks[#tasks + 1] = t end
+    for _, t in ipairs(RX["questsPathTasks"]()) do tasks[#tasks + 1] = t end
     Q.rawGolden, Q.rawBp = rawG, rawBp
     Q.tasks = tasks
     Q.fetchedAt = os.clock()
@@ -7599,6 +7670,15 @@ function RX.questsClaim(t)
         Q.guildNext = 0
         if ok and res ~= false then return true end
         Q.message = "claim failed: " .. tostring(res):sub(1, 40)
+        return false
+    elseif t.sys == "path" then
+        local r = Remotes:FindFirstChild("RequestClaim" .. tostring(t.path))
+        if not r then return false end
+        local ok, res = inv(r, t.qid)
+        Q.pathNext = 0
+        local failed = res == false or (type(res) == "table" and (res.Success == false or res.success == false))
+        if ok and not failed then return true end
+        Q.message = "claim failed: " .. tostring(type(res) == "table" and (res.Error or res.Reason or res.Message) or res):sub(1, 40)
         return false
     end
     return false
@@ -7797,10 +7877,13 @@ function RX.questsSyncDropdown()
                 prefix = (t.section == "Weekly") and "Weekly · " or "Daily · "
             elseif t.sys == "guild" then
                 prefix = "Guild · "
+            elseif t.sys == "path" then
+                prefix = ""
             else
                 prefix = (t.track == "Premium") and "Pass Premium · " or "Pass · "
             end
             local base = prefix .. tostring(t.desc or t.target or t.id)
+            if t.sys == "path" then base = tostring(t.label) end
             local label = base
             local n = 2
             while seenLabel[label] do
@@ -7947,6 +8030,14 @@ function RX.questsDecide(now)
     if cur then
         Q.phase = "working"
         Q.taskSince = Q.taskSince or now
+        -- a skill cast left "waiting cast" (or "starting") on screen: show the action again
+        if Q.message == "waiting cast" or Q.message == "starting" then
+            if Q.mode == "collect" and Q.collectKey then
+                Q.message = "collecting " .. tostring(Q.collectKey)
+            elseif Q.mode == "farm" and Q.farmTarget then
+                Q.message = "farming " .. tostring(Q.farmTarget)
+            end
+        end
         return
     end
     -- 4) pick a new unfinished quest (CollectItem -> MobKilled -> Damage/SkillUsed)
@@ -7988,6 +8079,12 @@ function RX.questsDecide(now)
             Q.message = (Q.rawGolden or Q.rawBp) and "Waiting for reset" or "No quest data"
             for _, t in ipairs(tasks) do
                 if t.cat == "PlayTime" and usable(t) and not t.claimed then Q.message = "waiting play time" end
+            end
+            for _, t in ipairs(tasks) do
+                if t.sys == "path" and t.cat == "Manual" and usable(t) then
+                    Q.message = "do manually: " .. tostring(t.label) .. " · " .. tostring(t.desc)
+                    break
+                end
             end
         end
         RX.questsStopActions()
@@ -8047,7 +8144,7 @@ function RX.questsUpdateStatus()
         ui.questStateRow:SetValue(st, tone)
     end
     if ui.questResetRow then ui.questResetRow:SetValue(Q.resetText ~= "" and Q.resetText or "—") end
-    local bpItems, gItems, guildItems = {}, {}, {}
+    local bpItems, gItems, guildItems, pathItems = {}, {}, {}, {}
     for _, t in ipairs(Q.tasks or {}) do
         local prog = math.min(tonumber(t.progress) or 0, tonumber(t.goal) or 1)
         local locked = t.sys == "bp" and t.track == "Premium" and not Q.bpPremium
@@ -8064,6 +8161,10 @@ function RX.questsUpdateStatus()
         elseif t.sys == "guild" then
             item.Name = "G: " .. item.Name
             guildItems[#guildItems + 1] = item
+        elseif t.sys == "path" then
+            item.Name = tostring(t.short) .. " " .. tostring(t.index) .. "/" .. tostring(t.total) .. ": " .. item.Name
+            if t.cat == "Manual" then item.Tag = "manual" end
+            pathItems[#pathItems + 1] = item
         else
             item.Name = (t.track == "Premium" and "P: " or "") .. item.Name
             bpItems[#bpItems + 1] = item
@@ -8072,6 +8173,7 @@ function RX.questsUpdateStatus()
     if ui.questBpList then ui.questBpList:SetItems(bpItems) end
     if ui.questGoldenList then ui.questGoldenList:SetItems(gItems) end
     if ui.questGuildList then ui.questGuildList:SetItems(guildItems) end
+    if ui["questPathList"] then ui["questPathList"]:SetItems(pathItems) end
 end
 
 function RX.setQuestsAuto(v)
