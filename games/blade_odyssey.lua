@@ -224,7 +224,7 @@ local S = {
     waitingSince = nil,
     badTargets = {},          -- [model] = os.clock() + 15 (stuck targets ignored by findAliveTarget)
     stuckLogged = false,
-    folderOrder = { "Mobs", "ClientMobs" }, -- folder priority (decided by the diagnostics logs)
+    folderOrder = { "Mobs", "ClientMobs", "WorldBoss" }, -- folder priority (decided by the diagnostics logs)
     repositionEps = 0,        -- M1 test (b): skip repositioning the root when already within eps of the destination
     reholdOnSwitch = false,   -- M1 test (c): Hold.setAuto(false) + true when switching targets
     diagLog = {},             -- last diagnostics lines (read through the control Status)
@@ -285,7 +285,7 @@ local S = {
     -- races
     race = { auto = false, next = 0, target = "", targets = {}, message = "", list = {} },
     -- fishing
-    fish = { auto = false, sell = true, limit = 100, next = 0, fired = 0, bag = 0, sold = 0, soldBag = 0,
+    fish = { nextScan = 0, auto = false, sell = true, limit = 100, next = 0, fired = 0, bag = 0, sold = 0, soldBag = 0,
         phase = "idle", message = "", lastTp = 0, lastSell = 0, sellStarted = 0, silent = false },
     -- relics
     relic = { auto = false, next = 0, data = nil, message = "", lastTp = 0, atDealer = false },
@@ -315,6 +315,10 @@ local S = {
         info = nil, recipe = nil, lastTp = 0, lastNear = 0, startedAt = 0, runsPrev = 0, finished = 0,
         mAuto = false, mSel = {}, mMsg = "", mBought = 0, mNext = 0, mInfo = nil,
     },
+    -- world boss (Abyss Dragon): auto-fight while it is on the map
+    worldboss = { auto = false, silent = false, next = 0, active = false, present = false, name = "", message = "", snapshot = nil },
+    -- Netherwing chest: opens while chest keys are available
+    chest = { auto = false, silent = false, next = 0, opened = 0, keys = 0, season = "", message = "" },
     -- merchant
     merchant = { name = "", info = nil, message = "" },
     -- esp
@@ -572,6 +576,8 @@ local HINTS = {
     ["Thunder God"] = "Sky Island",
     ["Berserker Armor"] = "Shadow Realm",
     ["Rize"] = "Neon Oasis",
+    ["Gunko"] = "Elbaf",
+    ["Leopard Lucci"] = "Elbaf",
 }
 
 local MOBS, BOSSES = {}, {}
@@ -652,7 +658,7 @@ local function mobModelRoot(m)
 end
 
 local function findAnyModel(name)
-    for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+    for _, folderName in ipairs(S.folderOrder) do
         local folder = workspace:FindFirstChild(folderName)
         if folder then
             for _, m in ipairs(folder:GetChildren()) do
@@ -826,6 +832,14 @@ updateLabels = function()
     if ui.farmTargetRow then
         local tgt = S.selectedTarget
         ui.farmTargetRow:SetValue(tgt ~= nil and tostring(tgt) or "—", tgt and "Neutral" or "Muted")
+    end
+    if ui["worldBossRow"] then
+        local W = S.worldboss
+        local v, tone = "—", "Muted"
+        if W.active then v, tone = "fighting " .. tostring(W.name), "Success"
+        elseif W.present then v, tone = "present", "Warning"
+        elseif W.auto then v, tone = "watching", "Neutral" end
+        ui["worldBossRow"]:SetValue(v, tone)
     end
     if ui.farmStateRow then
         local st = (S.status ~= nil and S.status ~= "") and tostring(S.status) or (S.running and "Running" or "Idle")
@@ -1918,6 +1932,14 @@ ui.travelToggle = FarmBox:AddToggle("AutoTravel", {
     Default = true,
     Callback = function(v) S.autoTravel = v == true end,
 })
+ui.worldBossToggle = FarmBox:AddToggle("AutoWorldBoss", {
+    Text = "Auto World Boss",
+    Default = false,
+    Callback = function(v)
+        if S.worldboss.silent then return end
+        RX["setWorldBossAuto"](v == true)
+    end,
+})
 
 local WeaponBox = UI:ControlBox(FarmTab, "Left", "Weapons & Skills", "swords")
 ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
@@ -1981,6 +2003,7 @@ ui.farmTiles = UI.Tiles(FarmStatus, {
 })
 ui.farmTargetRow = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
 ui.farmStateRow = UI.Row(FarmStatus, { Label = "State", Right = "Badge", Value = "Idle", Tone = "Neutral" })
+ui.worldBossRow = UI.Row(FarmStatus, { Label = "World Boss", Value = "—" })
 ui.weaponSkillsRow = UI.Row(FarmStatus, { Label = "Skills", Value = "0", Last = true })
 end
 
@@ -2732,12 +2755,21 @@ do
         Default = true,
         Callback = function(v) S.quests.restart = v == true end,
     })
+    ui.chestAutoToggle = QuestsBox:AddToggle("ChestAutoOpen", {
+        Text = "Auto Open Chest (Pass)",
+        Default = false,
+        Callback = function(v)
+            if S.chest.silent then return end
+            RX["setChestAuto"](v == true)
+        end,
+    })
     QuestsBox:AddButton({
         Text = "Refresh",
         Func = function()
             S.quests.forceFetch = true
             S.quests.cNext = 0
             S.quests.dataNext = 0
+            S.quests.guildNext = 0
             pcall(function()
                 RX.questsFetch()
                 RX.questsSyncDropdown()
@@ -2764,6 +2796,8 @@ do
     ui.questBpList = UI.ValueList(QuestStatus, { Empty = "No quests" })
     ui.questGoldenCaption = UI.Caption(QuestStatus, "Golden")
     ui.questGoldenList = UI.ValueList(QuestStatus, { Empty = "No quests" })
+    ui.questGuildCaption = UI.Caption(QuestStatus, "Guild")
+    ui.questGuildList = UI.ValueList(QuestStatus, { Empty = "No guild quests" })
 end
 
 --// ===================== TELEPORT TAB =====================
@@ -3001,6 +3035,12 @@ do
         Risky = true,
         DoubleClick = true,
         Func = function()
+            -- resetting drops Vitality to 0: never during a Boss Rush / Dungeon run
+            if S.arena.on or P:GetAttribute("InDungeon") == true
+                or #RX["arenaMobList"]("rush") > 0 or #RX["arenaMobList"]("dungeon") > 0 then
+                pcall(function() Library:Notify({ Title = "Stats", Description = "Finish the run before resetting", Time = 3 }) end)
+                return
+            end
             cfg.next = os.clock() + 1.5
             local ok = fire(statRemote("ResetStats"))
             pcall(function() Library:Notify({ Title = "Stats", Description = ok and "Stats reset" or "Reset unavailable", Time = 3 }) end)
@@ -3759,7 +3799,11 @@ local function fishPondPrompt()
     local pond = fv and fv:FindFirstChild("Fish Pond")
     local prompt = pond and pond:FindFirstChild("ProximityPrompt")
     if prompt and prompt.ActionText == "Fish" then return prompt end
-    -- fallback: any proximity prompt with ActionText "Fish"
+    -- fallback: any proximity prompt with ActionText "Fish" (full-map scan: at most every 5 s,
+    -- this runs on every fishing tick while the pond is not streamed in)
+    local now = os.clock()
+    if now < (S.fish.nextScan or 0) then return nil end
+    S.fish.nextScan = now + 5
     for _, d in ipairs(workspace:GetDescendants()) do
         if d:IsA("ProximityPrompt") and d.ActionText == "Fish" then return d end
     end
@@ -4091,6 +4135,7 @@ function relicFarmRestore(restoreAccessory)
 end
 
 function setRelicFarm(v)
+    if S.worldboss.active then RX["wbEnd"]() end
     v = v == true
     if S.relicFarm.auto == v then return end
     if v then
@@ -5200,6 +5245,7 @@ function RX.leaveRun(kind)
 end
 
 setRushAuto = function(v)
+    if S.worldboss.active then RX["wbEnd"]() end
     v = v == true
     local R = S.rush
     if R.auto == v then return end
@@ -5242,6 +5288,7 @@ setRushAuto = function(v)
 end
 
 setDungeonAuto = function(v)
+    if S.worldboss.active then RX["wbEnd"]() end
     v = v == true
     local D = S.dungeon
     if D.auto == v then return end
@@ -5617,6 +5664,12 @@ local function unload()
     S.dungeon.mAuto = false
     S.arena.snapshot = nil
     if S.arena.on then pcall(RX.arenaEnd) end
+    S.chest.auto = false
+    if S.worldboss.auto or S.worldboss.active then
+        S.worldboss.auto = false
+        pcall(RX["wbEnd"])
+    end
+    S.worldboss.snapshot = nil
     S.selected = {}
     S.selectedTarget = nil
     S.running = false
@@ -5724,6 +5777,8 @@ local function statusTable()
             relayData = S.relic.data,
         },
         arena = { on = S.arena.on, kind = S.arena.kind },
+        worldBoss = { auto = S.worldboss.auto, active = S.worldboss.active, present = S.worldboss.present, name = S.worldboss.name, message = S.worldboss.message },
+        chest = { auto = S.chest.auto, opened = S.chest.opened, keys = S.chest.keys, season = S.chest.season, message = S.chest.message },
         rushAuto = S.rush.auto,
         rush = {
             auto = S.rush.auto, phase = S.rush.phase, message = S.rush.message, lastResult = S.rush.lastResult,
@@ -6115,6 +6170,8 @@ control.OnInvoke = function(action, data)
             S.quests.restart = data.questsRestart == true
             pcall(function() if ui.questsRestartToggle then ui.questsRestartToggle:SetValue(S.quests.restart) end end)
         end
+        if data.worldBossAuto ~= nil then RX["setWorldBossAuto"](data.worldBossAuto == true) end
+        if data.chestAuto ~= nil then RX["setChestAuto"](data.chestAuto == true) end
         return true
     elseif action == "GoNpc" then
         task.spawn(function()
@@ -6408,6 +6465,7 @@ pcall(function()
 end)
 
 function RX.setCollectAuto(v)
+    if S.worldboss.active then RX["wbEnd"]() end
     local C, Q = S.collect, S.quests
     v = v == true
     if v then
@@ -6788,6 +6846,49 @@ function RX.questsGoldenDef(id)
     return nil
 end
 
+-- Daily guild quests. Kill quests are farmed, gold quests farm damage, play time only waits.
+-- Cached for 10 s (the claim uses the position in the list).
+function RX.questsGuildTasks()
+    local Q = S.quests
+    if Q.guildTasks and os.clock() < (Q.guildNext or 0) then return Q.guildTasks end
+    local req = Remotes:FindFirstChild("RequestGuild")
+    if not req then return {} end
+    if RX["guildCfg"] == nil then
+        local dir = Modules:WaitForChild("Guilds", 5)
+        local okM, mod = pcall(require, dir and dir:WaitForChild("GuildConfig", 5))
+        if okM and type(mod) == "table" then RX["guildCfg"] = mod end
+    end
+    local gc = RX["guildCfg"]
+    local ok, g = inv(req)
+    if not ok or type(g) ~= "table" or not (gc and gc.GetQuest) then return Q.guildTasks or {} end
+    local out = {}
+    local list = (type(g.Quests) == "table" and g.Quests.List) or {}
+    for i, q in ipairs(list) do
+        local def = type(q) == "table" and gc.GetQuest(q.Id) or nil
+        if def then
+            local obj = type(def.Objective) == "table" and def.Objective or {}
+            local cat, target = "Other", nil
+            if obj.Event == "DefeatEnemy" then
+                cat, target = "MobKilled", "Bandit"
+            elseif obj.Event == "DefeatBoss" then
+                cat, target = "MobKilled", RX.questsPickDamageTarget()
+            elseif obj.Stat == "Gold" then
+                cat = "Damage"
+            elseif obj.Type == "PlayTime" then
+                cat = "PlayTime"
+            end
+            out[#out + 1] = {
+                sys = "guild", id = tostring(q.Id), index = i, cat = cat, target = target,
+                goal = tonumber(def.Goal) or 1, progress = tonumber(q.Progress) or 0,
+                claimed = q.Claimed == true, desc = tostring(def.Description or q.Id),
+            }
+        end
+    end
+    Q.guildTasks = out
+    Q.guildNext = os.clock() + 10
+    return out
+end
+
 function RX.questsFetch()
     local Q = S.quests
     local tasks, rawG, rawBp = {}, nil, nil
@@ -6853,6 +6954,7 @@ function RX.questsFetch()
             end
         end
     end
+    for _, t in ipairs(RX.questsGuildTasks()) do tasks[#tasks + 1] = t end
     Q.rawGolden, Q.rawBp = rawG, rawBp
     Q.tasks = tasks
     Q.fetchedAt = os.clock()
@@ -6882,6 +6984,14 @@ function RX.questsClaim(t)
         local r = bp and bp:FindFirstChild("ClaimQuest")
         if not r then return false end
         local ok, res = inv(r, t.id)
+        if ok and res ~= false then return true end
+        Q.message = "claim failed: " .. tostring(res):sub(1, 40)
+        return false
+    elseif t.sys == "guild" then
+        local act = Remotes:FindFirstChild("GuildAction")
+        if not act then return false end
+        local ok, res = inv(act, "ClaimQuest", t.index)
+        Q.guildNext = 0
         if ok and res ~= false then return true end
         Q.message = "claim failed: " .. tostring(res):sub(1, 40)
         return false
@@ -7080,6 +7190,8 @@ function RX.questsSyncDropdown()
             local prefix = ""
             if t.sys == "golden" then
                 prefix = (t.section == "Weekly") and "Weekly · " or "Daily · "
+            elseif t.sys == "guild" then
+                prefix = "Guild · "
             else
                 prefix = (t.track == "Premium") and "Pass Premium · " or "Pass · "
             end
@@ -7269,6 +7381,9 @@ function RX.questsDecide(now)
             Q.message = "No quests selected"
         else
             Q.message = (Q.rawGolden or Q.rawBp) and "Waiting for reset" or "No quest data"
+            for _, t in ipairs(tasks) do
+                if t.cat == "PlayTime" and usable(t) and not t.claimed then Q.message = "waiting play time" end
+            end
         end
         RX.questsStopActions()
         return
@@ -7327,7 +7442,7 @@ function RX.questsUpdateStatus()
         ui.questStateRow:SetValue(st, tone)
     end
     if ui.questResetRow then ui.questResetRow:SetValue(Q.resetText ~= "" and Q.resetText or "—") end
-    local bpItems, gItems = {}, {}
+    local bpItems, gItems, guildItems = {}, {}, {}
     for _, t in ipairs(Q.tasks or {}) do
         local prog = math.min(tonumber(t.progress) or 0, tonumber(t.goal) or 1)
         local locked = t.sys == "bp" and t.track == "Premium" and not Q.bpPremium
@@ -7341,6 +7456,9 @@ function RX.questsUpdateStatus()
         if t.sys == "golden" then
             item.Name = (t.section == "Weekly" and "W: " or "D: ") .. item.Name
             gItems[#gItems + 1] = item
+        elseif t.sys == "guild" then
+            item.Name = "G: " .. item.Name
+            guildItems[#guildItems + 1] = item
         else
             item.Name = (t.track == "Premium" and "P: " or "") .. item.Name
             bpItems[#bpItems + 1] = item
@@ -7348,9 +7466,11 @@ function RX.questsUpdateStatus()
     end
     if ui.questBpList then ui.questBpList:SetItems(bpItems) end
     if ui.questGoldenList then ui.questGoldenList:SetItems(gItems) end
+    if ui.questGuildList then ui.questGuildList:SetItems(guildItems) end
 end
 
 function RX.setQuestsAuto(v)
+    if S.worldboss.active then RX["wbEnd"]() end
     local Q = S.quests
     v = v == true
     if v then
@@ -7592,6 +7712,272 @@ function RX.questsAutoTick()
     end
 end
 
+--// ===================== WORLD BOSS / CHEST / GUILD =====================
+-- The Abyss Dragon is a Model with the IsWorldBoss attribute inside workspace.WorldBoss (or
+-- Mobs) and spawns on a global 3 h timer. While it is alive, Auto World Boss hands the farm
+-- over to it (same snapshot/restore idea as the arena) and gives the selection back after.
+function RX.findWorldBoss()
+    for _, folderName in ipairs({ "WorldBoss", "Mobs", "ClientMobs" }) do
+        local folder = workspace:FindFirstChild(folderName)
+        if folder then
+            for _, m in ipairs(folder:GetChildren()) do
+                if m:IsA("Model") and m:GetAttribute("IsWorldBoss") == true then
+                    local root, h = mobModelRoot(m)
+                    if root and h and not isTargetDead(m, h) then return m, h, root end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Server flag: true while the boss is up, even when its model is not streamed in yet.
+function RX.wbLive()
+    local r = Remotes:FindFirstChild("WorldBoss")
+    if r and r:GetAttribute("Active") == true then
+        return true, tostring(r:GetAttribute("BossName") or "Abyss Dragon")
+    end
+    return false
+end
+
+-- Far from the arena the model does not exist on the client: travel there first.
+function RX.wbTravel()
+    local W = S.worldboss
+    local now = os.clock()
+    if now - (W.lastTp or 0) < 4 then return end
+    local _, _, root = body()
+    if not root then return end
+    local ok, cfg = pcall(require, Modules:WaitForChild("WorldBossConfig", 5))
+    local center = ok and type(cfg) == "table" and cfg.Arena and cfg.Arena.Center or nil
+    if not center then
+        W.message = "arena position unavailable"
+        return
+    end
+    local dist = (root.Position - center).Magnitude
+    if dist <= 140 then
+        W.message = "waiting for " .. W.name
+        return
+    end
+    W.lastTp = now
+    W.message = "going to the arena"
+    if dist > 900 then
+        fire(Remotes.RequestTeleport, "Shadow Realm")
+    else
+        teleportNearPos(center)
+    end
+end
+
+function RX.wbBegin(m, bossName)
+    local W = S.worldboss
+    local nm = m and m.Name or bossName
+    if ROWS[nm] == nil then ROWS[nm] = { name = nm, level = m and readLevel(m) or 0 } end
+    if BOSS_NAMES[nm] == nil then BOSS_NAMES[nm] = true end
+    W.name = nm
+    W.snapshot = {
+        running = S.running, selected = copySet(S.selected), target = S.selectedTarget,
+        autoM1 = S.autoM1, autoTravel = S.autoTravel,
+    }
+    if not S.autoM1 then
+        S.autoM1 = true
+        pcall(function() if ui.m1Toggle then ui.m1Toggle:SetValue(true) end end)
+    end
+    S.autoTravel = true
+    S.weapon.next = 0
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    S.selected = { [nm] = true }
+    S.selectedTarget = nm
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    resetFarmProgress()
+    W.active = true
+    W.message = "fighting " .. nm
+    W.traveling = m == nil
+    if W.traveling then
+        W.message = "going to the arena"
+        W.lastTp = 0
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    else
+        setRunning(true)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+    end
+    refreshRows()
+    pcall(updateLabels)
+end
+
+function RX.wbEnd()
+    local W = S.worldboss
+    if not W.active then return end
+    local snap = W.snapshot
+    W.active = false
+    W.snapshot = nil
+    W.name = ""
+    W.message = "ended"
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    S.selected = {}
+    S.selectedTarget = nil
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    resetFarmProgress()
+    setRunning(false)
+    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    if snap then
+        S.autoM1 = snap.autoM1 == true
+        pcall(function() if ui.m1Toggle then ui.m1Toggle:SetValue(S.autoM1) end end)
+        S.autoTravel = snap.autoTravel == true
+        S.weapon.next = 0
+        S.selected = copySet(snap.selected)
+        S.selectedTarget = snap.target
+        if S.selectedTarget and not S.selected[S.selectedTarget] then
+            S.selectedTarget = next(S.selected)
+        end
+        refreshRows()
+        if snap.running and next(S.selected) ~= nil then
+            setRunning(true)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        end
+    end
+    pcall(updateLabels)
+end
+
+function RX.setWorldBossAuto(v)
+    local W = S.worldboss
+    v = v == true
+    W.auto = v
+    W.next = 0
+    W.message = v and "watching" or ""
+    if not v and W.active then RX["wbEnd"]() end
+    S.worldboss.silent = true
+    pcall(function() if ui.worldBossToggle then ui.worldBossToggle:SetValue(v) end end)
+    S.worldboss.silent = false
+    pcall(updateLabels)
+end
+
+function RX.worldBossTick()
+    local W = S.worldboss
+    if not W.auto then
+        if W.active then RX["wbEnd"]() end
+        return
+    end
+    local now = os.clock()
+    if now < W.next then return end
+    W.next = now + 0.5
+    if S.arena.on then
+        W.present = false
+        return
+    end
+    -- only Boss Rush / Dungeon have priority; everything else is paused for the boss
+    if not W.active and (S.rush.auto or S.dungeon.auto or P:GetAttribute("InDungeon") == true
+        or #RX.arenaMobList("rush") > 0 or #RX.arenaMobList("dungeon") > 0) then
+        W.present = false
+        W.message = "waiting: Rush/Dungeon"
+        return
+    end
+    if W.active then
+        -- the user took the selection over (or paused): stop the world boss automation
+        if S.selectedTarget ~= W.name or not S.selected[W.name] or (not W.traveling and not S.running) then
+            W.auto = false
+            W.message = "cancelled"
+            local stopped = not W.traveling and not S.running
+            RX["wbEnd"]()
+            if stopped and S.running then
+                setRunning(false)
+                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+            end
+            S.worldboss.silent = true
+            pcall(function() if ui.worldBossToggle then ui.worldBossToggle:SetValue(false) end end)
+            S.worldboss.silent = false
+            return
+        end
+    end
+    local m = RX.findWorldBoss()
+    local live, bossName = RX.wbLive()
+    if m then
+        W.present = true
+        if not W.active then
+            RX.wbBegin(m)
+        elseif W.traveling then
+            W.traveling = false
+            W.message = "fighting " .. W.name
+            setRunning(true)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        end
+    elseif live then
+        W.present = true
+        if not W.active then
+            RX.wbBegin(nil, bossName)
+        elseif not W.traveling then
+            W.traveling = true
+            releaseMotion()
+            setRunning(false)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end
+        RX.wbTravel()
+    else
+        W.present = false
+        W.traveling = false
+        if W.active then
+            RX["wbEnd"]()
+        elseif W.message == "waiting: Rush/Dungeon" then
+            W.message = "watching"
+        end
+    end
+end
+
+-- Netherwing Chest: OpenChest spends one chest key (GetData.ChestItemCount tells how many).
+function RX.chestTick()
+    local C = S.chest
+    if not C.auto then return end
+    local now = os.clock()
+    if now < C.next then return end
+    C.next = now + 1.7
+    local bp = Remotes:FindFirstChild("BattlePass")
+    local get, open = bp and bp:FindFirstChild("GetData"), bp and bp:FindFirstChild("OpenChest")
+    if not (get and open) then
+        C.message = "no remote"
+        return
+    end
+    local okD, d = inv(get)
+    if not okD or type(d) ~= "table" then
+        C.message = "data failed"
+        return
+    end
+    C.season = tostring(d.SeasonId or "")
+    C.keys = tonumber(d.ChestItemCount) or 0
+    if C.keys <= 0 then
+        C.message = "no keys"
+        return
+    end
+    local ok, res = inv(open)
+    if ok and res ~= false then
+        C.opened += 1
+        C.keys -= 1
+        C.message = "opened"
+    else
+        C.message = "open failed: " .. tostring(res):sub(1, 36)
+    end
+end
+
+function RX.setChestAuto(v)
+    local C = S.chest
+    C.auto = v == true
+    C.next = 0
+    C.message = C.auto and "starting" or ""
+    S.chest.silent = true
+    pcall(function() if ui.chestAutoToggle then ui.chestAutoToggle:SetValue(C.auto) end end)
+    S.chest.silent = false
+end
+
 if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end
 Library.ToggleKeybind = Library.Options.MenuKeybind
 Library:SetAdaptiveSize(true)
@@ -7616,6 +8002,16 @@ task.spawn(function()
 end)
 
 task.spawn(function()
+    -- a failing subsystem must not stop the others, but the error has to show up in the console
+    local lastLog = {}
+    local function step(name, fn)
+        local ok, err = pcall(fn)
+        if ok then return end
+        local now = os.clock()
+        if now - (lastLog[name] or -60) < 10 then return end
+        lastLog[name] = now
+        print("[Frutuoso HUB] Blade Odyssey " .. name .. " error: " .. tostring(err):sub(1, 160))
+    end
     while S.alive do
         local ok, err = pcall(farmStep)
         if not ok then
@@ -7627,19 +8023,21 @@ task.spawn(function()
             S.nextUI = now + 0.15
             pcall(updateLabels)
         end
-        pcall(bountyTick)
-        pcall(RX.statsTick)
-        pcall(RX.questsAutoTick)
-        pcall(RX.collectTick)
-        pcall(fishTick)
-        pcall(questsTick)
-        pcall(traitTick)
-        pcall(raceTick)
-        pcall(relicTick)
-        pcall(RX.rushTick)
-        pcall(RX.dungeonTick)
-        pcall(RX.nativeSkillsTick)
-        pcall(trackerTick)
+        if not S.worldboss.active then step("bountyTick", bountyTick) end
+        step("statsTick", RX.statsTick)
+        if not S.worldboss.active then step("questsAutoTick", RX.questsAutoTick) end
+        if not S.worldboss.active then step("collectTick", RX.collectTick) end
+        if not S.worldboss.active then step("fishTick", fishTick) end
+        step("questsTick", questsTick)
+        if not S.worldboss.active then step("traitTick", traitTick) end
+        step("raceTick", raceTick)
+        if not S.worldboss.active then step("relicTick", relicTick) end
+        step("rushTick", RX.rushTick)
+        step("dungeonTick", RX.dungeonTick)
+        step("worldBossTick", RX.worldBossTick)
+        step("chestTick", RX.chestTick)
+        step("nativeSkillsTick", RX.nativeSkillsTick)
+        step("trackerTick", trackerTick)
         task.wait(0.05)
     end
 end)
