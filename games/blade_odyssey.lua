@@ -2965,6 +2965,70 @@ ui.antiAfkToggle = EspBox:AddToggle("AntiAfk", {
     Callback = function(v) S.antiAfk = v == true end,
 })
 
+do
+    local StatBox = UI:ControlBox(PlayerTab, "Left", "Stats", "bar-chart-3")
+    local MAX_STAT = 5000
+    local KEYS = { Vitality = "VitalityStat", Weapon = "WeaponStat", Physical = "PhysicalStat", Magic = "MagicStat" }
+    local CHOICES = { "Vitality", "Weapon", "Physical", "Magic", "None" }
+    local cfg = { on = false, next = 0, order = { "Weapon", "Vitality", "None", "None" } }
+
+    local function statRemote(name)
+        local folder = Remotes:FindFirstChild("Stats")
+        return folder and folder:FindFirstChild(name)
+    end
+
+    StatBox:AddToggle("AutoStats", {
+        Text = "Auto Stats",
+        Default = false,
+        Callback = function(v)
+            cfg.on = v == true
+            cfg.next = 0
+        end,
+    })
+    for i, label in ipairs({ "1st priority", "2nd priority", "3rd priority", "4th priority" }) do
+        StatBox:AddDropdown("StatPriority" .. i, {
+            Text = label,
+            Values = CHOICES,
+            Default = cfg.order[i],
+            Callback = function(v)
+                cfg.order[i] = tostring(v or "None")
+                cfg.next = 0
+            end,
+        })
+    end
+    StatBox:AddButton({
+        Text = "Reset Stats",
+        Risky = true,
+        DoubleClick = true,
+        Func = function()
+            cfg.next = os.clock() + 1.5
+            local ok = fire(statRemote("ResetStats"))
+            pcall(function() Library:Notify({ Title = "Stats", Description = ok and "Stats reset" or "Reset unavailable", Time = 3 }) end)
+        end,
+    })
+
+    RX["statsTick"] = function()
+        if not cfg.on then return end
+        local now = os.clock()
+        if now < cfg.next then return end
+        cfg.next = now + 0.5
+        local stats = P:FindFirstChild("Stats")
+        local free = stats and stats:FindFirstChild("StatPoints")
+        local points = free and tonumber(free.Value) or 0
+        if points <= 0 then return end
+        for i = 1, 4 do
+            local key = KEYS[cfg.order[i]]
+            local value = key and stats:FindFirstChild(key)
+            local current = value and tonumber(value.Value)
+            if current and current < MAX_STAT then
+                fire(statRemote("AddPoint"), key, math.min(points, MAX_STAT - current))
+                cfg.next = now + 1
+                return
+            end
+        end
+    end
+end
+
 local StatsBox2 = UI:StatusBox(PlayerTab, "Right", "Status", "activity")
 ui.playerTiles = UI.Tiles(StatsBox2, {
     Columns = 2,
@@ -7564,6 +7628,7 @@ task.spawn(function()
             pcall(updateLabels)
         end
         pcall(bountyTick)
+        pcall(RX.statsTick)
         pcall(RX.questsAutoTick)
         pcall(RX.collectTick)
         pcall(fishTick)
