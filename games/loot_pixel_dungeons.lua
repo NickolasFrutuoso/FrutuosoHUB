@@ -162,6 +162,13 @@ local S = {
     difficulty = "easy",
     -- Rewards
     autoDaily = true,
+    autoVault = true,     -- free Vault opening in town (every few hours)
+    autoCampfire = true,  -- collect the Campfire gold/XP bank
+    autoStay = true,      -- claim the Stay Reward when it is ready
+    vaultNote = "—", campNote = "—", stayNote = "—",
+    vaultAt = 0, vaultCheckAt = 0, campAt = 0, stayAt = 0,
+    hubGoal = nil, hubBlockUntil = 0,
+    runsDone = 0, wasInRun = false, gold0 = nil, xpGain = 0, xpPrev = nil,
     -- Gear
     autoEquip = false,
     -- Player
@@ -241,6 +248,7 @@ local PREF_KEYS = {
     "autoDodge", "autoLoot", "autoBoon", "autoTraps", "autoSell",
     "sellRarities", "sellWhenFull", "hardcore", "hcChoice", "kiteRange",
     "dungeon", "difficulty", "autoDaily", "autoEquip", "antiAfk", "autoStats",
+    "autoVault", "autoCampfire", "autoStay",
     "statName",
 }
 
@@ -1205,6 +1213,16 @@ RX.combatTick = function()
     S.level = tonumber(P:GetAttribute("Level")) or 1
     S.xp = tonumber(P:GetAttribute("XP")) or 0
     S.xpNext = tonumber(P:GetAttribute("XPNext")) or 0
+    -- session counters (runs finished, gold/xp per hour)
+    if S.gold0 == nil then S.gold0 = S.gold end
+    if S.xpPrev and S.xp > S.xpPrev then S.xpGain = S.xpGain + (S.xp - S.xpPrev) end
+    S.xpPrev = S.xp
+    if info.inRun then
+        S.wasInRun = true
+    elseif S.wasInRun and info.zone == "hub" then
+        S.wasInRun = false
+        S.runsDone = S.runsDone + 1
+    end
     local now = os.clock()
     if S.autoFinisher then
         local pm = tonumber(P:GetAttribute("PartyMeter")) or 0
@@ -1440,6 +1458,131 @@ RX.combatTick = function()
     if S.autoSkills then RX.skillsCast(best, x, z, bd, now) end
 end
 
+--// ===================== TOWN REWARDS =====================
+-- Vault (free opening) needs the character next to the vault station, so the run loop
+-- waits while the character walks there. Campfire and Stay Reward are plain claims.
+RX.stationPos = function(id)
+    local hub = RX.module("HubData")
+    for _, st in ipairs(type(hub) == "table" and hub.stations or {}) do
+        if st.id == id then return tonumber(st.x) or 0, tonumber(st.z) or 0, tonumber(st.r) or 3 end
+    end
+    return nil
+end
+
+RX.hubCall = function(name, ...)
+    local rem = RX.moduleChild("Remotes", name)
+    if not rem then
+        local pd = RX.pd()
+        rem = pd and pd:FindFirstChild(name)
+    end
+    if not rem then return false, "no remote" end
+    local args = { ... }
+    local ok, a, b = pcall(function() return rem:InvokeServer(table.unpack(args)) end)
+    if not ok then return false, tostring(a) end
+    return a, b
+end
+
+-- walks to a town station; true once inside its radius
+RX.walkTo = function(tx, tz, r)
+    local x, z = RX.pos()
+    local dx, dz = tx - x, tz - z
+    local d = math.sqrt(dx * dx + dz * dz)
+    local G = S.hubGoal
+    if d <= math.max(1, r - 0.8) then
+        RX.stopMove()
+        return true
+    end
+    local now = os.clock()
+    if not G.best or d < G.best - 0.3 then
+        G.best = d
+        G.progAt = now
+    end
+    local ux, uz = dx / d, dz / d
+    if now - (G.progAt or now) > 1.2 then
+        -- blocked by a prop: slide sideways for a moment
+        G.sideUntil = now + 0.7
+        G.side = -(G.side or 1)
+        G.progAt = now
+    end
+    if G.sideUntil and now < G.sideUntil then
+        ux, uz = ux * 0.3 - uz * G.side, uz * 0.3 + ux * G.side
+    end
+    local ik = RX.ik()
+    if ik then
+        local sx, sy = RX.joyFor(ux, uz)
+        pcall(function() ik.touchMove = Vector2.new(sx, sy) end)
+    end
+    return false
+end
+
+RX.hubTick = function()
+    local now = os.clock()
+    -- Stay Reward: the attribute drops to 0 when it can be claimed
+    if S.autoStay and P:GetAttribute("StayRewardAt") == 0 and now - S.stayAt > 20 then
+        S.stayAt = now
+        local res = RX.hubCall("StayReward", "claim")
+        S.stayNote = (type(res) == "table" and res.ok) and "claimed" or "retry"
+    end
+    -- Campfire bank (gold/xp earned while resting)
+    local cg = tonumber(P:GetAttribute("CampfireGold")) or 0
+    local cx = tonumber(P:GetAttribute("CampfireXP")) or 0
+    if S.autoCampfire and (cg > 0 or cx > 0) and now - S.campAt > 20 and not S.hubGoal then
+        S.campAt = now
+        local ok, res = RX.hubCall("Campfire", "claim")
+        if ok then
+            S.campNote = "+" .. RX.fmt(cg) .. " g, +" .. RX.fmt(cx) .. " xp"
+        elseif tostring(res):lower():find("walk") and now > S.hubBlockUntil then
+            S.hubGoal = { id = "campfire", action = "campfire", since = now }
+        else
+            S.campNote = tostring(res)
+        end
+    end
+    -- Vault: check the free opening every 2 min
+    if S.autoVault and not S.hubGoal and now > S.hubBlockUntil and now - S.vaultCheckAt > 120 then
+        S.vaultCheckAt = now
+        local res = RX.hubCall("Vault", "state")
+        local st = type(res) == "table" and res.state or nil
+        if type(st) == "table" then
+            if (tonumber(st.stash) or 0) > 0 then RX.hubCall("Vault", "collect") end
+            if st.free == true and st.ready == true and st.pending ~= true then
+                S.hubGoal = { id = "vault", action = "vault", since = now }
+                S.vaultNote = "free · walking"
+            else
+                local left = tonumber(st.resetIn)
+                S.vaultNote = left and ("next in " .. math.floor(left / 60) .. " min") or "not ready"
+            end
+        end
+    end
+    local G = S.hubGoal
+    if not G then return false end
+    if now - G.since > 20 then
+        -- could not reach it: try again in 10 min
+        RX.stopMove()
+        S.hubGoal = nil
+        S.hubBlockUntil = now + 600
+        if G.action == "vault" then S.vaultNote = "could not reach the vault" end
+        return false
+    end
+    local tx, tz, r = RX.stationPos(G.id)
+    if not tx then
+        S.hubGoal = nil
+        return false
+    end
+    if not RX.walkTo(tx, tz, r) then return true end
+    if G.action == "vault" then
+        local res = RX.hubCall("Vault", "open")
+        task.wait(0.6)
+        RX.hubCall("Vault", "collect")
+        S.vaultNote = (type(res) == "table" and res.ok) and "opened" or tostring(type(res) == "table" and res.err or res)
+        S.vaultCheckAt = now
+    elseif G.action == "campfire" then
+        local ok, res = RX.hubCall("Campfire", "claim")
+        S.campNote = ok and "claimed" or tostring(res)
+    end
+    S.hubGoal = nil
+    return false
+end
+
 --// ===================== AUTO RUN =====================
 RX.runTick = function()
     if not S.autoRun then
@@ -1464,6 +1607,10 @@ RX.runTick = function()
     end
     if zone ~= "hub" then
         S.runNote = "wait"
+        return
+    end
+    if RX.hubTick() then
+        S.runNote = "town: " .. tostring(S.hubGoal and S.hubGoal.id or "")
         return
     end
     local leader = party.leader == P.UserId
@@ -1959,6 +2106,8 @@ ui.fWave = UI.Row(FarmStatus, { Label = "Wave", Value = "—" })
 ui.fEnemies = UI.Row(FarmStatus, { Label = "Enemies", Value = "0" })
 ui.fTarget = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
 ui.fRunNote = UI.Row(FarmStatus, { Label = "Run", Value = "off" })
+ui.fRuns = UI.Row(FarmStatus, { Label = "Runs", Value = "0" })
+ui.fRates = UI.Row(FarmStatus, { Label = "Per hour", Value = "—" })
 ui.fMessage = UI.Row(FarmStatus, { Label = "Message", Value = "—",
     Last = true })
 
@@ -1992,6 +2141,34 @@ ui.autoBoonToggle = RewardsBox:AddToggle("AutoBoon", {
         RX.savePrefs()
     end,
 })
+ui.autoVaultToggle = RewardsBox:AddToggle("AutoVault", {
+    Text = "Auto Vault (free)",
+    Default = S.autoVault,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoVault = v == true
+        S.vaultCheckAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.autoCampfireToggle = RewardsBox:AddToggle("AutoCampfire", {
+    Text = "Auto Campfire",
+    Default = S.autoCampfire,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoCampfire = v == true
+        RX.savePrefs()
+    end,
+})
+ui.autoStayToggle = RewardsBox:AddToggle("AutoStay", {
+    Text = "Auto Stay Reward",
+    Default = S.autoStay,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoStay = v == true
+        RX.savePrefs()
+    end,
+})
 UI.ButtonRow(RewardsBox, {
     { Text = "Claim Daily", Func = function()
         S.dailyAt = 0
@@ -2002,7 +2179,10 @@ UI.ButtonRow(RewardsBox, {
 local RewardsStatus = UI:StatusBox(RewardsTab, "Right", "Status", "activity")
 ui.rDaily = UI.Row(RewardsStatus, { Label = "Daily", Value = "—" })
 ui.rBoon = UI.Row(RewardsStatus, { Label = "Boon", Value = "—" })
-ui.rLoot = UI.Row(RewardsStatus, { Label = "Loot", Value = "—",
+ui.rLoot = UI.Row(RewardsStatus, { Label = "Loot", Value = "—" })
+ui.rVault = UI.Row(RewardsStatus, { Label = "Vault", Value = "—" })
+ui.rCamp = UI.Row(RewardsStatus, { Label = "Campfire", Value = "—" })
+ui.rStay = UI.Row(RewardsStatus, { Label = "Stay Reward", Value = "—",
     Last = true })
 
 --// --------------------- GEAR TAB ---------------------
@@ -2211,6 +2391,9 @@ RX.applyUI = function()
             ui.sellFullToggle:SetValue(S.sellWhenFull) end
         if ui.kiteSlider then ui.kiteSlider:SetValue(S.kiteRange) end
         if ui.autoDailyToggle then ui.autoDailyToggle:SetValue(S.autoDaily) end
+        if ui.autoVaultToggle then ui.autoVaultToggle:SetValue(S.autoVault) end
+        if ui.autoCampfireToggle then ui.autoCampfireToggle:SetValue(S.autoCampfire) end
+        if ui.autoStayToggle then ui.autoStayToggle:SetValue(S.autoStay) end
         if ui.autoEquipToggle then
             ui.autoEquipToggle:SetValue(S.autoEquip) end
         if ui.antiAfkToggle then ui.antiAfkToggle:SetValue(S.antiAfk) end
@@ -2266,6 +2449,26 @@ RX.refreshLabels = function()
         if S.boon then bn = "pick..." end
         ui.rBoon:SetValue(tostring(bn)) end
     if ui.rLoot then ui.rLoot:SetValue(tostring(S.lootNote)) end
+    if ui.rVault then ui.rVault:SetValue(tostring(S.vaultNote)) end
+    if ui.rCamp then ui.rCamp:SetValue(tostring(S.campNote)) end
+    if ui.rStay then
+        local at = tonumber(P:GetAttribute("StayRewardAt")) or 0
+        local sn = S.stayNote
+        if sn == "—" and at > 0 then
+            local left = at - RX.serverNow()
+            if left > 0 then sn = "in " .. math.floor(left / 3600) .. "h " .. math.floor(left % 3600 / 60) .. "m" end
+        end
+        ui.rStay:SetValue(tostring(sn))
+    end
+    if ui.fRuns then ui.fRuns:SetValue(tostring(S.runsDone)) end
+    if ui.fRates then
+        local el = os.clock() - (S.sessionAt or os.clock())
+        if el > 60 then
+            local g = math.max(0, (S.gold or 0) - (S.gold0 or S.gold or 0))
+            ui.fRates:SetValue(RX.fmt(math.floor(g * 3600 / el)) .. " g · "
+                .. RX.fmt(math.floor(S.xpGain * 3600 / el)) .. " xp")
+        end
+    end
     if ui.gPower then
         ui.gPower:SetValue(RX.fmt(tonumber(P:GetAttribute("Power")) or 0))
     end
