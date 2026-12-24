@@ -1865,6 +1865,203 @@ end
 
 --// ===================== FARM TAB =====================
 do
+--// ===================== ACCESSORY PRESETS (one per farm activity) =====================
+-- Each farm tab has an "Accessories" multi-select. While that activity runs, the chosen
+-- accessories are equipped (within the player's AccessorySlots). With several automations on,
+-- the preset of the highest-priority activity wins (same order as the automations). With no
+-- activity, or an empty preset, nothing is touched. Relic farm keeps one slot for the relic
+-- (it must stay worn to charge) and never removes a relic item.
+do
+    local AP = { sets = {}, drops = {}, order = {}, next = 0, msg = "", shown = "", listKey = "", listNext = 0 }
+    S.accPreset = AP
+    local NONE = "\u{2014}"
+    local LABELS = {
+        rush = "Boss Rush", dungeon = "Dungeon", worldboss = "World Boss", void = "Void Portal",
+        relic = "Relic Farm", quests = "Quests", bounty = "Bounties", collect = "Collect",
+        fish = "Fishing", farm = "Farm",
+    }
+
+    local function accRemote(name)
+        local folder = Remotes:FindFirstChild("Accessories")
+        return folder and folder:FindFirstChild(name)
+    end
+    local function wornList()
+        local list = {}
+        local ok, val = pcall(function() return P.Stats.CurrentAccessory.Value end)
+        if not ok or type(val) ~= "string" then return list end
+        for item in string.gmatch(val, "[^,]+") do
+            item = item:match("^%s*(.-)%s*$")
+            if item ~= "" and item ~= "None" then list[#list + 1] = item end
+        end
+        return list
+    end
+    local function slotCount()
+        local ok, v = pcall(function() return P.Stats.AccessorySlots.Value end)
+        return (ok and tonumber(v)) or #wornList()
+    end
+    local function owns(name)
+        local inv = P:FindFirstChild("Inventory")
+        local it = inv and inv:FindFirstChild(name)
+        if not it then return false end
+        local ok, v = pcall(function() return it.Value end)
+        return not ok or tonumber(v) == nil or tonumber(v) > 0
+    end
+    local function isRelic(name)
+        if RC and type(RC.isRelic) == "function" then
+            local ok, r = pcall(RC.isRelic, name)
+            if ok then return r == true end
+        end
+        return false
+    end
+    -- owned accessories (relics are left out: the relic farm handles them)
+    local function ownedAccessories()
+        local set, list = {}, {}
+        local okI, Items = pcall(require, Modules:FindFirstChild("Items"))
+        local entries = okI and type(Items) == "table" and type(Items.items) == "table" and Items.items or {}
+        for _, e in ipairs(entries) do
+            local nm = type(e) == "table" and e[1]
+            if type(nm) == "string" and e[2] == "Accessory" and not set[nm] and not isRelic(nm) and owns(nm) then
+                set[nm] = true
+                list[#list + 1] = nm
+            end
+        end
+        for _, w in ipairs(wornList()) do
+            if not set[w] and not isRelic(w) then
+                set[w] = true
+                list[#list + 1] = w
+            end
+        end
+        table.sort(list)
+        return list
+    end
+
+    RX["accAddPreset"] = function(box, key, text)
+        AP.sets[key] = {}
+        AP.order[#AP.order + 1] = key
+        local okD, drop = pcall(function()
+            return box:AddDropdown("AccPreset_" .. key, {
+                Text = text or "Accessories",
+                Values = { NONE },
+                Default = 1,
+                Multi = true,
+                Searchable = true,
+                Callback = function(v)
+                    local set = {}
+                    if type(v) == "table" then
+                        for nm, on in pairs(v) do
+                            if on and nm ~= NONE then set[tostring(nm)] = true end
+                        end
+                    end
+                    AP.sets[key] = set
+                    AP.next = 0
+                end,
+            })
+        end)
+        if okD and drop then AP.drops[key] = drop end
+    end
+
+    RX["accRefresh"] = function(force)
+        local list = ownedAccessories()
+        if #list == 0 then list = { NONE } end
+        local k = table.concat(list, "|")
+        if not force and k == AP.listKey then return end
+        AP.listKey = k
+        for _, drop in pairs(AP.drops) do
+            pcall(function() drop:SetValues(list) end)
+        end
+    end
+
+    -- current activity, highest priority first (same order as the automations)
+    local function activity()
+        local kind = S.arena.on and S.arena.kind or ""
+        if S.rush.auto or kind == "rush" then return "rush" end
+        if S.dungeon.auto or kind == "dungeon" or P:GetAttribute("InDungeon") == true then return "dungeon" end
+        if S.worldboss.active then return "worldboss" end
+        if S.voidp.active then return "void" end
+        if S.relicFarm.auto then return "relic" end
+        if S.quests.complete then return "quests" end
+        if S.bounty.auto then return "bounty" end
+        if S.collect.auto then return "collect" end
+        if S.fish.auto then return "fish" end
+        if S.running then return "farm" end
+        return nil
+    end
+
+    local function show(text, tone)
+        if AP.shown == text then return end
+        AP.shown = text
+        pcall(function() if ui["accRow"] then ui["accRow"]:SetValue(text, tone) end end)
+    end
+
+    RX["accTick"] = function()
+        local now = os.clock()
+        if now >= AP.listNext then
+            AP.listNext = now + 20
+            pcall(RX["accRefresh"])
+        end
+        if now < AP.next then return end
+        AP.next = now + 1.5
+        local key = activity()
+        local preset = key and AP.sets[key]
+        if not key or not preset or next(preset) == nil then
+            show(NONE, "Muted")
+            return
+        end
+        local label = LABELS[key] or key
+        local ch = P.Character
+        local h = ch and ch:FindFirstChildOfClass("Humanoid")
+        if not h or h.Health <= 0 then return end
+        if RX["castBusy"] and RX["castBusy"]() then return end
+        local worn = wornList()
+        local isWorn = {}
+        for _, w in ipairs(worn) do isWorn[w] = true end
+        local slots = slotCount()
+        local relicMode = key == "relic"
+        -- relic farm: one slot stays for the relic, relic items are never removed here
+        local cap = relicMode and math.max(slots - 1, 0) or slots
+        local want = {}
+        for nm in pairs(preset) do
+            if owns(nm) or isWorn[nm] then want[#want + 1] = nm end
+        end
+        table.sort(want)
+        while #want > cap do table.remove(want) end
+        local wantSet = {}
+        for _, nm in ipairs(want) do wantSet[nm] = true end
+        local missing
+        for _, nm in ipairs(want) do
+            if not isWorn[nm] then
+                missing = nm
+                break
+            end
+        end
+        if not missing then
+            show(label .. ": " .. #want .. "/" .. cap .. (relicMode and " + relic" or ""), "Success")
+            return
+        end
+        -- slots usable by the preset right now
+        local used = 0
+        for _, w in ipairs(worn) do
+            if not (relicMode and isRelic(w)) then used += 1 end
+        end
+        if used < cap and #worn < slots then
+            fire(accRemote("RequestEquipAccessory"), missing)
+            show(label .. ": equipping " .. missing, "Neutral")
+            AP.next = now + 2
+            return
+        end
+        for i = #worn, 1, -1 do
+            local w = worn[i]
+            if not wantSet[w] and not (relicMode and isRelic(w)) then
+                fire(accRemote("RequestUnequipAccessory"), w)
+                show(label .. ": removing " .. w, "Neutral")
+                AP.next = now + 1
+                return
+            end
+        end
+        show(label .. ": no free slot", "Warning")
+    end
+end
+
 local FarmTab = Window:AddTab("Farm", "crosshair")
 -- catalogos separados: um dropdown para Mobs e outro para Bosses (dentro de Auto Farm)
 local farmMobChoices, farmBossChoices = {}, {}
@@ -1992,6 +2189,9 @@ ui.voidToggle = FarmBox:AddToggle("AutoVoidPortal", {
         RX["setVoidAuto"](v == true)
     end,
 })
+RX["accAddPreset"](FarmBox, "farm", "Farm Accessories")
+RX["accAddPreset"](FarmBox, "worldboss", "World Boss Accessories")
+RX["accAddPreset"](FarmBox, "void", "Void Portal Accessories")
 
 local WeaponBox = UI:ControlBox(FarmTab, "Left", "Weapons & Skills", "swords")
 ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
@@ -2072,6 +2272,7 @@ ui.bountyToggle = BountyBox:AddToggle("AutoBounty", {
         setBountyAuto(v)
     end,
 })
+RX["accAddPreset"](BountyBox, "bounty")
 local bountyKeys = {}
 for _, b in ipairs(BOUNTIES) do bountyKeys[#bountyKeys + 1] = tostring(b.Key or b.Mob) end
 ui.bountyDropdown = BountyBox:AddDropdown("BountyFarm", {
@@ -2272,6 +2473,7 @@ ui.relicToggle = RelicBox:AddToggle("RelicFarmAuto", {
         if setRelicFarm then setRelicFarm(v == true) end
     end,
 })
+RX["accAddPreset"](RelicBox, "relic")
 ui.relicUpgradeDropdown = RelicBox:AddDropdown("RelicUpgrade", {
     Text = "Upgrade",
     Values = { "I", "II", "III" },
@@ -2446,6 +2648,7 @@ ui.rushToggle = RushBox:AddToggle("RushAuto", {
         if setRushAuto then setRushAuto(v == true) end
     end,
 })
+RX["accAddPreset"](RushBox, "rush")
 ui.rushCraftToggle = RushBox:AddToggle("RushCraftKey", {
     Text = "Craft Key",
     Default = true,
@@ -2548,6 +2751,7 @@ ui.dungeonToggle = DungeonBox:AddToggle("DungeonAuto", {
         if setDungeonAuto then setDungeonAuto(v == true) end
     end,
 })
+RX["accAddPreset"](DungeonBox, "dungeon")
 ui.dungeonCraftToggle = DungeonBox:AddToggle("DungeonCraftKey", {
     Text = "Craft Key",
     Default = true,
@@ -2635,6 +2839,7 @@ ui.fishAutoToggle = FishBox:AddToggle("FishAuto", {
         end
     end,
 })
+RX["accAddPreset"](FishBox, "fish")
 ui.fishSellToggle = FishBox:AddToggle("FishAutoSell", {
     Text = "Auto Sell Fish",
     Default = true,
@@ -2697,6 +2902,7 @@ do
             RX.setCollectAuto(v == true)
         end,
     })
+    RX["accAddPreset"](CollectBox, "collect")
     local collectChoices = {}
     for _, k in ipairs(RX.collectCfg.order) do collectChoices[#collectChoices + 1] = k end
     ui.collectItems = CollectBox:AddDropdown("CollectItems", {
@@ -2769,6 +2975,7 @@ do
             RX.setQuestsAuto(v == true)
         end,
     })
+    RX["accAddPreset"](QuestsBox, "quests")
     ui.questsSelect = QuestsBox:AddDropdown("QuestsSelect", {
         Text = "Select Quests",
         Values = {},
@@ -3136,6 +3343,7 @@ ui.pRaceRow = UI.Row(StatsBox2, { Label = "Race", Value = "—" })
 ui.pWeaponRow = UI.Row(StatsBox2, { Label = "Weapon", Value = "—" })
 ui.pFruitRow = UI.Row(StatsBox2, { Label = "Fruit", Value = "—" })
 ui.pPowerRow = UI.Row(StatsBox2, { Label = "Power", Value = "—" })
+ui.accRow = UI.Row(StatsBox2, { Label = "Accessories", Value = "—" })
 ui.pTimeRow = UI.Row(StatsBox2, { Label = "Session", Value = "0 min", Last = true })
 end
 
@@ -8329,6 +8537,14 @@ task.spawn(function()
         RX.questsSyncDropdown()
         RX.questsUpdateStatus()
     end)
+    -- Autoload config: applied only after the dynamic lists are filled (accessories, weapons and
+    -- skills, quests); a multi dropdown drops any saved value that is not in its list yet.
+    pcall(function() RX["accRefresh"](true) end)
+    pcall(refreshWeapons)
+    task.wait(1)
+    if S.alive and Library.SaveManager then
+        pcall(function() Library.SaveManager:LoadAutoloadConfig() end)
+    end
 end)
 
 -- Camera watchdog: some game effects (death camera, skill cinematics, NPC dialogue, cutscenes)
@@ -8400,6 +8616,7 @@ task.spawn(function()
         end
         if not (S.worldboss.active or S.voidp.active) then step("bountyTick", bountyTick) end
         step("statsTick", RX.statsTick)
+        step("accTick", RX["accTick"])
         if not (S.worldboss.active or S.voidp.active) then step("questsAutoTick", RX.questsAutoTick) end
         if not (S.worldboss.active or S.voidp.active) then step("collectTick", RX.collectTick) end
         if not (S.worldboss.active or S.voidp.active) then step("fishTick", fishTick) end
