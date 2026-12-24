@@ -303,7 +303,7 @@ local S = {
         auto = false, silent = false, craftKey = true, difficulty = "Easy", next = 0,
         phase = "idle", message = "", lastResult = "",
         active = false, wasActive = false, wave = 0, keys = 0, coins = 0, clears = 0, best = 0, level = 0,
-        finished = 0, info = nil, upgrades = nil, recipe = nil, lastTp = 0, lastNear = 0,
+        finished = 0, info = nil, upgrades = nil, recipe = nil, lastTp = 0, lastNear = 0, pivotAt = 0,
         startedAt = 0, clearsPrev = 0,
         upAuto = false, upSel = {}, upMsg = "", upBought = 0, upNext = 0,
         mAuto = false, mSel = {}, mMsg = "", mBought = 0, mNext = 0, mInfo = nil,
@@ -438,6 +438,7 @@ local function ensureMotion(root)
         autoRotate = (h and h.AutoRotate) ~= false,
         stateMachine = h and h.EvaluateStateMachine,
         collisions = collisions,
+        lastPlaced = 0,
     }
     if h then h.AutoRotate = false end
     return S.motion
@@ -445,6 +446,7 @@ end
 
 local function placeCharacter(root, destination, look)
     if not root.Parent then return end
+    if S.motion and S.motion.root == root then S.motion.lastPlaced = os.clock() end
     if look then
         root.CFrame = CFrame.lookAt(destination, look)
     else
@@ -731,7 +733,7 @@ end
 
 local function pickPortal(targetName)
     local list = portalList()
-    local hint = S.islandOf[targetName] or HINTS[targetName]
+    local hint = HINTS[targetName] or S.islandOf[targetName]
     local ordered = {}
     if hint then
         for _, p in ipairs(list) do
@@ -756,8 +758,9 @@ local function travelTick(targetName, root)
         local near = part and (root.Position - part.Position).Magnitude < 350
         if near and os.clock() - t.started > 0.5 then
             t.arrivedAt = t.arrivedAt or os.clock()
-            S.islandOf[targetName] = t.name
             if findAnyModel(targetName) then
+                -- only remember the island once the target was actually found there
+                S.islandOf[targetName] = t.name
                 S.travel = nil
                 S.tried = {}
                 return
@@ -961,17 +964,18 @@ end
 -- Spawn parts (Workspace.Spawners.<Island> named after the mob): where the mob spawns
 local function spawnerList(mobName, islandName)
     local sp = workspace:FindFirstChild("Spawners")
-    if not sp then return {} end
-    local list = {}
-    local function collect(folder)
-        for _, c in ipairs(folder:GetChildren()) do
-            if c:IsA("BasePart") and c.Name == mobName then list[#list + 1] = c end
-        end
+    if not sp or not islandName then return {} end
+    -- only the pads of this island: never scan every Spawners folder (that used to hop the
+    -- character straight to another island, bypassing the portal)
+    local folderName = tostring(islandName)
+    if not sp:FindFirstChild(folderName) and folderName == "Mushroom Village" then
+        folderName = "Mushroom Island"
     end
-    local folder = islandName and sp:FindFirstChild(islandName)
-    if folder then collect(folder) end
-    if #list == 0 then
-        for _, f in ipairs(sp:GetChildren()) do collect(f) end
+    local folder = sp:FindFirstChild(folderName)
+    if not folder then return {} end
+    local list = {}
+    for _, c in ipairs(folder:GetChildren()) do
+        if c:IsA("BasePart") and c.Name == mobName then list[#list + 1] = c end
     end
     return list
 end
@@ -982,7 +986,11 @@ end
 local function hopTick(root)
     local name = S.selectedTarget
     if not name then return false end
-    local island = S.islandOf[name] or currentIslandName()
+    -- only hop spawner pads of the island the character is on; otherwise farmStep falls
+    -- through to travelTick (portal travel)
+    local here = currentIslandName()
+    local island = HINTS[name] or S.islandOf[name] or here
+    if here and island ~= here then return false end
     local now = os.clock()
     if S.hop.name ~= name or S.hop.island ~= tostring(island) or #S.hop.list == 0 or now - (S.hop.builtAt or 0) > 3 then
         S.hop.list = spawnerList(name, island)
@@ -1297,6 +1305,12 @@ end
 local hbErr = { n = 0, last = 0, msg = "" }
 local function heartbeatStep(dt)
     if not S.alive then return end
+    -- Ground safety (arena modes): the farm keeps CanCollide=false in HumanoidStateType.Physics,
+    -- so if placement stops (cast, dead target, knockback) the character falls through the
+    -- 1-stud arena floor. Runs before castGuard and never touches the root during a cast.
+    if (S.arena.on or S.rush.auto or S.dungeon.auto) and RX["groundSafety"] then
+        pcall(RX["groundSafety"])
+    end
     -- While the game is casting a skill (e.g. Judgment Cut cutscene), never move the root or
     -- change its state; teleporting/moving during a cast leaves the character invisible and
     -- stuck in CastingSkill. Also recovers leftover Vanish loops / stuck casts.
@@ -1310,7 +1324,7 @@ local function heartbeatStep(dt)
             local c, r, maxDy, reach
             if S.arena.on then
                 c = RX.arenaCenter(S.arena.kind)
-                r, maxDy, reach = 60, 90, 10
+                r, maxDy, reach = (RX["arenaRadius"] or 135) * 0.9, 90, 10
             else
                 c, r = RX.islandGuard()
                 maxDy = 220
@@ -1322,6 +1336,8 @@ local function heartbeatStep(dt)
                 if flat.Magnitude > r or dy > maxDy or dy < -maxDy then
                     local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(1, 0, 0)
                     simpleTeleport(Vector3.new(c.X + dir.X * reach, c.Y + 5, c.Z + dir.Z * reach), c)
+                    if S.motion then S.motion.lastPlaced = os.clock() end
+                    return
                 end
             end
         end
@@ -1336,24 +1352,59 @@ local function heartbeatStep(dt)
     -- Mobs with a server combat box (HitboxSize/HitboxOffset attributes, e.g. Giant Statue and
     -- Colossal Titan): stand INSIDE that box and face its center. Standing S.distance behind
     -- the root could leave the character just outside the narrow box, so skills (which test
-    -- against the box) missed while M1 still connected.
+    -- against the box) missed while M1 still connected. In arena runs every mob with both
+    -- attributes uses the box (small boxes like Thunder God use the box center, 3-4 studs).
     local anchorPos = tr.Position
     local combatBox = false
     local hbSize = m:GetAttribute("HitboxSize")
     local hbOff = m:GetAttribute("HitboxOffset")
+    local inArena = S.arena.on == true
+    if inArena and (typeof(hbSize) ~= "Vector3" or typeof(hbOff) ~= "CFrame") then
+        -- Boss Rush clones do not carry the hitbox attributes; the world copy (same name in
+        -- workspace.Mobs/ClientMobs) does. Reuse its HitboxSize/HitboxOffset.
+        local foundBox = false
+        for _, folderName in ipairs({ "Mobs", "ClientMobs" }) do
+            local folder = workspace:FindFirstChild(folderName)
+            if folder then
+                for _, twin in ipairs(folder:GetChildren()) do
+                    if twin ~= m and twin.Name == m.Name then
+                        local sz2 = twin:GetAttribute("HitboxSize")
+                        local of2 = twin:GetAttribute("HitboxOffset")
+                        if typeof(sz2) == "Vector3" and typeof(of2) == "CFrame" then
+                            hbSize, hbOff = sz2, of2
+                            foundBox = true
+                            break
+                        end
+                    end
+                end
+            end
+            if foundBox then break end
+        end
+    end
     local hbOffDist = typeof(hbOff) == "CFrame" and hbOff.Position.Magnitude or 0
-    if typeof(hbSize) == "Vector3" and (hbSize.Y >= 18 or math.max(hbSize.X, hbSize.Z) >= 18 or hbOffDist >= 5) then
+    local useBox = typeof(hbSize) == "Vector3" and (
+        (inArena and typeof(hbOff) == "CFrame")
+        or hbSize.Y >= 18 or math.max(hbSize.X, hbSize.Z) >= 18 or hbOffDist >= 5
+    )
+    if useBox then
         combatBox = true
         if typeof(hbOff) == "CFrame" then
             local c = (tr.CFrame * hbOff).Position
-            if (c - tr.Position).Magnitude < 120 then
+            if inArena or (c - tr.Position).Magnitude < 120 then
                 anchorPos = c
             end
         end
     end
     local dist = S.distance
     if combatBox then
-        local cap = math.max(2, math.min(hbSize.X, hbSize.Z) * 0.25)
+        local minDim = math.min(hbSize.X, hbSize.Z)
+        local cap = math.min(12, math.max(2, minDim * 0.25))
+        if inArena and minDim < 12 then
+            -- small box (e.g. Thunder God 10.3x13.5x6.2): center anchor, 3-4 studs,
+            -- never beyond 90% of the box half-extent along the placement axis
+            cap = math.min(3.5, minDim * 0.45)
+            cap = math.max(1.5, cap)
+        end
         dist = math.max(1, math.min(dist, cap))
     end
     local base = CFrame.new(anchorPos) * tr.CFrame.Rotation
@@ -1405,7 +1456,10 @@ local function heartbeatStep(dt)
     S.lastGroundY = ground
 
     -- test (b): if already glued to the destination, do not rewrite the CFrame every frame
-    if S.repositionEps > 0 and (root.Position - dest).Magnitude < S.repositionEps then return end
+    if S.repositionEps > 0 and (root.Position - dest).Magnitude < S.repositionEps then
+        if S.motion then S.motion.lastPlaced = os.clock() end
+        return
+    end
     placeCharacter(root, dest, look)
 end
 
@@ -2540,7 +2594,7 @@ RX.collectCfg = {
     items = {
         ["Mushroom"]      = { island = "Mushroom Village", obj = "Mushroom", action = "Collect" },
         ["Apple"]         = { island = "Mushroom Village", obj = "Apple", action = "Collect" },
-        ["Desert Spices"] = { island = "Red Valley", obj = "Mushroom", action = "Collect", pathHas = "CactusFlower" },
+        ["Desert Spices"] = { island = "Red Valley", obj = "Desert Spices", action = "Collect", pathHas = "CactusFlower" },
         ["Spicy Fruit"]   = { island = "Skull Island", obj = "Spicy Fruit", action = "Collect" },
         ["Frozen Flower"] = { island = "Snow Peaks", obj = "Frozen Flower", action = "Collect" },
         ["Ancient Ice"]   = { island = "Snow Peaks", obj = "Ancient Ice", action = "Mine" },
@@ -3344,42 +3398,39 @@ local function bountyTick()
         -- (the active bounty branch will take over the farm and restore the selection on off)
         if not bestIdx and fallbackIdx then bestIdx, bestGold = fallbackIdx, fallbackGold end
         if bestIdx then
-            -- Aceitar bounty exige estar junto ao board (Mushroom Village): viaja primeiro.
-            if currentIslandName() ~= "Mushroom Village" then
-                if not S.bounty.boardPause then
-                    S.bounty.boardPause = true
-                    S.bounty.boardWasRunning = S.running
-                    if S.running then
-                        setRunning(false)
-                        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
-                    end
-                end
-                fire(Remotes.RequestTeleport, "Mushroom Village")
-                S.bounty.lastMsg = "going to Bounty Board"
-                S.bounty.next = os.clock() + 3.0
+            -- Try the server first, from wherever the character is: the old code always
+            -- travelled to the Bounty Board before every Accept (and back again), even when
+            -- the server would have taken it. The board trip is only made when the server
+            -- really answers TooFar, and it is kept as short as possible.
+            local okA, resA, errA = inv(Remotes.BountyRequest, "Accept", bestIdx)
+            if okA and resA == true then
+                S.bounty.lastMsg = ""
+                S.bounty.tpAt = nil
+                S.bounty.next = os.clock() + 1.2
             else
-                local okA, resA, errA = inv(Remotes.BountyRequest, "Accept", bestIdx)
-                if okA and resA == true then
-                    S.bounty.lastMsg = ""
-                    S.bounty.next = os.clock() + 1.2
-                else
-                    local code = type(errA) == "string" and errA or ""
-                    if code:lower():find("far") then
-                        if not S.bounty.boardPause then
-                            S.bounty.boardPause = true
-                            S.bounty.boardWasRunning = S.running
-                            if S.running then
-                                setRunning(false)
-                                pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
-                            end
+                local code = type(errA) == "string" and errA or ""
+                if code:lower():find("far") then
+                    if not S.bounty.boardPause then
+                        S.bounty.boardPause = true
+                        S.bounty.boardWasRunning = S.running
+                        if S.running then
+                            setRunning(false)
+                            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
                         end
-                        fire(Remotes.RequestTeleport, "Mushroom Village")
-                        S.bounty.lastMsg = "traveling to Bounty Board"
-                        S.bounty.next = os.clock() + 3.0
-                    else
-                        S.bounty.lastMsg = code ~= "" and code or "accept failed"
-                        S.bounty.next = os.clock() + (code == "Cooldown" and 5 or 2)
                     end
+                    local nowT = os.clock()
+                    -- one RequestTeleport per trip (re-sent only if the first one was lost, or if
+                    -- the Accept is still TooFar after arriving: the spawn point is next to the board)
+                    if nowT - (S.bounty.tpAt or 0) > 5 then
+                        S.bounty.tpAt = nowT
+                        fire(Remotes.RequestTeleport, "Mushroom Village")
+                    end
+                    S.bounty.lastMsg = "traveling to Bounty Board"
+                    -- poll fast while travelling so the Accept goes out as soon as we arrive
+                    S.bounty.next = nowT + 0.5
+                else
+                    S.bounty.lastMsg = code ~= "" and code or "accept failed"
+                    S.bounty.next = os.clock() + (code == "Cooldown" and 5 or 2)
                 end
             end
         else
@@ -4364,9 +4415,29 @@ function RX.arenaMobList(kind)
     return out
 end
 
+RX["arenaRadius"] = 135
+
 function RX.arenaIslandLoaded()
+    -- StreamingEnabled lists the island folder before its parts exist; the arena only counts as
+    -- loaded when the parts (arenaCenter/rushAltarPos need BaseParts) are really streamed in.
+    return RX.arenaCenter("rush") ~= nil or RX.rushAltarPos() ~= nil
+end
+
+-- Streaming fallback: Model:GetPivot() works even with zero BaseParts (empty shell model).
+function RX.rushArenaPivot()
     local E = workspace:FindFirstChild("Environment")
-    return E ~= nil and E:FindFirstChild("Rush Altar") ~= nil
+    local isl = E and E:FindFirstChild("Rush Altar")
+    local arena = isl and isl:FindFirstChild("BossRushArena")
+    if not arena then return nil end
+    for _, m in ipairs({ arena:FindFirstChild("Boss Rush Keeper"), arena:FindFirstChild("Center"), arena }) do
+        if m then
+            local ok, cf = pcall(function() return m:GetPivot() end)
+            if ok and typeof(cf) == "CFrame" and cf.Position.Magnitude > 0 then
+                return cf.Position
+            end
+        end
+    end
+    return nil
 end
 
 function RX.rushAltarPos()
@@ -4563,6 +4634,55 @@ function RX.arenaCenter(kind)
     local ac = interior and interior:FindFirstChild("ArenaCenter")
     local p = ac and (ac:IsA("BasePart") and ac or ac:FindFirstChildWhichIsA("BasePart", true))
     return p and p.Position or nil
+end
+
+-- Ground safety (arena modes): the farm keeps CanCollide=false in HumanoidStateType.Physics;
+-- when placement stops (cast, dead target, knockback) gravity pulls the root through the
+-- 1-stud arena floor. Only acts when the root is clearly below the floor (or falling fast)
+-- and never touches the root during a cast cutscene.
+function RX.groundSafety()
+    local now = os.clock()
+    if (S.respawnFixAt or 0) > 0 and now - S.respawnFixAt < 6 then return end
+    local ch, h, root = body()
+    if not h or not root then return end
+    -- During a cast the root is anchored by castGuard: only keep it above the floor, never
+    -- release motion or change its state (the cast cutscene must not be disturbed).
+    if (RX["castBusy"] and RX["castBusy"]()) or S.castAnchored ~= nil then
+        pcall(RX["floorFix"], root, ch, h)
+        return
+    end
+    -- (b) motion active but placeCharacter has not run for >0.15 s: restore collision/state
+    if S.motion and (S.motion.root ~= root or now - (S.motion.lastPlaced or 0) > 0.15) then
+        releaseMotion()
+        ch, h, root = body()
+        if not h or not root then return end
+    end
+    local kind = S.arena.on and S.arena.kind or nil
+    local c = kind and RX.arenaCenter(kind) or nil
+    local rag = h.HipHeight + root.Size.Y / 2
+    local gy = groundYAt(root.Position.X, root.Position.Z, root.Position.Y, ch)
+    if not gy then
+        -- the root may already be under the floor: cast from the arena/last known ground
+        local fromY = root.Position.Y
+        if c then fromY = math.max(fromY, c.Y) end
+        if S.lastGroundY then fromY = math.max(fromY, S.lastGroundY) end
+        if S.lastSafePos then fromY = math.max(fromY, S.lastSafePos.Y) end
+        gy = groundYAt(root.Position.X, root.Position.Z, fromY + 20, ch)
+    end
+    local vy = root.AssemblyLinearVelocity.Y
+    -- (a) below the floor or falling fast: back to the top of the ground at the same XZ
+    -- (threshold -0.5: never below ground + rootAboveGround - 0.5, same as floorFix)
+    if gy and (root.Position.Y < gy + rag - 0.5 or vy < -40) then
+        root.CFrame = CFrame.new(root.Position.X, gy + rag + 1, root.Position.Z) * root.CFrame.Rotation
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        if S.motion then S.motion.lastPlaced = now end
+    end
+    -- (c) far below the arena center: pull the root back to the arena center (+5 in Y)
+    if c and root.Position.Y < c.Y - 8 then
+        simpleTeleport(Vector3.new(c.X, c.Y + 5, c.Z), c)
+        if S.motion then S.motion.lastPlaced = os.clock() end
+    end
 end
 
 -- Hands the arena wave to the normal farm loop: selects the nearest live arena mob by
@@ -4801,28 +4921,53 @@ function RX.rushTick()
         RX.arenaEnd()
         if not R.auto then return end
     end
-    if not RX.arenaIslandLoaded() then
+    -- StreamingEnabled: the Rush Altar folder can exist without BaseParts (unstreamed shell),
+    -- so only proceed when arenaCenter/rushAltarPos return a real position and we are near it.
+    local now = os.clock()
+    local pos = RX.arenaCenter("rush") or RX.rushAltarPos()
+    local flatDist = nil
+    if pos then
+        flatDist = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z).Magnitude
+    end
+    if not pos or (flatDist and flatDist > 300) then
         R.phase = "prepare"
-        if os.clock() - (R.lastTp or 0) > 8 then
-            R.lastTp = os.clock()
+        -- (b) far away or no position: the game's own teleport to Rush Altar, every 8 s
+        if now - (R.lastTp or 0) > 8 then
+            R.lastTp = now
+            R.pivotAt = 0
             fire(Remotes.RequestTeleport, "Rush Altar")
+            R.message = "traveling to Rush Altar"
+            return
+        end
+        if not pos then
+            -- (c) no parts yet: wait for streaming, then hop with the BossRushArena/Keeper pivot
+            -- (Model:GetPivot works without BaseParts) and wait up to ~6 s for the parts
+            if (R.pivotAt or 0) > 0 and now - R.pivotAt < 6 then
+                R.message = "going to the arena"
+                return
+            end
+            if (R.lastTp or 0) > 0 and now - R.lastTp >= 2 then
+                local pv = RX.rushArenaPivot()
+                if pv then
+                    R.pivotAt = now
+                    teleportNearPos(pv)
+                    R.message = "going to the arena"
+                    return
+                end
+            end
         end
         R.message = "traveling to Rush Altar"
         return
     end
     -- stand inside the arena (the server refuses Start from outside: "NotInArena")
-    local pos = RX.arenaCenter("rush") or RX.rushAltarPos()
-    if pos then
-        local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
-        if flat.Magnitude > 30 then
-            if os.clock() - (R.lastNear or 0) > 2 then
-                R.lastNear = os.clock()
-                teleportNearPos(pos)
-            end
-            R.phase = "prepare"
-            R.message = "going to the arena"
-            return
+    if flatDist > 30 then
+        if now - (R.lastNear or 0) > 2 then
+            R.lastNear = now
+            teleportNearPos(pos)
         end
+        R.phase = "prepare"
+        R.message = "going to the arena"
+        return
     end
     if R.waitActiveUntil and os.clock() < R.waitActiveUntil then return end
     R.clearsPrev = tonumber(R.clears) or 0
@@ -4850,6 +4995,18 @@ function RX.rushTick()
         return
     end
     R.phase = "start"
+    -- (d) never ask the server to Start from outside the arena (answers NotInArena)
+    local center = RX.arenaCenter("rush") or RX.rushAltarPos()
+    local flatNow = center and Vector3.new(root.Position.X - center.X, 0, root.Position.Z - center.Z).Magnitude or nil
+    if not center or not flatNow or flatNow > 100 then
+        R.phase = "prepare"
+        R.message = center and "going to the arena" or "traveling to Rush Altar"
+        if center and now - (R.lastNear or 0) > 2 then
+            R.lastNear = now
+            teleportNearPos(center)
+        end
+        return
+    end
     local okS, resS = inv(Remotes.BossRushRequest, "Start", R.difficulty or "Easy")
     local rs2, detail = RX.resultOf(resS)
     if okS and (rs2 == "Started" or rs2 == "Ok" or rs2 == "ok") then
@@ -5002,6 +5159,7 @@ setRushAuto = function(v)
         R.next = 0
         R.lastTp = 0
         R.lastNear = 0
+        R.pivotAt = 0
         R.waitActiveUntil = nil
         R.clearsPrev = tonumber(R.clears) or 0
         RX.farmSuspend()
@@ -6022,7 +6180,12 @@ end
 function RX.castBusy()
     local st = P:FindFirstChild("Stats")
     local cs = st and st:FindFirstChild("CastingSkill")
-    return cs ~= nil and cs.Value == true
+    if cs == nil or cs.Value ~= true then return false end
+    -- Basic / Finisher are the normal weapon attacks (CombatFeel); only a Skill cast is a
+    -- real cast (must-not-move cutscene). Anchoring during basic attacks froze the farm.
+    local kind = P:GetAttribute("CombatFeelCastKind")
+    if kind == "Basic" or kind == "Finisher" then return false end
+    return true
 end
 
 function RX.clearCharInvisibility()
@@ -6066,11 +6229,40 @@ function RX.forceRespawnFix(reason)
     pcall(updateLabels)
 end
 
+-- Height clamp used by castGuard / groundSafety: if the root is below ground + rootAboveGround - 0.5,
+-- put it on top of the real ground (same XZ), zeroing the velocities. Works on an anchored root too.
+RX["floorFix"] = function(root, ch, h)
+    if not root or not root.Parent or not h then return false end
+    local c = (S.arena.on and S.arena.kind ~= "") and RX.arenaCenter(S.arena.kind) or nil
+    local rag = h.HipHeight + root.Size.Y / 2
+    local gy = groundYAt(root.Position.X, root.Position.Z, root.Position.Y, ch)
+    if not gy then
+        local fromY = root.Position.Y
+        if c then fromY = math.max(fromY, c.Y) end
+        if S.lastGroundY then fromY = math.max(fromY, S.lastGroundY) end
+        if S.lastSafePos then fromY = math.max(fromY, S.lastSafePos.Y) end
+        gy = groundYAt(root.Position.X, root.Position.Z, fromY + 20, ch)
+    end
+    if gy and root.Position.Y < gy + rag - 0.5 then
+        root.CFrame = CFrame.new(root.Position.X, gy + rag + 1, root.Position.Z) * root.CFrame.Rotation
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        return true
+    end
+    return false
+end
+
 function RX.castGuard()
     local now = os.clock()
     local st = P:FindFirstChild("Stats")
     local cs = st and st:FindFirstChild("CastingSkill")
     local castBusy = cs ~= nil and cs.Value == true
+    if castBusy then
+        -- only real skill casts (CombatFeelCastKind == "Skill") are anchored; Basic/Finisher
+        -- are the normal weapon attacks and must not freeze placement
+        local kind = P:GetAttribute("CombatFeelCastKind")
+        if kind == "Basic" or kind == "Finisher" then castBusy = false end
+    end
     if castBusy then
         S.castSince = S.castSince or now
         if S.motion then
@@ -6079,12 +6271,21 @@ function RX.castGuard()
                 if S.castAnchored and S.castAnchored.Parent then
                     pcall(function() S.castAnchored.Anchored = false end)
                 end
+                -- never anchor the root below the floor (skill cast sinking fix)
+                local chA = rootA.Parent
+                local hA = chA and chA:FindFirstChildOfClass("Humanoid")
+                pcall(RX["floorFix"], rootA, chA, hA)
                 S.castAnchored = rootA
                 pcall(function()
                     rootA.AssemblyLinearVelocity = Vector3.zero
                     rootA.AssemblyAngularVelocity = Vector3.zero
                     rootA.Anchored = true
                 end)
+            elseif rootA then
+                -- cast in progress: keep the anchored root above the floor
+                local chA = rootA.Parent
+                local hA = chA and chA:FindFirstChildOfClass("Humanoid")
+                pcall(RX["floorFix"], rootA, chA, hA)
             end
         end
         if now - S.castSince >= 15 then
@@ -6095,7 +6296,13 @@ function RX.castGuard()
     if S.castAnchored then
         local rA = S.castAnchored
         S.castAnchored = nil
-        if rA and rA.Parent then pcall(function() rA.Anchored = false end) end
+        if rA and rA.Parent then
+            -- same height correction before releasing the anchor at the end of the cast
+            local chA = rA.Parent
+            local hA = chA and chA:FindFirstChildOfClass("Humanoid")
+            pcall(RX["floorFix"], rA, chA, hA)
+            pcall(function() rA.Anchored = false end)
+        end
     end
     S.castSince = nil
     if (S.respawnFixAt or 0) > 0 and now - S.respawnFixAt < 3 then
@@ -6402,8 +6609,9 @@ function RX.collectTick()
             C.next = now + 0.25
         else
             C.phase = "travel"
-            C.message = "going to " .. item.island
-            if now - (C.lastTp or -100) > 7 then
+            local here = currentIslandName() == item.island
+            C.message = here and ("waiting " .. key .. " respawn") or ("going to " .. item.island)
+            if now - (C.lastTp or -100) > (here and 60 or 7) then
                 fire(Remotes.RequestTeleport, item.island)
                 C.lastTp = now
             end
