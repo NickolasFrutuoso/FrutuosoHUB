@@ -1462,9 +1462,11 @@ local function heartbeatStep(dt)
     local rootAboveGround = h.HipHeight + root.Size.Y / 2
     local ground = groundYAt(flatPos.X, flatPos.Z, anchorPos.Y, ch)
     local y = anchorPos.Y
-    -- Big bosses (server combat box): keep the root at the boss root height. Short area skills
-    -- (Rime Tempest storm: 12 studs tall around the caster) miss Titan/Statue from the floor.
-    if combatBox then y = math.max(y, tr.Position.Y) end
+    -- Big bosses (server combat box): stand at the boss ROOT height, not at the box center.
+    -- Short area skills (Rime Tempest: 12 studs tall) are measured against the boss root: Titan and
+    -- Statue have the box below the root (floor too low), the Abyss Dragon has it 17 studs above
+    -- (box center too high). The ground clamp below still applies.
+    if combatBox then y = tr.Position.Y end
     if ground then
         y = math.max(y, ground + rootAboveGround + 0.5)
     end
@@ -1866,13 +1868,19 @@ end
 --// ===================== FARM TAB =====================
 do
 --// ===================== ACCESSORY PRESETS (one per farm activity) =====================
--- Each farm tab has an "Accessories" multi-select. While that activity runs, the chosen
--- accessories are equipped (within the player's AccessorySlots). With several automations on,
+-- The Player tab holds up to 5 accessory presets; each farm tab picks which preset it uses.
+-- While that activity runs, the preset's accessories are equipped (within AccessorySlots). With several automations on,
 -- the preset of the highest-priority activity wins (same order as the automations). With no
 -- activity, or an empty preset, nothing is touched. Relic farm keeps one slot for the relic
 -- (it must stay worn to charge) and never removes a relic item.
 do
-    local AP = { sets = {}, drops = {}, order = {}, next = 0, msg = "", shown = "", listKey = "", listNext = 0 }
+    local AP = { presets = {}, choice = {}, drops = {}, order = {}, next = 0, msg = "", shown = "", listKey = "", listNext = 0 }
+    local PRESET_COUNT = 5
+    local CHOICES = { "None" }
+    for i = 1, PRESET_COUNT do
+        AP.presets[i] = {}
+        CHOICES[#CHOICES + 1] = "Preset " .. i
+    end
     S.accPreset = AP
     local NONE = "\u{2014}"
     local LABELS = {
@@ -1935,29 +1943,47 @@ do
         return list
     end
 
+    -- farm tab: which preset this activity uses
     RX["accAddPreset"] = function(box, key, text)
-        AP.sets[key] = {}
+        AP.choice[key] = 0
         AP.order[#AP.order + 1] = key
-        local okD, drop = pcall(function()
-            return box:AddDropdown("AccPreset_" .. key, {
-                Text = text or "Accessories",
-                Values = { NONE },
+        pcall(function()
+            box:AddDropdown("AccUse_" .. key, {
+                Text = text or "Accessory Preset",
+                Values = CHOICES,
                 Default = 1,
-                Multi = true,
-                Searchable = true,
                 Callback = function(v)
-                    local set = {}
-                    if type(v) == "table" then
-                        for nm, on in pairs(v) do
-                            if on and nm ~= NONE then set[tostring(nm)] = true end
-                        end
-                    end
-                    AP.sets[key] = set
+                    AP.choice[key] = tonumber(tostring(v or ""):match("^Preset (%d+)$")) or 0
                     AP.next = 0
                 end,
             })
         end)
-        if okD and drop then AP.drops[key] = drop end
+    end
+
+    -- Player tab: the 5 presets (accessory multi-selects)
+    RX["accBuildPresets"] = function(box)
+        for i = 1, PRESET_COUNT do
+            local okD, drop = pcall(function()
+                return box:AddDropdown("AccSet_" .. i, {
+                    Text = "Preset " .. i,
+                    Values = { NONE },
+                    Default = 1,
+                    Multi = true,
+                    Searchable = true,
+                    Callback = function(v)
+                        local set = {}
+                        if type(v) == "table" then
+                            for nm, on in pairs(v) do
+                                if on and nm ~= NONE then set[tostring(nm)] = true end
+                            end
+                        end
+                        AP.presets[i] = set
+                        AP.next = 0
+                    end,
+                })
+            end)
+            if okD and drop then AP.drops[i] = drop end
+        end
     end
 
     RX["accRefresh"] = function(force)
@@ -2002,12 +2028,13 @@ do
         if now < AP.next then return end
         AP.next = now + 1.5
         local key = activity()
-        local preset = key and AP.sets[key]
+        local idx = key and AP.choice[key] or 0
+        local preset = idx > 0 and AP.presets[idx] or nil
         if not key or not preset or next(preset) == nil then
             show(NONE, "Muted")
             return
         end
-        local label = LABELS[key] or key
+        local label = (LABELS[key] or key) .. " (P" .. idx .. ")"
         local ch = P.Character
         local h = ch and ch:FindFirstChildOfClass("Humanoid")
         if not h or h.Health <= 0 then return end
@@ -2189,9 +2216,9 @@ ui.voidToggle = FarmBox:AddToggle("AutoVoidPortal", {
         RX["setVoidAuto"](v == true)
     end,
 })
-RX["accAddPreset"](FarmBox, "farm", "Farm Accessories")
-RX["accAddPreset"](FarmBox, "worldboss", "World Boss Accessories")
-RX["accAddPreset"](FarmBox, "void", "Void Portal Accessories")
+RX["accAddPreset"](FarmBox, "farm", "Farm Accessory Preset")
+RX["accAddPreset"](FarmBox, "worldboss", "World Boss Accessory Preset")
+RX["accAddPreset"](FarmBox, "void", "Void Portal Accessory Preset")
 
 local WeaponBox = UI:ControlBox(FarmTab, "Left", "Weapons & Skills", "swords")
 ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
@@ -3329,6 +3356,10 @@ do
     end
 end
 
+do
+    local AccBox = UI:ControlBox(PlayerTab, "Left", "Accessory Presets", "shirt")
+    RX["accBuildPresets"](AccBox)
+end
 local StatsBox2 = UI:StatusBox(PlayerTab, "Right", "Status", "activity")
 ui.playerTiles = UI.Tiles(StatsBox2, {
     Columns = 2,
