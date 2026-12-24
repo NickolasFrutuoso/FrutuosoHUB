@@ -273,6 +273,7 @@ local S = {
         stopPending = false, startPending = false, castWait = false,
         selected = nil, labelByKey = nil, keyByLabel = nil, dropdownLabels = {},
         dropdownSilent = false, dropdownSig = "", dropdownValueSig = "",
+        fetching = false, fetchReady = false,
     },
     -- collectibles (map items, E prompt)
     collect = {
@@ -1672,7 +1673,17 @@ function RX.nativeSkillsTick()
         local near = false
         if S.running and tm and tm.Parent and th and th.Parent and tr and tr.Parent and root and not isTargetDead(tm, th) then
             local flat = Vector3.new(root.Position.X - tr.Position.X, 0, root.Position.Z - tr.Position.Z)
-            near = flat.Magnitude <= math.max(25, (S.distance or 6) + 15)
+            -- huge bosses (Abyss Dragon: 86 x 134 root box) keep the character far from their
+            -- centre, so the reach grows with the size of the target's root box
+            local reach = math.max(25, (S.distance or 6) + 15)
+            local hrp = tm:FindFirstChild("HumanoidRootPart")
+            for _, part in ipairs({ tr, hrp }) do
+                if part and part:IsA("BasePart") then
+                    reach = math.max(reach, math.max(part.Size.X, part.Size.Z) * 0.5 + 15)
+                end
+            end
+            if S.worldboss.active then reach = math.max(reach, 90) end
+            near = flat.Magnitude <= reach
         end
         if not near then
             S.weapon.nearAt = 0
@@ -8535,12 +8546,23 @@ function RX.questsAutoTick()
         Q.cNext = 0
     end
     local now = os.clock()
-    if Q.forceFetch or now >= (Q.dataNext or 0) then
+    -- The fetch invokes 4-6 remotes (~0.5-0.8 s). Run it in its own thread: blocking the main
+    -- loop that long froze the farm movement and the noclipped character fell through the floor
+    -- and died (the "keeps resetting my character" report).
+    if (Q.forceFetch or now >= (Q.dataNext or 0)) and not Q.fetching then
         Q.forceFetch = false
         Q.dataNext = now + 3.0
-        RX.questsFetch()
+        Q.fetching = true
+        task.spawn(function()
+            pcall(RX.questsFetch)
+            Q.fetching = false
+            Q.fetchReady = true
+        end)
+    end
+    if Q.fetchReady then
+        Q.fetchReady = false
         RX.questsSyncDropdown()
-        RX.questsDecide(now)
+        RX.questsDecide(os.clock())
         RX.questsUpdateStatus()
     end
     if Q.mode == "farm" and Q.farmTarget and not S.running and not S.arena.on then
