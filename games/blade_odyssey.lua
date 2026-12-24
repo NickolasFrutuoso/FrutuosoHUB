@@ -326,7 +326,7 @@ local S = {
     -- tracker (gold/h: conta apenas o ouro GANHO, ignorando gastos)
     tracker = { goldPrev = nil, t0 = os.clock(), earned = 0, goldPerHour = 0 },
     -- weapons & skills
-    weapon = { list = {}, current = "", skills = {}, selected = {}, auto = false, next = 0, idx = 0, delay = 0.6, castCount = 0, message = "" },
+    weapon = { list = {}, current = "", skills = {}, selected = {}, auto = false, next = 0, idx = 0, delay = 0.6, castCount = 0, message = "", nearAt = 0 },
     -- misc
     antiAfk = true,
     autoEquip = true,
@@ -1449,6 +1449,9 @@ local function heartbeatStep(dt)
     local rootAboveGround = h.HipHeight + root.Size.Y / 2
     local ground = groundYAt(flatPos.X, flatPos.Z, anchorPos.Y, ch)
     local y = anchorPos.Y
+    -- Big bosses (server combat box): keep the root at the boss root height. Short area skills
+    -- (Rime Tempest storm: 12 studs tall around the caster) miss Titan/Statue from the floor.
+    if combatBox then y = math.max(y, tr.Position.Y) end
     if ground then
         y = math.max(y, ground + rootAboveGround + 0.5)
     end
@@ -1458,7 +1461,11 @@ local function heartbeatStep(dt)
         y = y + S.height
     end
     if ground then
-        y = math.min(y, ground + rootAboveGround + MAX_RISE)
+        local cap = ground + rootAboveGround + MAX_RISE
+        if combatBox then
+            cap = math.max(cap, math.min(tr.Position.Y + math.max(S.height, 0), ground + rootAboveGround + 60))
+        end
+        y = math.min(y, cap)
     end
 
     local dest = Vector3.new(flatPos.X, y, flatPos.Z)
@@ -1585,6 +1592,28 @@ function RX.nativeSkillsTick()
     -- Auto Attack: usa o AutoToggle "AutoAttack" do jogo (ativo so enquanto o farm roda)
     local wantAttack = S.autoM1 == true and S.running == true
     local wantSkills = S.weapon.auto == true
+    -- Area skills (ex.: Judgment Cut) stay where they were cast. In Rush/Dungeon and on bosses,
+    -- leave the native auto skills on only while the character is already next to a live target.
+    local waiting = false
+    local tm = S.targetModel
+    if wantSkills and (S.arena.on or S.rush.auto or S.dungeon.auto or (S.running and tm and tm:FindFirstChild("IsBoss"))) then
+        local th, tr = S.targetHum, S.targetRoot
+        local _, _, root = body()
+        local near = false
+        if S.running and tm and tm.Parent and th and th.Parent and tr and tr.Parent and root and not isTargetDead(tm, th) then
+            local flat = Vector3.new(root.Position.X - tr.Position.X, 0, root.Position.Z - tr.Position.Z)
+            near = flat.Magnitude <= math.max(25, (S.distance or 6) + 15)
+        end
+        if not near then
+            S.weapon.nearAt = 0
+        elseif S.weapon.nearAt == 0 then
+            S.weapon.nearAt = os.clock()
+        end
+        if not near or os.clock() - S.weapon.nearAt < 0.5 then
+            wantSkills = false
+            waiting = true
+        end
+    end
     local selected = S.weapon.selected or {}
     local hasSelected = next(selected) ~= nil
     local on, turned = 0, 0
@@ -1609,7 +1638,9 @@ function RX.nativeSkillsTick()
         end
     end
     S.weapon.castCount = on
-    if wantSkills and not hasSelected then
+    if waiting then
+        S.weapon.message = "waiting for boss"
+    elseif wantSkills and not hasSelected then
         S.weapon.message = "select skills"
     elseif turned > 0 and wantSkills then
         S.weapon.message = "auto skills on"
