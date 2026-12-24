@@ -247,6 +247,7 @@ local S = {
     travel = nil,
     tried = {},
     islandOf = {},
+    farGoal = false,      -- multi-target farm: target being reached on another island
     orbitAngle = 0,
     holdOn = false,
     lastTravel = 0,
@@ -1090,6 +1091,29 @@ local function diagStuck(model, hum, tr, proot)
     return dist
 end
 
+-- Multi-target farm: a selected target on another island has no parts streamed in, so
+-- findAliveTarget cannot see it, but its workspace.Mobs model (with the Humanoid) exists.
+-- Returns the first selected name (priority order) that is alive somewhere else.
+RX["farFarmTarget"] = function(list)
+    local folder = workspace:FindFirstChild("Mobs")
+    if not folder then return nil end
+    local wanted = {}
+    for _, nm in ipairs(list) do wanted[nm] = true end
+    local alive = {}
+    for _, m in ipairs(folder:GetChildren()) do
+        if wanted[m.Name] and not alive[m.Name] and m:IsA("Model") then
+            local h = m:FindFirstChildOfClass("Humanoid")
+            if h and h.Health > 0 and not m:GetAttribute("BossRush") and not m:GetAttribute("Dungeon") then
+                alive[m.Name] = true
+            end
+        end
+    end
+    for _, nm in ipairs(list) do
+        if alive[nm] then return nm end
+    end
+    return nil
+end
+
 local function farmStep()
     if not S.alive or not S.running then return end
     if RX and RX.castBusy and RX.castBusy() then return end
@@ -1285,8 +1309,35 @@ local function farmStep()
                 pcall(function() Hold.setAuto(false) end)
                 S.holdOn = false
             end
+            -- 3) another selected target is alive on a different island: go there instead of
+            -- waiting here or cycling islands for the dead one (portal of its island first)
+            if S.autoTravel and #list > 1 then
+                local farFn = RX and RX["farFarmTarget"]
+                local goal = farFn and farFn(list)
+                if goal then
+                    if S.farGoal ~= goal then
+                        S.farGoal = goal
+                        S.travel = nil
+                        S.tried = {}
+                    end
+                    S.selectedTarget = goal
+                    S.waitingSince = nil
+                    travelTick(goal, root)
+                    return
+                end
+            end
+            S.farGoal = false
             local first = list[1]
             S.selectedTarget = first
+            -- every selected target is dead: wait for the respawn on the island of the first one
+            -- instead of cycling through every island looking for it
+            local home = HINTS[first] or S.islandOf[first]
+            if home and currentIslandName() == home and not findAnyModel(first) then
+                S.waitingSince = nil
+                S.status = "Waiting for respawn"
+                S.reason = first
+                return
+            end
             if findAnyModel(first) then
                 -- waiting for respawn is capped at 3 s
                 S.waitingSince = S.waitingSince or os.clock()
