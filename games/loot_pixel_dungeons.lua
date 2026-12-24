@@ -154,6 +154,9 @@ local S = {
     sellRarities = { Common = true },
     sellWhenFull = false,
     hardcore = false,
+    hcChoice = "Take Loot", -- Hardcore "take the loot or face the boss?" card
+    hcAt = 0,
+    hcNote = "—",
     kiteRange = 5,
     dungeon = "desert",
     difficulty = "easy",
@@ -236,7 +239,7 @@ local S = {
 local PREF_KEYS = {
     "autoRun", "autoCombat", "autoSkills", "autoFinisher", "autoAdvance",
     "autoDodge", "autoLoot", "autoBoon", "autoTraps", "autoSell",
-    "sellRarities", "sellWhenFull", "hardcore", "kiteRange",
+    "sellRarities", "sellWhenFull", "hardcore", "hcChoice", "kiteRange",
     "dungeon", "difficulty", "autoDaily", "autoEquip", "antiAfk", "autoStats",
     "statName",
 }
@@ -1218,6 +1221,21 @@ RX.combatTick = function()
         RX.pruneWarns(now)
         if S.autoLoot then
             local d, dd = RX.lootPick(x, z, 24)
+            -- a drop that is not getting closer (blocked, already taken without a "pickup")
+            -- is dropped after 5 s instead of holding the run for the full 28 s expiry
+            if d then
+                local ch = S.lootChase
+                if not ch or ch.id ~= d.id then
+                    S.lootChase = { id = d.id, since = now, best = dd }
+                elseif dd < ch.best - 0.5 then
+                    ch.best = dd
+                    ch.since = now
+                elseif now - ch.since > 5 then
+                    S.drops[d.id] = nil
+                    S.lootChase = nil
+                    d = nil
+                end
+            end
             if d then
                 local reach = RX.lootReach[d.kind] or 1.4
                 S.lootNote = d.kind .. " " .. tostring(math.floor(dd * 10) / 10)
@@ -1458,6 +1476,26 @@ RX.runTick = function()
     end
 end
 
+-- Hardcore: before the boss the game shows "take the loot or face the boss?" and waits
+-- forever (CashOutStage = "cards"). HardcoreFn:InvokeServer("cashout") takes the loot,
+-- ("fight") opens the boss room (dying there loses the run's loot).
+RX.hardcoreChoice = function()
+    local stage = P:GetAttribute("CashOutStage")
+    if stage ~= "cards" then return end
+    if S.hcChoice == "Manual" then
+        S.hcNote = "waiting for you"
+        return
+    end
+    local now = os.clock()
+    if now - S.hcAt < 3 then return end
+    S.hcAt = now
+    local choice = S.hcChoice == "Fight Boss" and "fight" or "cashout"
+    local fn = RX.moduleChild("Remotes", "HardcoreFn")
+    if not fn then return end
+    local ok, res = pcall(function() return fn:InvokeServer(choice, nil) end)
+    S.hcNote = (choice == "fight" and "boss" or "loot taken") .. (ok and res ~= false and "" or " (retry)")
+end
+
 --// ===================== REWARDS / GEAR / STATS =====================
 RX.daily = function()
     local pd = RX.pd()
@@ -1642,15 +1680,8 @@ RX.spendStats = function()
         S.statNote = "no points"
         return
     end
-    local shared = RX.module("Shared")
-    local list = shared and shared.STATS or nil
-    local idx = 1
-    if type(list) == "table" then
-        for i, name in ipairs(list) do
-            if tostring(name) == tostring(S.statName) then idx = i end
-        end
-    end
-    RX.fire("SpendStat", idx, pts)
+    -- SpendStat takes the stat NAME ("SpellPower"); the index was ignored by the server
+    RX.fire("SpendStat", tostring(S.statName), pts)
     S.statNote = tostring(S.statName) .. " +" .. tostring(pts)
 end
 
@@ -1781,6 +1812,20 @@ ui.hardcoreToggle = FarmBox:AddToggle("Hardcore", {
     Callback = function(v)
         if S._applying then return end
         S.hardcore = v == true
+        RX.savePrefs()
+    end,
+})
+ui.hcChoiceDropdown = FarmBox:AddDropdown("HardcoreChoice", {
+    Text = "Before the boss (Hardcore)",
+    Default = 1,
+    Values = { "Take Loot", "Fight Boss", "Manual" },
+    Multi = false,
+    Callback = function(v)
+        if S._applying then return end
+        local val = v
+        if type(val) == "table" then val = next(val) end
+        if type(val) == "number" then val = ({ "Take Loot", "Fight Boss", "Manual" })[val] end
+        if val == "Take Loot" or val == "Fight Boss" or val == "Manual" then S.hcChoice = val end
         RX.savePrefs()
     end,
 })
@@ -2049,19 +2094,19 @@ ui.pStatNote = UI.Row(PlayerStatus, { Label = "Note", Value = "—",
 --// --------------------- CONFIG TAB ---------------------
 local ConfigTab = Window:AddTab("Config", "settings")
 local ConfigBox = UI:ControlBox(ConfigTab, "Left", "Config", "settings")
+-- (settings are saved automatically on every change; the Configuration box below saves
+-- named configs)
 UI.ButtonRow(ConfigBox, {
-    { Text = "Save", Func = function() RX.savePrefs()
-        RX.notify("prefs saved") end },
     { Text = "Reload UI", Func = function()
         task.spawn(function()
-            local src = nil
-            local ok = pcall(function()
-                src = readfile("FrutuosoHUB/games/loot_pixel_dungeons.lua")
-            end)
-            if ok and type(src) == "string" and #src > 1000 then
-                local fn = loadstring(src, "=FrutuosoLootPixel")
-                if fn then pcall(fn) end
+            -- users load the script from the worker, so reload from there
+            local src = fetchRemoteSource({ SCRIPT_URL }, 1000)
+            if not src then
+                RX.notify("reload failed: script not reachable")
+                return
             end
+            local fn = loadstring(src, "=FrutuosoLootPixel")
+            if fn then pcall(fn) end
         end)
     end },
 })
@@ -2129,6 +2174,8 @@ RX.applyUI = function()
             ui.autoBoonToggle:SetValue(S.autoBoon) end
         if ui.hardcoreToggle then
             ui.hardcoreToggle:SetValue(S.hardcore) end
+        if ui.hcChoiceDropdown then
+            ui.hcChoiceDropdown:SetValue(S.hcChoice) end
         if ui.autoSellToggle then
             ui.autoSellToggle:SetValue(S.autoSell) end
         if ui.sellRarityDropdown then
@@ -2178,7 +2225,11 @@ RX.refreshLabels = function()
     end
     if ui.fEnemies then ui.fEnemies:SetValue(tostring(S.enemies)) end
     if ui.fTarget then ui.fTarget:SetValue(tostring(S.target)) end
-    if ui.fRunNote then ui.fRunNote:SetValue(tostring(S.runNote)) end
+    if ui.fRunNote then
+        local note = tostring(S.runNote)
+        if S.hardcore and S.hcNote ~= "—" then note = note .. " · HC " .. tostring(S.hcNote) end
+        ui.fRunNote:SetValue(note)
+    end
     if ui.fMessage then
         ui.fMessage:SetValue(S.message ~= "" and S.message or "—")
     end
@@ -2302,6 +2353,8 @@ RX.statusTable = function()
         xp = S.xp,
         xpNext = S.xpNext,
         runNote = S.runNote,
+        hcChoice = S.hcChoice,
+        hcNote = S.hcNote,
         dailyNote = S.dailyNote,
         gearNote = S.gearNote,
         statNote = S.statNote,
@@ -2454,6 +2507,10 @@ task.spawn(function()
             S.equipAt = now
             local okC, errC = pcall(RX.equipBest)
             if not okC then S.loopErr = "equip: " .. tostring(errC) end
+        end
+        if S.hardcore or P:GetAttribute("CashOutStage") == "cards" then
+            local okH, errH = pcall(RX.hardcoreChoice)
+            if not okH then S.loopErr = "hardcore: " .. tostring(errH) end
         end
         if S.autoStats and now - S.statAt > 3 then
             S.statAt = now
