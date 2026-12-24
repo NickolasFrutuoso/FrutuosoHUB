@@ -7504,6 +7504,76 @@ RX["questsPickAnyMob"] = function()
     return "Bandit"
 end
 
+-- Which mob to farm for a dropped item: normal mobs from ReplicatedStorage.MobTemplates (their
+-- Drops list, usable from any island), bosses from their workspace.Mobs model (bosses stay
+-- loaded). Score = drop chance, bosses weighted down (they take longer to kill). Cached.
+RX["questsDropMob"] = function(item)
+    local Q = S.quests
+    Q.dropCache = Q.dropCache or {}
+    local c = Q.dropCache[item]
+    if c ~= nil and (c ~= false or os.clock() < (Q.dropRetry or 0)) then return c or nil end
+    local best, bestScore
+    local function consider(mobName, model)
+        if not ROWS[mobName] then return end
+        local drops = model and model:FindFirstChild("Drops")
+        local it = drops and drops:FindFirstChild(item)
+        if not it then return end
+        local chance = tonumber(it:GetAttribute("DropChance")) or 0
+        local score = chance * (BOSS_NAMES[mobName] and 0.3 or 1)
+        if not bestScore or score > bestScore then best, bestScore = mobName, score end
+    end
+    local mt = game:GetService("ReplicatedStorage"):FindFirstChild("MobTemplates")
+    if mt then
+        for _, m in ipairs(mt:GetChildren()) do consider(m.Name, m) end
+    end
+    local folder = workspace:FindFirstChild("Mobs")
+    if folder then
+        for _, m in ipairs(folder:GetChildren()) do
+            if m:IsA("Model") and not m:GetAttribute("BossRush") and not m:GetAttribute("Dungeon") then
+                consider(m.Name, m)
+            end
+        end
+    end
+    Q.dropCache[item] = best or false
+    if not best then Q.dropRetry = os.clock() + 30 end
+    return best
+end
+
+-- Fish quests: the script's own fishing (Floating Village pond) runs while the quest needs it.
+RX["questsStopFish"] = function()
+    local Q = S.quests
+    if not Q.fishByQuest then return end
+    Q.fishByQuest = false
+    S.fish.auto = false
+    S.fish.phase = "idle"
+    S.fish.message = ""
+end
+RX["questsStartFish"] = function(now)
+    local Q = S.quests
+    if RX.castBusy() then return false end
+    RX.questsCombatOff()
+    Q.collectKey = nil
+    S.collect.pending = nil
+    if S.running then
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    end
+    releaseMotion()
+    S.selected = {}
+    S.selectedTarget = nil
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    Q.fishByQuest = true
+    S.fish.auto = true
+    S.fish.next = 0
+    S.fish.lastTp = 0
+    S.fish.phase = "idle"
+    Q.mode = "fish"
+    Q.farmTarget = nil
+    Q.taskSince = now
+    Q.message = "fishing"
+    return true
+end
+
 -- Sequential quest lines (Ghoul Path / Gambler Path): one quest at a time. Request<Id>() returns
 -- { Ids, Index, Progress, Total }; RequestClaim<Id>(questId) claims and moves to the next one.
 -- Each line is one fixed task in the list (sys "path", id ghoul/gambler) so the selection sticks
@@ -7544,6 +7614,12 @@ RX["questsPathTasks"] = function()
                     elseif obj.Type == "Event" and ev == "Collect" and tg ~= nil
                         and RX.collectCfg and RX.collectCfg.items[tostring(tg)] then
                         cat, target = "CollectItem", tostring(tg)
+                    elseif obj.Type == "Event" and ev == "Collect" and tg ~= nil then
+                        -- dropped item: farm the mob that drops it (the server counts the drop)
+                        local mob = RX["questsDropMob"](tostring(tg))
+                        if mob then cat, target = "MobKilled", mob end
+                    elseif obj.Type == "Event" and ev == "Fish" then
+                        cat = "Fish"
                     elseif obj.Type == "StatGain" and obj.Stat == "Gold" then
                         cat = "Damage"
                     elseif obj.Type == "PlayTime" then
@@ -7760,6 +7836,7 @@ function RX.questsStartFarm(target, now)
     local Q = S.quests
     if RX.castBusy() then return false end
     if not ROWS[target] then return false end
+    RX["questsStopFish"]()
     Q.collectKey = nil
     S.collect.pending = nil
     RX.questsEnsureCombat()
@@ -7795,6 +7872,7 @@ function RX.questsStartCollect(t, now)
     if RX.castBusy() then return false end
     local key = tostring(t.target or "")
     if not RX.collectCfg.items[key] then return false end
+    RX["questsStopFish"]()
     RX.questsCombatOff()
     Q.mode = "collect"
     Q.collectKey = key
@@ -7838,6 +7916,7 @@ end
 function RX.questsStopActions()
     local Q = S.quests
     if RX.castBusy() then return end
+    RX["questsStopFish"]()
     RX.questsCombatOff()
     if S.running then
         setRunning(false)
@@ -8022,6 +8101,8 @@ function RX.questsDecide(now)
             local target = Q.farmTarget
             if not target or target == "" or not ROWS[target] then target = RX.questsPickDamageTarget() end
             if Q.mode ~= "farm" or Q.farmTarget ~= target then RX.questsStartFarm(target, now) end
+        elseif cur.cat == "Fish" then
+            if Q.mode ~= "fish" or not S.fish.auto then RX["questsStartFish"](now) end
         else
             Q.task = nil
             cur = nil
@@ -8036,6 +8117,8 @@ function RX.questsDecide(now)
                 Q.message = "collecting " .. tostring(Q.collectKey)
             elseif Q.mode == "farm" and Q.farmTarget then
                 Q.message = "farming " .. tostring(Q.farmTarget)
+            elseif Q.mode == "fish" then
+                Q.message = "fishing"
             end
         end
         return
@@ -8060,6 +8143,14 @@ function RX.questsDecide(now)
         for _, t in ipairs(tasks) do
             if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
                 and (t.cat == "Damage" or t.cat == "SkillUsed") then
+                pick = t; break
+            end
+        end
+    end
+    if not pick then
+        for _, t in ipairs(tasks) do
+            if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+                and t.cat == "Fish" then
                 pick = t; break
             end
         end
@@ -8102,6 +8193,8 @@ function RX.questsDecide(now)
     elseif pick.cat == "MobKilled" then
         RX.questsStartFarm(tostring(pick.target), now)
         Q.message = "farming " .. tostring(pick.target)
+    elseif pick.cat == "Fish" then
+        if not RX["questsStartFish"](now) then Q.task = nil end
     else
         local nm = RX.questsPickDamageTarget()
         RX.questsStartFarm(nm, now)
@@ -8120,8 +8213,10 @@ function RX.questsUpdateStatus()
         local label = "—"
         if task then
             label = tostring(task.desc or task.target or task.id)
-            if task.cat == "Damage" or task.cat == "SkillUsed" then
-                if Q.farmTarget then label = label .. " · " .. tostring(Q.farmTarget) end
+            if task.cat == "Damage" or task.cat == "SkillUsed" or (task.sys == "path" and task.cat == "MobKilled") then
+                if Q.farmTarget and not label:find(tostring(Q.farmTarget), 1, true) then
+                    label = label .. " · " .. tostring(Q.farmTarget)
+                end
             end
         end
         ui.questTaskRow:SetValue(label, task and "Neutral" or "Muted")
@@ -8295,6 +8390,7 @@ function RX.setQuestsAuto(v)
         Q.phase = "idle"
         Q.message = ""
         Q.farmTarget = nil
+        RX["questsStopFish"]()
         S.collect.pending = nil
         S.collect.phase = "idle"
         S.collect.nodes = 0
