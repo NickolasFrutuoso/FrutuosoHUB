@@ -165,9 +165,17 @@ local S = {
     autoVault = true,     -- free Vault opening in town (every few hours)
     autoCampfire = true,  -- collect the Campfire gold/XP bank
     autoStay = true,      -- claim the Stay Reward when it is ready
+    autoBounty = true,    -- claim finished daily bounties, the hunt and the weekly spin
+    bountyNote = "—", bountyAt = 0, bountyClaims = 0,
     vaultNote = "—", campNote = "—", stayNote = "—",
     vaultAt = 0, vaultCheckAt = 0, campAt = 0, stayAt = 0,
-    hubGoal = nil, hubBlockUntil = 0,
+    hubGoal = nil, hubBlockUntil = 0, hubBlock = { campfire = 0, vault = 0, forge = 0, merchant = 0 },
+    autoDiff = false,     -- pick the best dungeon/difficulty for the level and Power
+    autoForge = false,    -- forge equipped gear with gold (only 100% chance steps)
+    autoMerchant = false, -- buy merchant gear that beats the equipped piece
+    keepGold = 10000,     -- gold reserve for forge/merchant
+    diffNote = "—", forgeNote = "—", merchNote = "—",
+    forgeCheckAt = 0, merchCheckAt = 0, forgeCount = 0, merchCount = 0,
     runsDone = 0, wasInRun = false, gold0 = nil, xpGain = 0, xpPrev = nil,
     -- Gear
     autoEquip = false,
@@ -248,7 +256,8 @@ local PREF_KEYS = {
     "autoDodge", "autoLoot", "autoBoon", "autoTraps", "autoSell",
     "sellRarities", "sellWhenFull", "hardcore", "hcChoice", "kiteRange",
     "dungeon", "difficulty", "autoDaily", "autoEquip", "antiAfk", "autoStats",
-    "autoVault", "autoCampfire", "autoStay",
+    "autoVault", "autoCampfire", "autoStay", "autoBounty",
+    "autoDiff", "autoForge", "autoMerchant", "keepGold",
     "statName",
 }
 
@@ -1482,37 +1491,258 @@ RX.hubCall = function(name, ...)
     return a, b
 end
 
+-- Town navigation: HubData.layout.colliders (circles r / boxes hx,hz) on a 0.7 grid, A*
+-- from the character to the station, then the waypoints are followed with the client's
+-- own joystick (InputKit.touchMove). A straight line got stuck on the fountain and stalls.
+RX.hubBlocked = function(x, z)
+    local hub = RX.module("HubData")
+    local L = type(hub) == "table" and hub.layout or nil
+    if type(L) ~= "table" then return false end
+    local hx, hz = tonumber(L.hx) or 34, tonumber(L.hz) or 28
+    if math.abs(x) > hx - 0.8 or math.abs(z) > hz - 0.8 then return true end
+    local m = 0.85
+    for _, c in ipairs(L.colliders or {}) do
+        local cx, cz = tonumber(c.x) or 0, tonumber(c.z) or 0
+        if c.r then
+            local r = tonumber(c.r) + m
+            if (x - cx) ^ 2 + (z - cz) ^ 2 <= r * r then return true end
+        elseif c.hx then
+            if math.abs(x - cx) <= tonumber(c.hx) + m and math.abs(z - cz) <= (tonumber(c.hz) or 0) + m then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+RX.hubPath = function(sx, sz, tx, tz)
+    local step = 0.7
+    local function key(i, j) return i * 1000 + j end
+    local function cell(v) return math.floor(v / step + 0.5) end
+    local si, sj, ti, tj = cell(sx), cell(sz), cell(tx), cell(tz)
+    local open, came, g = { { si, sj, 0 } }, {}, { [key(si, sj)] = 0 }
+    local closed = {}
+    local n = 0
+    while #open > 0 and n < 12000 do
+        n += 1
+        local bi, bf = 1, math.huge
+        for i, o in ipairs(open) do
+            local f = o[3] + math.sqrt((o[1] - ti) ^ 2 + (o[2] - tj) ^ 2)
+            if f < bf then bi, bf = i, f end
+        end
+        local cur = table.remove(open, bi)
+        local ci, cj = cur[1], cur[2]
+        local ck = key(ci, cj)
+        if not closed[ck] then
+            closed[ck] = true
+            if math.abs(ci - ti) <= 1 and math.abs(cj - tj) <= 1 then
+                local pts, k = {}, ck
+                while k do
+                    local i, j = math.floor(k / 1000 + 0.5), 0
+                    j = k - i * 1000
+                    table.insert(pts, 1, { x = i * step, z = j * step })
+                    k = came[k]
+                end
+                pts[#pts + 1] = { x = tx, z = tz }
+                return pts
+            end
+            for di = -1, 1 do
+                for dj = -1, 1 do
+                    if di ~= 0 or dj ~= 0 then
+                        local ni, nj = ci + di, cj + dj
+                        local nk = key(ni, nj)
+                        if not closed[nk] and not RX.hubBlocked(ni * step, nj * step) then
+                            local ng = cur[3] + ((di ~= 0 and dj ~= 0) and 1.414 or 1)
+                            if not g[nk] or ng < g[nk] then
+                                g[nk] = ng
+                                came[nk] = ck
+                                open[#open + 1] = { ni, nj, ng }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- the X/Z attributes lag ~0.4 s behind the client's predicted position, which made the
+-- walker overshoot and circle; the game's own _G.__PD_myPos() is the live position
+RX.livePos = function()
+    local okG, G = pcall(getrenv)
+    local fn = okG and type(G) == "table" and G._G and G._G.__PD_myPos
+    if type(fn) == "function" then
+        local ok, a, b = pcall(fn)
+        if ok and type(a) == "number" and type(b) == "number" then return a, b end
+    end
+    return RX.pos()
+end
+
 -- walks to a town station; true once inside its radius
 RX.walkTo = function(tx, tz, r)
-    local x, z = RX.pos()
-    local dx, dz = tx - x, tz - z
-    local d = math.sqrt(dx * dx + dz * dz)
+    local x, z = RX.livePos()
+    local d = math.sqrt((tx - x) ^ 2 + (tz - z) ^ 2)
     local G = S.hubGoal
-    if d <= math.max(1, r - 0.8) then
+    if d <= math.max(1, r - 0.6) then
         RX.stopMove()
         return true
     end
     local now = os.clock()
+    if not G.path or (G.progAt and now - G.progAt > 2) then
+        G.path = RX.hubPath(x, z, tx, tz) or { { x = tx, z = tz } }
+        G.pi = 1
+        G.progAt = now
+        G.best = nil
+    end
+    local pt = G.path[G.pi]
+    while pt and math.sqrt((pt.x - x) ^ 2 + (pt.z - z) ^ 2) < 0.9 and G.pi < #G.path do
+        G.pi += 1
+        pt = G.path[G.pi]
+    end
+    if not pt then return false end
     if not G.best or d < G.best - 0.3 then
         G.best = d
         G.progAt = now
     end
-    local ux, uz = dx / d, dz / d
-    if now - (G.progAt or now) > 1.2 then
-        -- blocked by a prop: slide sideways for a moment
-        G.sideUntil = now + 0.7
-        G.side = -(G.side or 1)
-        G.progAt = now
-    end
-    if G.sideUntil and now < G.sideUntil then
-        ux, uz = ux * 0.3 - uz * G.side, uz * 0.3 + ux * G.side
-    end
+    local dx, dz = pt.x - x, pt.z - z
+    local dd = math.max(0.001, math.sqrt(dx * dx + dz * dz))
     local ik = RX.ik()
     if ik then
-        local sx, sy = RX.joyFor(ux, uz)
+        local sx, sy = RX.joyFor(dx / dd, dz / dd)
         pcall(function() ik.touchMove = Vector2.new(sx, sy) end)
     end
     return false
+end
+
+-- result cards / boards opened after a run block the joystick: close them before walking
+RX.closeMenus = function()
+    local kit = RX.module("UIKit")
+    if P:GetAttribute("HardcoreClearOpen") == true then
+        local top = P:FindFirstChild("PlayerGui") and P.PlayerGui:FindFirstChild("PDHardcoreTop")
+        local btn = top and top:FindFirstChild("HardcoreContinue", true)
+        if btn and type(firesignal) == "function" then pcall(firesignal, btn.Activated) end
+    end
+    if kit and type(kit.activeMenu) == "function" and kit.activeMenu() and type(kit.closeActive) == "function" then
+        pcall(kit.closeActive)
+    elseif P:GetAttribute("MenuOpen") == true then
+        -- event windows (e.g. Midwinter) are not registered as the active menu: Esc closes them
+        pcall(function()
+            local vim = game:GetService("VirtualInputManager")
+            vim:SendKeyEvent(true, Enum.KeyCode.Escape, false, game)
+            task.wait(0.05)
+            vim:SendKeyEvent(false, Enum.KeyCode.Escape, false, game)
+        end)
+    end
+end
+
+-- Forge (Inventory "upgrade" with ItemData.forgeQuote(item, "gold", ...) + request id).
+-- Only steps with 100% chance and no Void Ingots / hammers; cheapest first; keeps keepGold.
+RX.forgePlan = function()
+    local inv = RX.decode(P:GetAttribute("Inventory"), nil)
+    local ID = RX.module("ItemData")
+    if type(inv) ~= "table" or type(inv.equipped) ~= "table" or not (ID and ID.forgeQuote) then return nil end
+    local byId = {}
+    for _, it in ipairs(inv.items or {}) do if type(it) == "table" and it.id then byId[it.id] = it end end
+    local mult = tonumber(P:GetAttribute("ForgeMult")) or 1
+    local ing = tonumber(P:GetAttribute("VoidIngots")) or 0
+    local paid = tonumber(P:GetAttribute("VoidIngotsPaid")) or 0
+    local best, bq
+    for _, id in pairs(inv.equipped) do
+        local it = byId[id]
+        if it and it.base then
+            local ok, q = pcall(ID.forgeQuote, it, "gold", mult, ing, paid)
+            if ok and type(q) == "table" and tonumber(q.gold) and (tonumber(q.chance) or 0) >= 1
+                and (tonumber(q.ingots) or 0) == 0 and (tonumber(q.hammers) or 0) == 0 then
+                if not bq or q.gold < bq.gold then best, bq = it, q end
+            end
+        end
+    end
+    return best, bq
+end
+
+RX.forgeOne = function(it, q)
+    local inv = RX.moduleChild("Remotes", "Inventory")
+    if not inv then return false end
+    local before = tonumber(it.plus) or 0
+    local quote = table.clone(q)
+    quote.request = game:GetService("HttpService"):GenerateGUID(false)
+    inv:FireServer("upgrade", it.id, quote)
+    local t0 = os.clock()
+    while os.clock() - t0 < 3 do
+        task.wait(0.15)
+        local cur = RX.decode(P:GetAttribute("Inventory"), nil)
+        for _, x in ipairs(type(cur) == "table" and cur.items or {}) do
+            if x.id == it.id and (tonumber(x.plus) or 0) > before then return true end
+        end
+    end
+    return false
+end
+
+-- Merchant: an offer is worth it when its Power beats the equipped piece of that slot
+-- (offhand only if it fits the weapon; VIP offers only for VIP players).
+RX.merchantPick = function()
+    local ms = RX.decode(P:GetAttribute("MerchantStock"), nil)
+    local qol, ID = RX.module("QoL"), RX.module("ItemData")
+    if type(ms) ~= "table" or not (qol and qol.itemPower and qol.inventory) then return nil end
+    local okI, inv = pcall(qol.inventory)
+    if not okI or type(inv) ~= "table" then return nil end
+    local level = tonumber(P:GetAttribute("Level")) or 1
+    local gold = tonumber(P:GetAttribute("Gold")) or 0
+    local byId = {}
+    for _, it in ipairs(inv.items or {}) do if type(it) == "table" and it.id then byId[it.id] = it end end
+    local eq = type(inv.equipped) == "table" and inv.equipped or {}
+    local function powOf(it)
+        if not it then return 0 end
+        local ok, p = pcall(qol.itemPower, it, level)
+        return ok and tonumber(p) or 0
+    end
+    local best, bgain
+    for _, o in ipairs(type(ms.list) == "table" and ms.list or {}) do
+        if type(o) == "table" and o.kind == "item" and not o.sold and (not o.vip or P:GetAttribute("VIP") == true)
+            and (tonumber(o.req) or 0) <= level and (tonumber(o.price) or math.huge) <= gold - S.keepGold then
+            local it = { id = "offer", base = o.base, rarity = o.rarity, stats = o.stats, ilvl = o.ilvl,
+                req = o.req, plus = 0, src = o.src }
+            local slot = o.slot or (ID and ID.BASES and ID.BASES[o.base] and ID.BASES[o.base].slot)
+            local cur
+            if slot == "ring1" or slot == "ring2" or slot == "ring" then
+                local a, b = powOf(byId[eq.ring1]), powOf(byId[eq.ring2])
+                cur = math.min(a, b)
+            else
+                cur = powOf(byId[eq[slot]])
+            end
+            local fits = true
+            if slot == "shield" and qol.offFits then
+                local okF, f = pcall(qol.offFits, it, inv)
+                fits = okF and f == true
+            end
+            local gain = powOf(it) - cur
+            if fits and gain > 0 and (not bgain or gain > bgain) then best, bgain = o, gain end
+        end
+    end
+    return best, bgain
+end
+
+-- Auto difficulty: highest tier whose level gate is met and whose Recommended Power
+-- (MomentumData.RECOMMENDED) the player reaches (15% more in Hardcore).
+RX.bestTier = function()
+    local sh, md = RX.module("Shared"), RX.module("MomentumData")
+    if not (sh and sh.DUNGEONS and md and md.RECOMMENDED) then return nil end
+    local level = tonumber(P:GetAttribute("Level")) or 1
+    local power = tonumber(P:GetAttribute("Power")) or 0
+    local need = S.hardcore and 1.15 or 1
+    local bd, bf
+    for _, id in ipairs(sh.DUNGEON_ORDER or {}) do
+        local def = sh.DUNGEONS[id]
+        for _, dn in ipairs(sh.DIFFICULTY_ORDER or { "easy", "medium", "hard" }) do
+            local d = def and def.difficulties and def.difficulties[dn]
+            local rec = tonumber(md.RECOMMENDED[id .. "_" .. dn])
+            if d and rec and level >= (tonumber(d.level) or 1) and power >= rec * need then
+                bd, bf = id, dn
+            end
+        end
+    end
+    return bd, bf
 end
 
 RX.hubTick = function()
@@ -1526,19 +1756,20 @@ RX.hubTick = function()
     -- Campfire bank (gold/xp earned while resting)
     local cg = tonumber(P:GetAttribute("CampfireGold")) or 0
     local cx = tonumber(P:GetAttribute("CampfireXP")) or 0
-    if S.autoCampfire and (cg > 0 or cx > 0) and now - S.campAt > 20 and not S.hubGoal then
+    if S.autoCampfire and (cg > 0 or cx > 0) and now - S.campAt > 20 and not S.hubGoal
+        and now > (S.hubBlock["campfire"] or 0) then
         S.campAt = now
         local ok, res = RX.hubCall("Campfire", "claim")
         if ok then
             S.campNote = "+" .. RX.fmt(cg) .. " g, +" .. RX.fmt(cx) .. " xp"
-        elseif tostring(res):lower():find("walk") and now > S.hubBlockUntil then
+        elseif tostring(res):lower():find("walk") then
             S.hubGoal = { id = "campfire", action = "campfire", since = now }
         else
             S.campNote = tostring(res)
         end
     end
     -- Vault: check the free opening every 2 min
-    if S.autoVault and not S.hubGoal and now > S.hubBlockUntil and now - S.vaultCheckAt > 120 then
+    if S.autoVault and not S.hubGoal and now > (S.hubBlock["vault"] or 0) and now - S.vaultCheckAt > 120 then
         S.vaultCheckAt = now
         local res = RX.hubCall("Vault", "state")
         local st = type(res) == "table" and res.state or nil
@@ -1553,22 +1784,69 @@ RX.hubTick = function()
             end
         end
     end
+    -- Forge: walk to the forge when an equipped piece has a 100% gold step we can afford
+    if S.autoForge and not S.hubGoal and now > (S.hubBlock["forge"] or 0) and now - S.forgeCheckAt > 30 then
+        S.forgeCheckAt = now
+        local it, q = RX.forgePlan()
+        local gold = tonumber(P:GetAttribute("Gold")) or 0
+        if it and gold - q.gold >= S.keepGold then
+            S.hubGoal = { id = "forge", action = "forge", since = now }
+            S.forgeNote = "walking"
+        else
+            S.forgeNote = it and ("next " .. RX.fmt(q.gold) .. " g") or "nothing to forge"
+        end
+    end
+    -- Merchant: walk there when an offer beats the equipped piece
+    if S.autoMerchant and not S.hubGoal and now > (S.hubBlock["merchant"] or 0) and now - S.merchCheckAt > 30 then
+        S.merchCheckAt = now
+        local o, gain = RX.merchantPick()
+        if o then
+            S.hubGoal = { id = "merchant", action = "merchant", since = now, offer = o }
+            S.merchNote = "buying " .. tostring(o.base) .. " (+" .. tostring(math.floor(gain)) .. ")"
+        else
+            S.merchNote = "nothing better"
+        end
+    end
     local G = S.hubGoal
     if not G then return false end
-    if now - G.since > 20 then
+    if now - G.since > 25 then
         -- could not reach it: try again in 10 min
         RX.stopMove()
         S.hubGoal = nil
-        S.hubBlockUntil = now + 600
-        if G.action == "vault" then S.vaultNote = "could not reach the vault" end
+        S.hubBlock[G.id] = now + 600
+        if G.action == "vault" then S.vaultNote = "could not reach the vault"
+        elseif G.action == "forge" then S.forgeNote = "could not reach the forge"
+        elseif G.action == "merchant" then S.merchNote = "could not reach the merchant" end
         return false
+    end
+    if not G.menusClosed then
+        G.menusClosed = true
+        RX.closeMenus()
     end
     local tx, tz, r = RX.stationPos(G.id)
     if not tx then
         S.hubGoal = nil
         return false
     end
-    if not RX.walkTo(tx, tz, r) then return true end
+    -- steer at 20 Hz (the 0.4 s run loop overshoots the waypoints at town speed)
+    local arrived = false
+    local lastClose = 0
+    while S.alive and os.clock() - G.since <= 25 do
+        if os.clock() - lastClose > 0.8 then
+            local kit = RX.module("UIKit")
+            if P:GetAttribute("MenuOpen") == true or (kit and kit.activeMenu and kit.activeMenu()) then
+                lastClose = os.clock()
+                RX.closeMenus()
+            end
+        end
+        if RX.walkTo(tx, tz, r) then
+            arrived = true
+            break
+        end
+        task.wait(0.05)
+    end
+    if not arrived then return true end
+    task.wait(0.2)
     if G.action == "vault" then
         local res = RX.hubCall("Vault", "open")
         task.wait(0.6)
@@ -1578,9 +1856,89 @@ RX.hubTick = function()
     elseif G.action == "campfire" then
         local ok, res = RX.hubCall("Campfire", "claim")
         S.campNote = ok and "claimed" or tostring(res)
+    elseif G.action == "forge" then
+        local hubR = RX.moduleChild("Remotes", "Hub")
+        if hubR then pcall(function() return hubR:InvokeServer("open", "forge") end) end
+        task.wait(0.3)
+        local n = 0
+        for _ = 1, 8 do
+            local it, q = RX.forgePlan()
+            local gold = tonumber(P:GetAttribute("Gold")) or 0
+            if not it or gold - q.gold < S.keepGold then break end
+            if not RX.forgeOne(it, q) then
+                S.hubBlock["forge"] = os.clock() + 600
+                break
+            end
+            n += 1
+            S.forgeCount += 1
+        end
+        S.forgeNote = n > 0 and ("+" .. n .. " (" .. S.forgeCount .. " total)") or "forge refused"
+    elseif G.action == "merchant" then
+        local o = G.offer
+        local hub = RX.moduleChild("Remotes", "Hub")
+        -- the server only sells after the station was opened (what pressing E does)
+        pcall(function() return hub:InvokeServer("open", "merchant") end)
+        task.wait(0.3)
+        local ok, res, msg = pcall(function() return hub:InvokeServer("stockBuy", o.offerId) end)
+        if ok and res then
+            S.merchCount += 1
+            S.merchNote = "bought " .. tostring(o.base)
+            task.wait(0.6)
+            -- protect the new piece from Auto Sell until it is equipped
+            S.keepIds = S.keepIds or {}
+            local cur = RX.decode(P:GetAttribute("Inventory"), nil)
+            for _, it in ipairs(type(cur) == "table" and cur.items or {}) do
+                if it.base == o.base then S.keepIds[tostring(it.id)] = os.clock() + 120 end
+            end
+            pcall(RX["equipBest"])
+        else
+            S.merchNote = tostring(msg or res)
+            S.hubBlock["merchant"] = os.clock() + 600
+        end
     end
+    task.wait(0.3)
+    RX.closeMenus()
     S.hubGoal = nil
     return false
+end
+
+-- Daily bounties (P.Bounties JSON): Hub:InvokeServer("bountyClaim", id | "hunt" | "spin").
+-- Works from anywhere (no walking). Verified: +1840 gold and +3 race spins.
+RX.bountyTick = function()
+    local b = RX.decode(P:GetAttribute("Bounties"), nil)
+    if type(b) ~= "table" then
+        S.bountyNote = "—"
+        return
+    end
+    local todo = {}
+    for _, q in ipairs(type(b.list) == "table" and b.list or {}) do
+        if type(q) == "table" and not q.claimed and (tonumber(q.progress) or 0) >= (tonumber(q.goal) or 1) then
+            todo[#todo + 1] = tostring(q.id)
+        end
+    end
+    local h = b.hunt
+    if type(h) == "table" and not h.claimed and (tonumber(h.beaten) or 0) >= (tonumber(h.need) or 1) then
+        todo[#todo + 1] = "hunt"
+    end
+    local sp = b.spin
+    if type(sp) == "table" and not sp.claimed and (tonumber(sp.progress) or 0) >= (tonumber(sp.goal) or 1) then
+        todo[#todo + 1] = "spin"
+    end
+    local hub = RX.moduleChild("Remotes", "Hub")
+    if #todo == 0 or not hub then
+        local left = 0
+        for _, q in ipairs(type(b.list) == "table" and b.list or {}) do
+            if type(q) == "table" and not q.claimed then left += 1 end
+        end
+        S.bountyNote = left > 0 and (tostring(left) .. " in progress") or "all claimed"
+        return
+    end
+    for _, id in ipairs(todo) do
+        local ok, res = pcall(function() return hub:InvokeServer("bountyClaim", id) end)
+        if ok and res then S.bountyClaims += 1 end
+        task.wait(0.3)
+    end
+    S.bountyNote = "claimed " .. tostring(S.bountyClaims)
 end
 
 --// ===================== AUTO RUN =====================
@@ -1612,6 +1970,21 @@ RX.runTick = function()
     if RX.hubTick() then
         S.runNote = "town: " .. tostring(S.hubGoal and S.hubGoal.id or "")
         return
+    end
+    if S.autoDiff then
+        local bd, bf = RX.bestTier()
+        if bd and (bd ~= S.dungeon or bf ~= S.difficulty) then
+            S.dungeon, S.difficulty = bd, bf
+            S._applying = true
+            pcall(function()
+                local dd, lf, df = ui["dungeonDropdown"], RX["dungeonLabelFor"], ui["difficultyDropdown"]
+                if dd and lf then dd:SetValue(lf(bd)) end
+                if df then df:SetValue(bf) end
+            end)
+            S._applying = false
+            RX.savePrefs()
+        end
+        S.diffNote = bd and (tostring(bd) .. " " .. tostring(bf)) or "—"
     end
     local leader = party.leader == P.UserId
     if not leader then
@@ -1727,6 +2100,35 @@ RX.equipBest = function()
             n = n + 1
         end
     end
+    -- QoL.bestPlan leaves the offhand ("shield" slot: orbs, lanterns...) out: equip the
+    -- strongest offhand that fits the weapon when it beats the worn one (or the slot is empty)
+    local ID = RX.module("ItemData")
+    if qol.itemPower and ID and ID.BASES then
+        local eqIds = {}
+        for _, id in pairs(type(inv.equipped) == "table" and inv.equipped or {}) do eqIds[tostring(id)] = true end
+        local worn, wornP, best, bestP = nil, 0, nil, 0
+        for _, it in ipairs(inv.items or {}) do
+            local b = it.base and ID.BASES[it.base]
+            if type(b) == "table" and b.slot == "shield" and (tonumber(it.req) or 0) <= level then
+                local okP, pw = pcall(qol.itemPower, it, level)
+                pw = okP and tonumber(pw) or 0
+                if eqIds[tostring(it.id)] then
+                    worn, wornP = it, pw
+                else
+                    local fits = true
+                    if qol.offFits then
+                        local okF, f = pcall(qol.offFits, it, inv)
+                        fits = okF and f == true
+                    end
+                    if fits and pw > bestP then best, bestP = it, pw end
+                end
+            end
+        end
+        if best and bestP > wornP then
+            RX.fire("Inventory", "equip", best.id, "shield")
+            n = n + 1
+        end
+    end
     S.gearNote = n > 0 and ("equipped " .. tostring(n)) or "best gear"
     return n
 end
@@ -1797,7 +2199,8 @@ RX.sellSalvage = function(forceAll)
     local n = 0
     for _, it in ipairs(inv.items or {}) do
         local id = tostring(it.id or "")
-        if id ~= "" and not eq[id] and not it.fav and not it.locked then
+        if id ~= "" and not eq[id] and not it.fav and not it.locked
+            and os.clock() > ((S.keepIds or {})[id] or 0) then
             local rarity = tostring(it.rarity or "common"):lower()
             if forceAll or RX.sellWanted(rarity) then
                 RX.fire("Inventory", "salvage", it.id)
@@ -1829,7 +2232,7 @@ RX.sellTick = function()
     end
     S.sellAt = now
     -- always equip the best first, then sell what is left
-    local okE, eqN = pcall(RX.equipBest)
+    local okE, eqN = pcall(RX["equipBest"])
     if okE and type(eqN) == "number" and eqN > 0 then
         S.sellNote = "equipped " .. tostring(eqN) .. " first"
         return
@@ -1934,6 +2337,7 @@ local function dungeonLabelFor(id)
     end
     return dungeonLabels[1]
 end
+RX.dungeonLabelFor = dungeonLabelFor
 
 ui.dungeonDropdown = FarmBox:AddDropdown("Dungeon", {
     Text = "Dungeon",
@@ -1970,6 +2374,15 @@ ui.difficultyDropdown = FarmBox:AddDropdown("Difficulty", {
     end,
 })
 
+ui.autoDiffToggle = FarmBox:AddToggle("AutoDifficulty", {
+    Text = "Auto Difficulty (best for level/Power)",
+    Default = S.autoDiff,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoDiff = v == true
+        RX.savePrefs()
+    end,
+})
 ui.autoRunToggle = FarmBox:AddToggle("AutoRun", {
     Text = "Auto Run",
     Default = S.autoRun,
@@ -2169,6 +2582,16 @@ ui.autoStayToggle = RewardsBox:AddToggle("AutoStay", {
         RX.savePrefs()
     end,
 })
+ui.autoBountyToggle = RewardsBox:AddToggle("AutoBounty", {
+    Text = "Auto Claim Bounties",
+    Default = S.autoBounty,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoBounty = v == true
+        S.bountyAt = 0
+        RX.savePrefs()
+    end,
+})
 UI.ButtonRow(RewardsBox, {
     { Text = "Claim Daily", Func = function()
         S.dailyAt = 0
@@ -2180,6 +2603,7 @@ local RewardsStatus = UI:StatusBox(RewardsTab, "Right", "Status", "activity")
 ui.rDaily = UI.Row(RewardsStatus, { Label = "Daily", Value = "—" })
 ui.rBoon = UI.Row(RewardsStatus, { Label = "Boon", Value = "—" })
 ui.rLoot = UI.Row(RewardsStatus, { Label = "Loot", Value = "—" })
+ui.rBounty = UI.Row(RewardsStatus, { Label = "Bounties", Value = "—" })
 ui.rVault = UI.Row(RewardsStatus, { Label = "Vault", Value = "—" })
 ui.rCamp = UI.Row(RewardsStatus, { Label = "Campfire", Value = "—" })
 ui.rStay = UI.Row(RewardsStatus, { Label = "Stay Reward", Value = "—",
@@ -2233,6 +2657,40 @@ ui.sellFullToggle = GearBox:AddToggle("SellWhenFull", {
         RX.savePrefs()
     end,
 })
+ui.autoForgeToggle = GearBox:AddToggle("AutoForge", {
+    Text = "Auto Forge (gold, 100% steps)",
+    Default = S.autoForge,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoForge = v == true
+        S.forgeCheckAt = 0
+        S.hubBlock["forge"] = 0
+        RX.savePrefs()
+    end,
+})
+ui.autoMerchantToggle = GearBox:AddToggle("AutoMerchant", {
+    Text = "Smart Merchant (buy upgrades)",
+    Default = S.autoMerchant,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoMerchant = v == true
+        S.merchCheckAt = 0
+        S.hubBlock["merchant"] = 0
+        RX.savePrefs()
+    end,
+})
+ui.keepGoldSlider = GearBox:AddSlider("KeepGold", {
+    Text = "Keep Gold (forge/merchant)",
+    Default = S.keepGold,
+    Min = 0,
+    Max = 200000,
+    Rounding = 0,
+    Callback = function(v)
+        if S._applying then return end
+        S.keepGold = math.max(0, math.floor(tonumber(v) or 0))
+        RX.savePrefs()
+    end,
+})
 UI.ButtonRow(GearBox, {
     { Text = "Equip Best", Func = function()
         local n = RX.equipBest()
@@ -2251,7 +2709,9 @@ local GearStatus = UI:StatusBox(GearTab, "Right", "Status", "activity")
 ui.gPower = UI.Row(GearStatus, { Label = "Power", Value = "0" })
 ui.gBag = UI.Row(GearStatus, { Label = "Bag", Value = "0" })
 ui.gNote = UI.Row(GearStatus, { Label = "Gear", Value = "—" })
-ui.gSell = UI.Row(GearStatus, { Label = "Sell", Value = "—",
+ui.gSell = UI.Row(GearStatus, { Label = "Sell", Value = "—" })
+ui.gForge = UI.Row(GearStatus, { Label = "Forge", Value = "—" })
+ui.gMerch = UI.Row(GearStatus, { Label = "Merchant", Value = "—",
     Last = true })
 
 --// --------------------- PLAYER TAB ---------------------
@@ -2394,6 +2854,11 @@ RX.applyUI = function()
         if ui.autoVaultToggle then ui.autoVaultToggle:SetValue(S.autoVault) end
         if ui.autoCampfireToggle then ui.autoCampfireToggle:SetValue(S.autoCampfire) end
         if ui.autoStayToggle then ui.autoStayToggle:SetValue(S.autoStay) end
+        if ui.autoBountyToggle then ui.autoBountyToggle:SetValue(S.autoBounty) end
+        if ui.autoDiffToggle then ui.autoDiffToggle:SetValue(S.autoDiff) end
+        if ui.autoForgeToggle then ui.autoForgeToggle:SetValue(S.autoForge) end
+        if ui.autoMerchantToggle then ui.autoMerchantToggle:SetValue(S.autoMerchant) end
+        if ui.keepGoldSlider then ui.keepGoldSlider:SetValue(S.keepGold) end
         if ui.autoEquipToggle then
             ui.autoEquipToggle:SetValue(S.autoEquip) end
         if ui.antiAfkToggle then ui.antiAfkToggle:SetValue(S.antiAfk) end
@@ -2438,6 +2903,7 @@ RX.refreshLabels = function()
     if ui.fRunNote then
         local note = tostring(S.runNote)
         if S.hardcore and S.hcNote ~= "—" then note = note .. " · HC " .. tostring(S.hcNote) end
+        if S.autoDiff and S.diffNote ~= "—" then note = note .. " · " .. tostring(S.diffNote) end
         ui.fRunNote:SetValue(note)
     end
     if ui.fMessage then
@@ -2449,6 +2915,7 @@ RX.refreshLabels = function()
         if S.boon then bn = "pick..." end
         ui.rBoon:SetValue(tostring(bn)) end
     if ui.rLoot then ui.rLoot:SetValue(tostring(S.lootNote)) end
+    if ui.rBounty then ui.rBounty:SetValue(tostring(S.bountyNote)) end
     if ui.rVault then ui.rVault:SetValue(tostring(S.vaultNote)) end
     if ui.rCamp then ui.rCamp:SetValue(tostring(S.campNote)) end
     if ui.rStay then
@@ -2480,6 +2947,8 @@ RX.refreshLabels = function()
             sn = sn .. " · " .. RX.sellLabel() .. (S.sellWhenFull and " full" or "")
         end
         ui.gSell:SetValue(tostring(sn)) end
+    if ui.gForge then ui.gForge:SetValue(S.autoForge and tostring(S.forgeNote) or "off") end
+    if ui.gMerch then ui.gMerch:SetValue(S.autoMerchant and tostring(S.merchNote) or "off") end
     if ui.pStat then
         ui.pStat:SetValue("points " .. tostring(P:GetAttribute("StatPoints")
             or 0))
@@ -2735,12 +3204,17 @@ task.spawn(function()
         end
         if S.autoEquip and now - S.equipAt > 4 then
             S.equipAt = now
-            local okC, errC = pcall(RX.equipBest)
+            local okC, errC = pcall(RX["equipBest"])
             if not okC then S.loopErr = "equip: " .. tostring(errC) end
         end
         if S.hardcore or P:GetAttribute("CashOutStage") == "cards" then
             local okH, errH = pcall(RX.hardcoreChoice)
             if not okH then S.loopErr = "hardcore: " .. tostring(errH) end
+        end
+        if S.autoBounty and now - S.bountyAt > 30 then
+            S.bountyAt = now
+            local okB, errB = pcall(RX.bountyTick)
+            if not okB then S.loopErr = "bounty: " .. tostring(errB) end
         end
         if S.autoStats and now - S.statAt > 3 then
             S.statAt = now
