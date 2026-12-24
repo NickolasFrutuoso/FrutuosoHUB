@@ -318,6 +318,8 @@ local S = {
     },
     -- world boss (Abyss Dragon): auto-fight while it is on the map
     worldboss = { auto = false, silent = false, next = 0, active = false, present = false, name = "", message = "", snapshot = nil },
+    voidp = { auto = false, silent = false, next = 0, active = false, present = false, traveling = false, island = "", openedAt = 0,
+        lastTp = 0, key = "", message = "", snapshot = nil },
     -- Netherwing chest: opens while chest keys are available
     chest = { auto = false, silent = false, next = 0, opened = 0, keys = 0, season = "", message = "" },
     -- merchant
@@ -695,7 +697,9 @@ local function findAliveTarget(name, origin)
         if folder then
             local found = false
             for _, m in ipairs(folder:GetChildren()) do
-                if m.Name == name then
+                -- Void Portal: only the Voided copies (workspace.Mobs models) are valid targets
+                if m.Name == name and (not S.voidp.active
+                    or (folderName == "Mobs" and m:GetAttribute("Voided") == true)) then
                     local bad = S.badTargets[m]
                     if bad and bad <= now then S.badTargets[m] = nil bad = nil end
                     local root, h = mobModelRoot(m)
@@ -841,6 +845,14 @@ updateLabels = function()
         elseif W.present then v, tone = "present", "Warning"
         elseif W.auto then v, tone = "watching", "Neutral" end
         ui["worldBossRow"]:SetValue(v, tone)
+    end
+    if ui["voidRow"] then
+        local V = S.voidp
+        local v, tone = "\u{2014}", "Muted"
+        if V.active then v, tone = (V.message ~= "" and V.message or "farming"), "Success"
+        elseif V.present then v, tone = (V.message ~= "" and V.message or "open"), "Warning"
+        elseif V.auto then v, tone = "watching", "Neutral" end
+        ui["voidRow"]:SetValue(v, tone)
     end
     if ui.farmStateRow then
         local st = (S.status ~= nil and S.status ~= "") and tostring(S.status) or (S.running and "Running" or "Idle")
@@ -1972,6 +1984,14 @@ ui.worldBossToggle = FarmBox:AddToggle("AutoWorldBoss", {
         RX["setWorldBossAuto"](v == true)
     end,
 })
+ui.voidToggle = FarmBox:AddToggle("AutoVoidPortal", {
+    Text = "Auto Void Portal",
+    Default = false,
+    Callback = function(v)
+        if S.voidp.silent then return end
+        RX["setVoidAuto"](v == true)
+    end,
+})
 
 local WeaponBox = UI:ControlBox(FarmTab, "Left", "Weapons & Skills", "swords")
 ui.weaponDropdown = WeaponBox:AddDropdown("WeaponSelect", {
@@ -2036,6 +2056,7 @@ ui.farmTiles = UI.Tiles(FarmStatus, {
 ui.farmTargetRow = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
 ui.farmStateRow = UI.Row(FarmStatus, { Label = "State", Right = "Badge", Value = "Idle", Tone = "Neutral" })
 ui.worldBossRow = UI.Row(FarmStatus, { Label = "World Boss", Value = "—" })
+ui.voidRow = UI.Row(FarmStatus, { Label = "Void Portal", Value = "—" })
 ui.weaponSkillsRow = UI.Row(FarmStatus, { Label = "Skills", Value = "0", Last = true })
 end
 
@@ -4168,6 +4189,7 @@ end
 
 function setRelicFarm(v)
     if S.worldboss.active then RX["wbEnd"]() end
+    if S.voidp.active then RX["vpEnd"]() end
     v = v == true
     if S.relicFarm.auto == v then return end
     if v then
@@ -5278,6 +5300,7 @@ end
 
 setRushAuto = function(v)
     if S.worldboss.active then RX["wbEnd"]() end
+    if S.voidp.active then RX["vpEnd"]() end
     v = v == true
     local R = S.rush
     if R.auto == v then return end
@@ -5321,6 +5344,7 @@ end
 
 setDungeonAuto = function(v)
     if S.worldboss.active then RX["wbEnd"]() end
+    if S.voidp.active then RX["vpEnd"]() end
     v = v == true
     local D = S.dungeon
     if D.auto == v then return end
@@ -5702,6 +5726,11 @@ local function unload()
         pcall(RX["wbEnd"])
     end
     S.worldboss.snapshot = nil
+    if S.voidp.auto or S.voidp.active then
+        S.voidp.auto = false
+        pcall(RX["vpEnd"])
+    end
+    S.voidp.snapshot = nil
     S.selected = {}
     S.selectedTarget = nil
     S.running = false
@@ -6203,6 +6232,7 @@ control.OnInvoke = function(action, data)
             pcall(function() if ui.questsRestartToggle then ui.questsRestartToggle:SetValue(S.quests.restart) end end)
         end
         if data.worldBossAuto ~= nil then RX["setWorldBossAuto"](data.worldBossAuto == true) end
+        if data.voidAuto ~= nil then RX["setVoidAuto"](data.voidAuto == true) end
         if data.chestAuto ~= nil then RX["setChestAuto"](data.chestAuto == true) end
         return true
     elseif action == "GoNpc" then
@@ -6498,6 +6528,7 @@ end)
 
 function RX.setCollectAuto(v)
     if S.worldboss.active then RX["wbEnd"]() end
+    if S.voidp.active then RX["vpEnd"]() end
     local C, Q = S.collect, S.quests
     v = v == true
     if v then
@@ -7503,6 +7534,7 @@ end
 
 function RX.setQuestsAuto(v)
     if S.worldboss.active then RX["wbEnd"]() end
+    if S.voidp.active then RX["vpEnd"]() end
     local Q = S.quests
     v = v == true
     if v then
@@ -7800,6 +7832,7 @@ function RX.wbTravel()
 end
 
 function RX.wbBegin(m, bossName)
+    if S.voidp.active then RX["vpEnd"]() end
     local W = S.worldboss
     local nm = m and m.Name or bossName
     if ROWS[nm] == nil then ROWS[nm] = { name = nm, level = m and readLevel(m) or 0 } end
@@ -7966,6 +7999,271 @@ function RX.worldBossTick()
     end
 end
 
+--// ===================== VOID PORTAL =====================
+-- Timed event: every ROLL_INTERVAL (6 min) a portal may open on a random island for DURATION
+-- (6 min). While it is open the island mobs carry Voided = true on their workspace.Mobs model
+-- (50% stronger, more XP/gold, Void Trace drops). The VoidPortal remote announces
+-- "Opened"/"Active"/"Closed" with the island name (same names as workspace.Portals).
+-- Auto Void Portal hands the farm over to the Voided mobs (World Boss style snapshot) and gives
+-- the previous activity back when the portal closes. Rush/Dungeon/World Boss come first.
+pcall(function()
+    local r = Remotes:FindFirstChild("VoidPortal")
+    if not r then return end
+    table.insert(S.connections, r.OnClientEvent:Connect(function(kind, island)
+        local V = S.voidp
+        if kind == "Opened" or kind == "Active" then
+            V.island = tostring(island or "")
+            V.openedAt = os.clock()
+        elseif kind == "Closed" and (V.island == "" or tostring(island or "") == V.island) then
+            V.island = ""
+        end
+    end))
+end)
+
+-- Voided models in workspace.Mobs (they exist even when their parts are not streamed in)
+RX["vpScan"] = function()
+    local list, names, seen = {}, {}, {}
+    local folder = workspace:FindFirstChild("Mobs")
+    if not folder then return list, names end
+    for _, m in ipairs(folder:GetChildren()) do
+        if m:IsA("Model") and m:GetAttribute("Voided") == true and m:GetAttribute("BossRush") ~= true
+            and m:GetAttribute("Dungeon") ~= true and m:GetAttribute("IsWorldBoss") ~= true then
+            list[#list + 1] = m
+            if not seen[m.Name] then
+                seen[m.Name] = true
+                names[#names + 1] = m.Name
+            end
+        end
+    end
+    return list, names
+end
+
+RX["vpKey"] = function(set)
+    local t = {}
+    for nm, on in pairs(set or {}) do
+        if on then t[#t + 1] = nm end
+    end
+    table.sort(t)
+    return table.concat(t, "|")
+end
+
+RX["vpApply"] = function(pick)
+    local V = S.voidp
+    local set = {}
+    for _, nm in ipairs(pick) do
+        set[nm] = true
+        if ROWS[nm] == nil then ROWS[nm] = { name = nm, level = 0 } end
+    end
+    local key = RX["vpKey"](set)
+    if key == V.key then return end
+    V.key = key
+    S.selected = set
+    if not (S.selectedTarget and set[S.selectedTarget]) then S.selectedTarget = pick[1] end
+    refreshRows()
+end
+
+RX["vpBegin"] = function(pick)
+    local V = S.voidp
+    V.snapshot = {
+        running = S.running, selected = copySet(S.selected), target = S.selectedTarget,
+        autoM1 = S.autoM1, autoTravel = S.autoTravel,
+    }
+    if not S.autoM1 then
+        S.autoM1 = true
+        pcall(function() if ui.m1Toggle then ui.m1Toggle:SetValue(true) end end)
+    end
+    -- travel is done here (straight to the portal island); the farm must not hop elsewhere
+    S.autoTravel = false
+    S.weapon.next = 0
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    V.key = ""
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    resetFarmProgress()
+    V.active = true
+    V.traveling = true
+    V.lastTp = 0
+    RX["vpApply"](pick)
+    setRunning(false)
+    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    pcall(updateLabels)
+end
+
+RX["vpEnd"] = function()
+    local V = S.voidp
+    if not V.active then return end
+    local snap = V.snapshot
+    V.active = false
+    V.traveling = false
+    V.snapshot = nil
+    V.key = ""
+    V.message = "ended"
+    releaseMotion()
+    if S.holdOn then
+        pcall(function() Hold.setAuto(false) end)
+        S.holdOn = false
+    end
+    S.selected = {}
+    S.selectedTarget = nil
+    S.targetModel, S.targetHum, S.targetRoot = nil, nil, nil
+    S.travel = nil
+    S.tried = {}
+    resetFarmProgress()
+    setRunning(false)
+    pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    if snap then
+        S.autoM1 = snap.autoM1 == true
+        pcall(function() if ui.m1Toggle then ui.m1Toggle:SetValue(S.autoM1) end end)
+        S.autoTravel = snap.autoTravel == true
+        S.weapon.next = 0
+        S.selected = copySet(snap.selected)
+        S.selectedTarget = snap.target
+        if S.selectedTarget and not S.selected[S.selectedTarget] then
+            S.selectedTarget = next(S.selected)
+        end
+        refreshRows()
+        if snap.running and next(S.selected) ~= nil then
+            setRunning(true)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        end
+    end
+    pcall(updateLabels)
+end
+
+RX["setVoidAuto"] = function(v)
+    local V = S.voidp
+    v = v == true
+    V.auto = v
+    V.next = 0
+    V.message = v and "watching" or ""
+    if not v and V.active then RX["vpEnd"]() end
+    V.silent = true
+    pcall(function() if ui["voidToggle"] then ui["voidToggle"]:SetValue(v) end end)
+    V.silent = false
+    pcall(updateLabels)
+end
+
+-- Far from the island: the game's own teleport to the island, else hop to a Voided mob pivot.
+RX["vpTravel"] = function(alive)
+    local V = S.voidp
+    local now = os.clock()
+    if now - (V.lastTp or 0) < 4 then return end
+    local _, _, root = body()
+    if not root then return end
+    local best, bestD
+    for _, m in ipairs(alive) do
+        local okP, pv = pcall(function() return m:GetPivot().Position end)
+        if okP and pv.Magnitude > 1 then
+            local d = (pv - root.Position).Magnitude
+            if not bestD or d < bestD then best, bestD = pv, d end
+        end
+    end
+    local portals = workspace:FindFirstChild("Portals")
+    local pm = V.island ~= "" and portals and portals:FindFirstChild(V.island) or nil
+    local canIsland = pm ~= nil
+    if pm and not best then
+        -- already on the island (the game teleport lands next to its portal): wait for the mobs
+        local okP, pp = pcall(function() return pm:GetPivot().Position end)
+        if okP and (pp - root.Position).Magnitude < 600 then
+            V.message = "waiting for voided mobs on " .. V.island
+            return
+        end
+    end
+    V.lastTp = now
+    if canIsland and (not bestD or bestD > 900) then
+        fire(Remotes.RequestTeleport, V.island)
+        V.message = "going to " .. V.island
+    elseif best then
+        teleportNearPos(best)
+        V.message = "going to the portal"
+    else
+        V.message = "looking for the portal"
+    end
+end
+
+RX["voidTick"] = function()
+    local V = S.voidp
+    if not V.auto then
+        if V.active then RX["vpEnd"]() end
+        return
+    end
+    local now = os.clock()
+    if now < V.next then return end
+    V.next = now + 0.5
+    if V.island ~= "" and now - (V.openedAt or 0) > 400 then V.island = "" end
+    if S.arena.on or S.rush.auto or S.dungeon.auto or P:GetAttribute("InDungeon") == true
+        or S.worldboss.active then
+        if V.active then RX["vpEnd"]() end
+        V.message = S.worldboss.active and "waiting: World Boss" or "waiting: Rush/Dungeon"
+        return
+    end
+    local all, names = RX["vpScan"]()
+    -- regular mobs first (they die fast, so more Void Trace rolls); bosses only if alone
+    local pick = {}
+    for _, nm in ipairs(names) do
+        if not BOSS_NAMES[nm] then pick[#pick + 1] = nm end
+    end
+    if #pick == 0 then pick = names end
+    if #pick == 0 and V.island == "" then
+        V.present = false
+        if V.active then RX["vpEnd"]() end
+        V.message = "watching"
+        return
+    end
+    V.present = true
+    if V.active then
+        -- the user took the farm over (paused it or changed the selection): stop the automation
+        if (not V.traveling and not S.running) or (V.key ~= "" and RX["vpKey"](S.selected) ~= V.key) then
+            V.auto = false
+            RX["vpEnd"]()
+            V.message = "cancelled"
+            V.silent = true
+            pcall(function() if ui["voidToggle"] then ui["voidToggle"]:SetValue(false) end end)
+            V.silent = false
+            return
+        end
+    end
+    if not V.active then RX["vpBegin"](pick) end
+    if #pick > 0 then RX["vpApply"](pick) end
+    local wanted = {}
+    for _, nm in ipairs(pick) do wanted[nm] = true end
+    local live, alive = false, {}
+    for _, m in ipairs(all) do
+        if wanted[m.Name] then
+            local h = m:FindFirstChildOfClass("Humanoid")
+            if not h or h.Health > 0 then
+                alive[#alive + 1] = m
+                local r = mobModelRoot(m)
+                if r and h and not isTargetDead(m, h) then live = true end
+            end
+        end
+    end
+    local where = V.island ~= "" and (" on " .. V.island) or ""
+    if live then
+        if V.traveling or not S.running then
+            V.traveling = false
+            setRunning(true)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(true) end end)
+        end
+        V.message = "farming voided mobs" .. where
+    elseif #alive > 0 or #pick == 0 then
+        if not V.traveling then
+            V.traveling = true
+            releaseMotion()
+            setRunning(false)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end
+        RX["vpTravel"](alive)
+    else
+        V.message = "waiting for respawn" .. where
+    end
+end
+
 -- Netherwing Chest: OpenChest spends one chest key (GetData.ChestItemCount tells how many).
 function RX.chestTick()
     local C = S.chest
@@ -8100,18 +8398,19 @@ task.spawn(function()
             S.nextUI = now + 0.15
             pcall(updateLabels)
         end
-        if not S.worldboss.active then step("bountyTick", bountyTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("bountyTick", bountyTick) end
         step("statsTick", RX.statsTick)
-        if not S.worldboss.active then step("questsAutoTick", RX.questsAutoTick) end
-        if not S.worldboss.active then step("collectTick", RX.collectTick) end
-        if not S.worldboss.active then step("fishTick", fishTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("questsAutoTick", RX.questsAutoTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("collectTick", RX.collectTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("fishTick", fishTick) end
         step("questsTick", questsTick)
-        if not S.worldboss.active then step("traitTick", traitTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("traitTick", traitTick) end
         step("raceTick", raceTick)
-        if not S.worldboss.active then step("relicTick", relicTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("relicTick", relicTick) end
         step("rushTick", RX.rushTick)
         step("dungeonTick", RX.dungeonTick)
         step("worldBossTick", RX.worldBossTick)
+        step("voidTick", RX["voidTick"])
         step("chestTick", RX.chestTick)
         step("nativeSkillsTick", RX.nativeSkillsTick)
         step("trackerTick", trackerTick)
