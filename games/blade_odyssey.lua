@@ -254,6 +254,7 @@ local S = {
     nextHold = 0,
     nextUI = 0,
     castSince = nil, invisSince = nil, visForce = false, respawnFixAt = 0,
+    camWatch = { scriptSince = 0, subjectSince = 0, fixed = 0 },
     castAnchored = nil, lastSafePos = nil,
     -- bounties
     bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil,
@@ -8032,6 +8033,51 @@ task.spawn(function()
     end)
 end)
 
+-- Camera watchdog: some game effects (death camera, skill cinematics, NPC dialogue, cutscenes)
+-- set the camera to Scriptable or point it at another part and only give it back on their own
+-- end. When the farm teleports in the middle of one, the camera stays frozen far from the
+-- character. While an automation is on, give the camera back to the character.
+RX["cameraWatch"] = function()
+    local cam = workspace.CurrentCamera
+    local ch = P.Character
+    local h = ch and ch:FindFirstChildOfClass("Humanoid")
+    local root = ch and ch:FindFirstChild("HumanoidRootPart")
+    local W = S.camWatch
+    local busy = not (cam and h and root) or h.Health <= 0
+    local auto = S.running or S.bounty.auto or S.fish.auto or S.collect.auto or S.relic.auto
+        or S.rush.auto or S.dungeon.auto or S.worldboss.active or S.quests.auto or S.quests.complete
+    if busy or not auto or RX.castBusy() then
+        W.scriptSince, W.subjectSince = 0, 0
+        return
+    end
+    local now = os.clock()
+    if cam.CameraType == Enum.CameraType.Scriptable then
+        if W.scriptSince == 0 then W.scriptSince = now end
+    else
+        W.scriptSince = 0
+    end
+    local subj = cam.CameraSubject
+    local mine = subj ~= nil and (subj == h or subj:IsDescendantOf(ch))
+    if mine then
+        W.subjectSince = 0
+    elseif W.subjectSince == 0 then
+        W.subjectSince = now
+    end
+    local stuck = (W.scriptSince > 0 and now - W.scriptSince >= 8)
+        or (W.subjectSince > 0 and now - W.subjectSince >= 3)
+    if not stuck then return end
+    W.scriptSince, W.subjectSince = 0, 0
+    W.fixed = (W.fixed or 0) + 1
+    cam.CameraSubject = h
+    cam.CameraType = Enum.CameraType.Custom
+    for _, d in ipairs(ch:GetDescendants()) do
+        if (d:IsA("BasePart") or d:IsA("Decal")) and d.Name ~= "HumanoidRootPart"
+            and (d.LocalTransparencyModifier or 0) > 0.5 then
+            d.LocalTransparencyModifier = 0
+        end
+    end
+end
+
 task.spawn(function()
     -- a failing subsystem must not stop the others, but the error has to show up in the console
     local lastLog = {}
@@ -8069,6 +8115,7 @@ task.spawn(function()
         step("chestTick", RX.chestTick)
         step("nativeSkillsTick", RX.nativeSkillsTick)
         step("trackerTick", trackerTick)
+        step("cameraWatch", RX["cameraWatch"])
         task.wait(0.05)
     end
 end)
