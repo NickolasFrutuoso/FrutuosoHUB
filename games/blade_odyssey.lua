@@ -3397,28 +3397,35 @@ InterfaceBox:AddButton({
     Func = function()
         local Frame = Window.MainFrame
         if Frame and setclipboard then
-            setclipboard(string.format("%d, %d", math.floor(Frame.AbsoluteSize.X), math.floor(Frame.AbsoluteSize.Y)))
+            setclipboard(string.format("size %d, %d | position %d, %d",
+                math.floor(Frame.AbsoluteSize.X), math.floor(Frame.AbsoluteSize.Y),
+                math.floor(Frame.AbsolutePosition.X), math.floor(Frame.AbsolutePosition.Y)))
         end
     end,
 })
+-- Floating open button (logo circle): "For Mobile & Mac Only" hides it on Windows PCs, which
+-- open the menu with the keybind; "Both Mobile & PC" shows it everywhere.
+local function ApplyToggleButton()
+    local on = true
+    local tg = Library.Toggles.ToggleButton
+    if tg then on = tg.Value == true end
+    local mode = Library.Options.ToggleButtonMode and Library.Options.ToggleButtonMode.Value
+    if on and mode == "For Mobile & Mac Only" then
+        on = Library.IsMobile == true or Library.DevicePlatform == Enum.Platform.OSX
+    end
+    Library:SetToggleButtonVisible(on)
+end
+RX["applyToggleButton"] = ApplyToggleButton
 InterfaceBox:AddToggle("ToggleButton", {
     Text = "Toggle Button",
     Default = true,
-    Callback = function(Value)
-        Library:SetToggleButtonVisible(Value == true)
-    end,
+    Callback = function() ApplyToggleButton() end,
 })
 InterfaceBox:AddDropdown("ToggleButtonMode", {
     Text = "Toggle Button Mode",
     Values = { "For Mobile & Mac Only", "Both Mobile & PC" },
-    Default = 1,
-})
-InterfaceBox:AddToggle("DisplayIsland", {
-    Text = "Display Island",
-    Default = true,
-    Callback = function(Value)
-        Library:SetIslandEnabled(Value == true)
-    end,
+    Default = 2,
+    Callback = function() ApplyToggleButton() end,
 })
 -- Tracks held mouse/touch pointers so UI Scale only applies on release
 local UserInputService = game:GetService("UserInputService")
@@ -3508,17 +3515,22 @@ InterfaceBox:AddSlider("DimAmount", {
 })
 
 local ThemingBox = UI:ControlBox(ConfigTab, "Left", "Theming", "paintbrush")
+local THEME_PICKERS = {}
+local ThemeSyncing = false
 local function BindThemeColor(LabelText, SchemeKey, PickerIdx)
+    THEME_PICKERS[#THEME_PICKERS + 1] = { SchemeKey, PickerIdx }
     local Row = ThemingBox:AddLabel(LabelText)
     Row:AddColorPicker(PickerIdx, {
         Default = Library.Scheme[SchemeKey],
         Title = LabelText,
         Callback = function(Color)
+            if ThemeSyncing then return end
             Library.Scheme[SchemeKey] = Color
             -- keep the ThemeManager ColorPicker (Options[SchemeKey]) in sync:
             -- Export/Save theme read the current colors from it
             local SchemeOption = Library.Options[SchemeKey]
-            if SchemeOption and SchemeOption ~= Library.Options[PickerIdx] and SchemeOption.SetValueRGB then
+            if SchemeOption and SchemeOption ~= Library.Options[PickerIdx] and SchemeOption.SetValueRGB
+                and SchemeOption.Value ~= Color then
                 SchemeOption:SetValueRGB(Color)
             end
             Library:UpdateColorsUsingRegistry()
@@ -3537,11 +3549,37 @@ local SaveManager = Library.SaveManager
 ThemeManager:SetLibrary(Library)
 SaveManager:SetLibrary(Library)
 SaveManager:IgnoreThemeSettings()
-SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+-- colors belong to the theme (ThemeManager saves them); keeping them out of configs stops a
+-- config load from undoing the selected theme. The menu keybind is saved with the config.
+SaveManager:SetIgnoreIndexes({ "AccentPicker", "BackgroundPicker", "MainPicker", "OutlinePicker", "FontPicker" })
 ThemeManager:SetFolder("FrutuosoHUB")
 SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
 SaveManager:BuildConfigSection(ConfigTab)
 ThemeManager:ApplyToTab(ConfigTab)
+-- a theme change (theme list, JSON import, default theme) must show in the Theming pickers
+local function SyncThemePickers()
+    ThemeSyncing = true
+    for _, b in ipairs(THEME_PICKERS) do
+        local picker = Library.Options[b[2]]
+        local col = Library.Scheme[b[1]]
+        if picker and typeof(col) == "Color3" and picker.Value ~= col then
+            pcall(function() picker:SetValueRGB(col) end)
+        end
+    end
+    ThemeSyncing = false
+end
+ThemeManager.__FrutuosoSyncFn = SyncThemePickers
+if type(ThemeManager.ThemeUpdate) == "function" and not ThemeManager.__FrutuosoSync then
+    local OldThemeUpdate = ThemeManager.ThemeUpdate
+    ThemeManager.__FrutuosoSync = true
+    ThemeManager.ThemeUpdate = function(self, ...)
+        local r = table.pack(OldThemeUpdate(self, ...))
+        local fn = ThemeManager.__FrutuosoSyncFn
+        if fn then pcall(fn) end
+        return table.unpack(r, 1, r.n)
+    end
+end
+pcall(SyncThemePickers)
 end
 
 --// ===================== SUBSYSTEMS (TICKS) =====================
@@ -8519,7 +8557,7 @@ end
 if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end
 Library.ToggleKeybind = Library.Options.MenuKeybind
 Library:SetAdaptiveSize(true)
-Library:SetToggleButtonVisible(true)
+pcall(function() RX["applyToggleButton"]() end)
 Library:SetIslandEnabled(true)
 
 refreshRows()
