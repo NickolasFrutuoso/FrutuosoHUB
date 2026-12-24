@@ -3360,6 +3360,274 @@ do
     local AccBox = UI:ControlBox(PlayerTab, "Left", "Accessory Presets", "shirt")
     RX["accBuildPresets"](AccBox)
 end
+do
+    -- Max Performance (single toggle): turns off the game's own visual settings (saved on the
+    -- account through Remotes.UpdateSettingsInfo, like the game's Settings menu), hides every
+    -- particle/beam/trail/light/explosion, damage numbers, post effects, shadows, textures and
+    -- decals, flattens materials and terrain decoration. Turning it off restores everything.
+    local PerfBox = UI:ControlBox(PlayerTab, "Left", "Performance", "gauge")
+    local PF = { mobFx = false, dmg = false, low = false, all = false, saved = {}, light = nil, next = 0,
+        mat = {}, tex = {}, terrain = nil, snap = nil, busy = false, wantAgain = false }
+    S.perf = PF
+    PerfBox:AddToggle("PerfMax", {
+        Text = "Max Performance",
+        Default = false,
+        Callback = function(v)
+            local apply = PF["applyMax"]
+            if apply then task.spawn(apply, v == true) end
+        end,
+    })
+
+    local function gameSettings()
+        return P:FindFirstChild("Stats") and P.Stats:FindFirstChild("Settings")
+    end
+    local function gameSetting(key)
+        local st = gameSettings()
+        local v = st and st:FindFirstChild(key)
+        if v then return v.Value == true end
+        return true
+    end
+
+    -- mob / boss effects
+    local FX_CLASSES = { "ParticleEmitter", "Beam", "Trail", "Fire", "Smoke", "Sparkles", "Light", "Explosion" }
+    local function isFx(d)
+        for _, c in ipairs(FX_CLASSES) do
+            if d:IsA(c) then return true end
+        end
+        return false
+    end
+    local function fxFolders()
+        if PF.all then return { workspace } end
+        local list = {}
+        for _, n in ipairs({ "Mobs", "ClientMobs", "Bosses", "WorldBoss" }) do
+            local f = workspace:FindFirstChild(n)
+            if f then list[#list + 1] = f end
+        end
+        return list
+    end
+    -- attack effects are mostly disabled emitters fired with :Emit() bursts, which ignore
+    -- Enabled: particle emitters are also made fully transparent
+    local CLEAR = NumberSequence.new(1)
+    local function hideFx(d)
+        if d:IsA("Explosion") then
+            d.Visible = false
+            return
+        end
+        if PF.saved[d] == nil then
+            PF.saved[d] = { en = d.Enabled, tr = d:IsA("ParticleEmitter") and d.Transparency or nil }
+        end
+        d.Enabled = false
+        if d:IsA("ParticleEmitter") then d.Transparency = CLEAR end
+    end
+    local function sweepFx()
+        for _, f in ipairs(fxFolders()) do
+            for _, d in ipairs(f:GetDescendants()) do
+                if isFx(d) and not d:IsA("Explosion") and (PF.saved[d] == nil or d.Enabled) then pcall(hideFx, d) end
+            end
+        end
+    end
+    local function restoreFx()
+        for d, was in pairs(PF.saved) do
+            if d.Parent then
+                pcall(function()
+                    d.Enabled = was.en
+                    if was.tr then d.Transparency = was.tr end
+                end)
+            end
+        end
+        PF.saved = {}
+    end
+    for _, f in ipairs(fxFolders()) do
+        table.insert(S.connections, f.DescendantAdded:Connect(function(d)
+            if PF.mobFx and isFx(d) then task.defer(function() pcall(hideFx, d) end) end
+        end))
+    end
+
+    -- damage numbers (pooled BillboardGuis named DamageNumber in PlayerGui)
+    local function watchDamage(g)
+        if not (g:IsA("BillboardGui") and g.Name == "DamageNumber") then return end
+        if PF.dmg then g.Enabled = false end
+        table.insert(S.connections, g:GetPropertyChangedSignal("Enabled"):Connect(function()
+            if PF.dmg and g.Enabled then g.Enabled = false end
+        end))
+    end
+    local pg = P:FindFirstChild("PlayerGui")
+    if pg then
+        for _, g in ipairs(pg:GetChildren()) do watchDamage(g) end
+        table.insert(S.connections, pg.ChildAdded:Connect(watchDamage))
+    end
+
+    -- low graphics: post effects + global shadows
+    local Lighting = game:GetService("Lighting")
+    local function setLow(on)
+        if on then
+            if not PF.light then
+                PF.light = { shadows = Lighting.GlobalShadows, fx = {} }
+                for _, c in ipairs(Lighting:GetChildren()) do
+                    if c:IsA("PostEffect") and c.Enabled and not c:IsA("BlurEffect") then
+                        PF.light.fx[c] = true
+                        c.Enabled = false
+                    end
+                end
+                Lighting.GlobalShadows = false
+            end
+        elseif PF.light then
+            for c in pairs(PF.light.fx) do
+                if c.Parent then pcall(function() c.Enabled = true end) end
+            end
+            pcall(function() Lighting.GlobalShadows = PF.light.shadows end)
+            PF.light = nil
+        end
+    end
+
+    -- Max Performance extras: textures/decals hidden, flat materials, terrain decoration and water
+    -- waves off. Characters are left alone (the farm checks their parts). Everything is restored.
+    local function isCharacterPart(d)
+        local m = d:FindFirstAncestorOfClass("Model")
+        while m do
+            if m:FindFirstChildOfClass("Humanoid") and game:GetService("Players"):GetPlayerFromCharacter(m) then return true end
+            m = m.Parent and m.Parent:FindFirstAncestorOfClass("Model")
+        end
+        return false
+    end
+    local function flatten(d)
+        if d:IsA("BasePart") and not d:IsA("Terrain") then
+            if d.Material ~= Enum.Material.SmoothPlastic and PF.mat[d] == nil and not isCharacterPart(d) then
+                PF.mat[d] = d.Material
+                d.Material = Enum.Material.SmoothPlastic
+            end
+        elseif (d:IsA("Decal") or d:IsA("Texture")) and PF.tex[d] == nil and d.Transparency < 1 and not isCharacterPart(d) then
+            PF.tex[d] = d.Transparency
+            d.Transparency = 1
+        end
+    end
+    local function flattenAll()
+        local list = workspace:GetDescendants()
+        for i, d in ipairs(list) do
+            if not PF.all then return end
+            pcall(flatten, d)
+            if i % 3000 == 0 then task.wait() end
+        end
+    end
+    local function unflattenAll()
+        local n = 0
+        for d, m in pairs(PF.mat) do
+            if d.Parent then pcall(function() d.Material = m end) end
+            n += 1
+            if n % 3000 == 0 then task.wait() end
+        end
+        for d, t in pairs(PF.tex) do
+            if d.Parent then pcall(function() d.Transparency = t end) end
+        end
+        PF.mat, PF.tex = {}, {}
+    end
+    local function setTerrain(on)
+        local T0 = workspace.Terrain
+        if on and not PF.terrain then
+            PF.terrain = { deco = T0.Decoration, waves = T0.WaterWaveSize, refl = T0.WaterReflectance }
+            pcall(function() T0.Decoration = false end)
+            pcall(function() T0.WaterWaveSize = 0 end)
+            pcall(function() T0.WaterReflectance = 0 end)
+        elseif not on and PF.terrain then
+            pcall(function() T0.Decoration = PF.terrain.deco end)
+            pcall(function() T0.WaterWaveSize = PF.terrain.waves end)
+            pcall(function() T0.WaterReflectance = PF.terrain.refl end)
+            PF.terrain = nil
+        end
+    end
+    table.insert(S.connections, workspace.DescendantAdded:Connect(function(d)
+        if not PF.all then return end
+        if isFx(d) then
+            task.defer(function() pcall(hideFx, d) end)
+        elseif d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture") then
+            task.defer(function() pcall(flatten, d) end)
+        end
+    end))
+
+    local GAME_KEYS = { "ShowYourVFX", "ShowOtherPlayersVFX", "ShowOtherPlayersDamage", "RenderShadows", "ShowCutscenes", "UseCameraShake" }
+    local function setGameSettings(values)
+        local st = gameSettings()
+        local r = Remotes:FindFirstChild("UpdateSettingsInfo")
+        if not (st and r) then return end
+        local all, changed = {}, false
+        for _, c in ipairs(st:GetChildren()) do
+            if c:IsA("BoolValue") then all[c.Name] = c.Value end
+        end
+        for k, v in pairs(values) do
+            if all[k] ~= nil and all[k] ~= v then
+                all[k] = v
+                changed = true
+            end
+        end
+        if changed then pcall(function() r:FireServer(all) end) end
+    end
+    PF.applyMax = function(on)
+        -- rapid clicks: the running pass finishes, then the state is matched to the final toggle
+        if PF.busy then
+            PF.wantAgain = true
+            return
+        end
+        PF.busy = true
+        if on and not PF.all then
+            -- the game's own settings are saved on the account: remember them, turn them off
+            PF.snap = {}
+            local off = {}
+            for _, k in ipairs(GAME_KEYS) do
+                PF.snap[k] = gameSetting(k)
+                off[k] = false
+            end
+            setGameSettings(off)
+            PF.dmg = true
+            if pg then
+                for _, g in ipairs(pg:GetChildren()) do
+                    if g:IsA("BillboardGui") and g.Name == "DamageNumber" then g.Enabled = false end
+                end
+            end
+            pcall(setLow, true)
+            PF.mobFx = true
+            PF.all = true
+            sweepFx()
+            setTerrain(true)
+            flattenAll()
+        elseif not on and PF.all then
+            PF.all = false
+            PF.mobFx = false
+            PF.dmg = false
+            restoreFx()
+            pcall(setLow, false)
+            setTerrain(false)
+            unflattenAll()
+            if PF.snap then setGameSettings(PF.snap) end
+            PF.snap = nil
+        end
+        PF.busy = false
+        local tg = Library.Toggles.PerfMax
+        if PF.wantAgain or (tg and tg.Value ~= PF.all) then
+            PF.wantAgain = false
+            if tg and tg.Value ~= PF.all then task.defer(PF.applyMax, tg.Value) end
+        end
+    end
+
+    -- effects re-enabled later by the game (boss phases, void aura) are caught by a light sweep
+    RX["perfTick"] = function()
+        if not PF.mobFx and not PF.all then return end
+        local now = os.clock()
+        if now < PF.next then return end
+        PF.next = now + 3
+        sweepFx()
+    end
+    RX["perfRestore"] = function()
+        if PF.snap then pcall(setGameSettings, PF.snap) end
+        PF.snap = nil
+        PF.all = false
+        PF.mobFx = false
+        PF.dmg = false
+        restoreFx()
+        pcall(setLow, false)
+        pcall(setTerrain, false)
+        pcall(unflattenAll)
+    end
+end
 local StatsBox2 = UI:StatusBox(PlayerTab, "Right", "Status", "activity")
 ui.playerTiles = UI.Tiles(StatsBox2, {
     Columns = 2,
@@ -3545,72 +3813,17 @@ InterfaceBox:AddSlider("DimAmount", {
     end,
 })
 
-local ThemingBox = UI:ControlBox(ConfigTab, "Left", "Theming", "paintbrush")
-local THEME_PICKERS = {}
-local ThemeSyncing = false
-local function BindThemeColor(LabelText, SchemeKey, PickerIdx)
-    THEME_PICKERS[#THEME_PICKERS + 1] = { SchemeKey, PickerIdx }
-    local Row = ThemingBox:AddLabel(LabelText)
-    Row:AddColorPicker(PickerIdx, {
-        Default = Library.Scheme[SchemeKey],
-        Title = LabelText,
-        Callback = function(Color)
-            if ThemeSyncing then return end
-            Library.Scheme[SchemeKey] = Color
-            -- keep the ThemeManager ColorPicker (Options[SchemeKey]) in sync:
-            -- Export/Save theme read the current colors from it
-            local SchemeOption = Library.Options[SchemeKey]
-            if SchemeOption and SchemeOption ~= Library.Options[PickerIdx] and SchemeOption.SetValueRGB
-                and SchemeOption.Value ~= Color then
-                SchemeOption:SetValueRGB(Color)
-            end
-            Library:UpdateColorsUsingRegistry()
-        end,
-    })
-end
-BindThemeColor("Accent", "AccentColor", "AccentPicker")
-BindThemeColor("Backgrounds", "BackgroundColor", "BackgroundPicker")
-BindThemeColor("Main Backgrounds", "MainColor", "MainPicker")
-BindThemeColor("Outline", "OutlineColor", "OutlinePicker")
-BindThemeColor("Text Color", "FontColor", "FontPicker")
-
 -- Themes + configuration (bundled addons: auto save / load / theme editor)
 local ThemeManager = Library.ThemeManager
 local SaveManager = Library.SaveManager
 ThemeManager:SetLibrary(Library)
 SaveManager:SetLibrary(Library)
 SaveManager:IgnoreThemeSettings()
--- colors belong to the theme (ThemeManager saves them); keeping them out of configs stops a
--- config load from undoing the selected theme. The menu keybind is saved with the config.
-SaveManager:SetIgnoreIndexes({ "AccentPicker", "BackgroundPicker", "MainPicker", "OutlinePicker", "FontPicker" })
+-- the menu keybind is saved with the config (theme colors stay with the ThemeManager)
 ThemeManager:SetFolder("FrutuosoHUB")
 SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
 SaveManager:BuildConfigSection(ConfigTab)
 ThemeManager:ApplyToTab(ConfigTab)
--- a theme change (theme list, JSON import, default theme) must show in the Theming pickers
-local function SyncThemePickers()
-    ThemeSyncing = true
-    for _, b in ipairs(THEME_PICKERS) do
-        local picker = Library.Options[b[2]]
-        local col = Library.Scheme[b[1]]
-        if picker and typeof(col) == "Color3" and picker.Value ~= col then
-            pcall(function() picker:SetValueRGB(col) end)
-        end
-    end
-    ThemeSyncing = false
-end
-ThemeManager.__FrutuosoSyncFn = SyncThemePickers
-if type(ThemeManager.ThemeUpdate) == "function" and not ThemeManager.__FrutuosoSync then
-    local OldThemeUpdate = ThemeManager.ThemeUpdate
-    ThemeManager.__FrutuosoSync = true
-    ThemeManager.ThemeUpdate = function(self, ...)
-        local r = table.pack(OldThemeUpdate(self, ...))
-        local fn = ThemeManager.__FrutuosoSyncFn
-        if fn then pcall(fn) end
-        return table.unpack(r, 1, r.n)
-    end
-end
-pcall(SyncThemePickers)
 end
 
 --// ===================== SUBSYSTEMS (TICKS) =====================
@@ -5978,6 +6191,7 @@ GLOBAL_ENV.__FrutuosoBladeControl = control
 
 local function unload()
     if not S.alive then return true end
+    pcall(function() if RX["perfRestore"] then RX["perfRestore"]() end end)
     S.alive = false
     S.running = false
     S.bounty.auto = false
@@ -8686,6 +8900,7 @@ task.spawn(function()
         if not (S.worldboss.active or S.voidp.active) then step("bountyTick", bountyTick) end
         step("statsTick", RX.statsTick)
         step("accTick", RX["accTick"])
+        step("perfTick", RX["perfTick"])
         if not (S.worldboss.active or S.voidp.active) then step("questsAutoTick", RX.questsAutoTick) end
         if not (S.worldboss.active or S.voidp.active) then step("collectTick", RX.collectTick) end
         if not (S.worldboss.active or S.voidp.active) then step("fishTick", fishTick) end
