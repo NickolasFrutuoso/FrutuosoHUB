@@ -323,6 +323,10 @@ local S = {
         lastTp = 0, key = "", message = "", snapshot = nil },
     -- Netherwing chest: opens while chest keys are available
     chest = { auto = false, silent = false, next = 0, opened = 0, keys = 0, season = "", message = "" },
+    -- session loot tracker (resets when the script starts or with Reset)
+    loot = { t0 = os.clock(), acts = {}, order = {}, spent = {}, gold = 0, goldSpent = 0,
+        runs = { Rush = 0, Dungeon = 0, ["World Boss"] = 0, ["Void Portal"] = 0 },
+        prev = {}, tag = nil, tagUntil = 0, dirty = true, uiNext = 0, ready = false, goldPrev = nil },
     -- merchant
     merchant = { name = "", info = nil, message = "" },
     -- esp
@@ -3140,6 +3144,41 @@ do
     ui.questPathList = UI.ValueList(QuestStatus, { Empty = "No path quests" })
 end
 
+--// ===================== LOOT TAB =====================
+-- Session loot: every inventory gain is credited to the activity that was running (see lootTick).
+do
+    local LootTab = Window:AddTab("Loot", "package")
+    local LootBox = UI:StatusBox(LootTab, "Left", "Session", "activity")
+    ui.lootBox = LootBox
+    ui.lootTiles = UI.Tiles(LootBox, {
+        Columns = 3,
+        Items = {
+            { Key = "time", Label = "Time", Value = "0m" },
+            { Key = "gold", Label = "Gold", Value = "0" },
+            { Key = "gph", Label = "Gold/h", Value = "0" },
+        },
+    })
+    ui.lootRunsCaption = UI.Caption(LootBox, "Runs")
+    ui.lootRunsList = UI.ValueList(LootBox, { Empty = "—" })
+    ui.lootActsCaption = UI.Caption(LootBox, "By activity")
+    ui.lootActsList = UI.ValueList(LootBox, { Empty = "Nothing yet" })
+    ui.lootSpentCaption = UI.Caption(LootBox, "Spent")
+    ui.lootSpentList = UI.ValueList(LootBox, { Empty = "Nothing spent" })
+    UI.ButtonRow(LootBox, { { Text = "Reset", Func = function()
+        local f = RX and RX["lootReset"]
+        if f then pcall(f) end
+    end } })
+    local ItemsBox = UI:StatusBox(LootTab, "Right", "Items", "package")
+    ui.lootItemsBox = ItemsBox
+    ui.lootSections = {}
+    for _, name in ipairs({ "Farm", "Bounties", "Quests", "Rush", "Dungeon", "World Boss", "Void Portal",
+        "Relics", "Collect", "Fishing", "Chests", "Other" }) do
+        local cap = UI.Caption(ItemsBox, name)
+        local list = UI.ValueList(ItemsBox, { Empty = "—" })
+        ui.lootSections[name] = { cap = cap, list = list, shown = true }
+    end
+end
+
 --// ===================== TELEPORT TAB =====================
 do
 local TPTab = Window:AddTab("Teleport", "map-pin")
@@ -5619,6 +5658,8 @@ function RX.rushTick()
     if R.wasActive then
         R.wasActive = false
         R.finished += 1
+        S.loot.runs.Rush += 1
+        S.loot.dirty = true
         if not (R.endedAt and os.clock() - R.endedAt < 5) then
             local cleared = (tonumber(R.clears) or 0) > (tonumber(R.clearsPrev) or 0)
             R.lastResult = cleared and ("cleared · wave " .. tostring(R.wave or 0)) or ("ended at wave " .. tostring(R.wave or 0))
@@ -5767,6 +5808,8 @@ function RX.dungeonTick()
     if D.wasActive then
         D.wasActive = false
         D.finished += 1
+        S.loot.runs.Dungeon += 1
+        S.loot.dirty = true
         D.lastResult = "ended at wave " .. tostring(D.wave or 0)
         D.message = D.lastResult
         RX.arenaEnd()
@@ -7726,6 +7769,7 @@ end
 
 function RX.questsClaim(t)
     local Q = S.quests
+    S.loot.tag, S.loot.tagUntil = "Quests", os.clock() + 4
     if t.sys == "golden" then
         local ok, res = inv(Remotes.RequestClaimGoldenQuest, t.id)
         if ok and res ~= false then return true end
@@ -8618,6 +8662,8 @@ end
 function RX.wbEnd()
     local W = S.worldboss
     if not W.active then return end
+    S.loot.runs["World Boss"] += 1
+    S.loot.dirty = true
     local snap = W.snapshot
     W.active = false
     W.snapshot = nil
@@ -9028,6 +9074,7 @@ function RX.chestTick()
         C.message = "no keys"
         return
     end
+    S.loot.tag, S.loot.tagUntil = "Chests", os.clock() + 2.5
     local ok, res = inv(open)
     if ok and res ~= false then
         C.opened += 1
@@ -9124,6 +9171,231 @@ RX["cameraWatch"] = function()
     end
 end
 
+--// ===================== SESSION LOOT =====================
+RX["lootActivity"] = function()
+    local L = S.loot
+    if L.tag and os.clock() < (L.tagUntil or 0) then return L.tag end
+    if S.worldboss.active then return "World Boss" end
+    if S.voidp.active then return "Void Portal" end
+    if S.rush.auto or S.rush.active then return "Rush" end
+    if S.dungeon.auto or S.dungeon.active then return "Dungeon" end
+    if S.relicFarm.auto then return "Relics" end
+    if S.fish.auto then return "Fishing" end
+    if S.collect.auto or S.quests.collectKey then return "Collect" end
+    if S.bounty.auto then return "Bounties" end
+    if S.quests.complete then return "Quests" end
+    if S.running then return "Farm" end
+    return "Other"
+end
+
+RX["lootAdd"] = function(name, d)
+    local L = S.loot
+    if d == 0 or d ~= d then return end
+    if d > 0 then
+        local act = RX["lootActivity"]()
+        local a = L.acts[act]
+        if not a then
+            a = { items = {}, gold = 0, n = 0 }
+            L.acts[act] = a
+        end
+        if name == "$gold" then
+            a.gold += d
+            L.gold += d
+        else
+            a.items[name] = (a.items[name] or 0) + d
+            a.n += d
+        end
+    else
+        if name == "$gold" then
+            L.goldSpent += -d
+        else
+            L.spent[name] = (L.spent[name] or 0) - d
+        end
+    end
+    L.dirty = true
+end
+
+RX["lootInit"] = function()
+    local L = S.loot
+    if L.ready then return end
+    local invF = P:FindFirstChild("Inventory")
+    local st = P:FindFirstChild("Stats")
+    local gold = st and st:FindFirstChild("Gold")
+    if not invF or not gold then return end
+    L.ready = true
+    local function watch(v, isNew)
+        if not v:IsA("ValueBase") or L.prev[v] ~= nil then return end
+        local cur = tonumber(v.Value) or 0
+        L.prev[v] = isNew and 0 or cur
+        if isNew and cur ~= 0 then
+            L.prev[v] = cur
+            RX["lootAdd"](v.Name, cur)
+        end
+        table.insert(S.connections, v.Changed:Connect(function(nv)
+            nv = tonumber(nv) or 0
+            local old = L.prev[v]
+            if old == nil then return end
+            L.prev[v] = nv
+            RX["lootAdd"](v.Name, nv - old)
+        end))
+    end
+    for _, v in ipairs(invF:GetChildren()) do watch(v, false) end
+    table.insert(S.connections, invF.ChildAdded:Connect(function(v) watch(v, true) end))
+    table.insert(S.connections, invF.ChildRemoved:Connect(function(v)
+        local old = L.prev[v]
+        if old == nil then return end
+        L.prev[v] = nil
+        RX["lootAdd"](v.Name, -old)
+    end))
+    L.goldPrev = tonumber(gold.Value) or 0
+    table.insert(S.connections, gold.Changed:Connect(function(nv)
+        nv = tonumber(nv) or 0
+        local old = L.goldPrev or nv
+        L.goldPrev = nv
+        RX["lootAdd"]("$gold", nv - old)
+    end))
+end
+
+RX["lootReset"] = function()
+    local L = S.loot
+    L.t0 = os.clock()
+    L.acts, L.spent = {}, {}
+    L.gold, L.goldSpent = 0, 0
+    for k in pairs(L.runs) do L.runs[k] = 0 end
+    L.dirty = true
+    L.uiNext = 0
+end
+
+do
+local function lootTime(sec)
+    sec = math.max(0, math.floor(sec))
+    local h, m = math.floor(sec / 3600), math.floor(sec % 3600 / 60)
+    if h > 0 then return string.format("%dh %02dm", h, m) end
+    return string.format("%dm", m)
+end
+
+-- Rarity the way the game rates drops (BattlePassShared.Rarities: Mythic <= 1%, Legendary <= 5%,
+-- Epic <= 12%, Rare <= 25%, Uncommon <= 45%, same colors), from the lowest drop chance of the item
+-- on any mob.
+local LOOT_RARITIES = {
+    { Name = "Mythic", Max = 0.01, Color = Color3.fromRGB(255, 80, 120), Rank = 6 },
+    { Name = "Legendary", Max = 0.05, Color = Color3.fromRGB(255, 196, 60), Rank = 5 },
+    { Name = "Epic", Max = 0.12, Color = Color3.fromRGB(196, 100, 255), Rank = 4 },
+    { Name = "Rare", Max = 0.25, Color = Color3.fromRGB(80, 160, 255), Rank = 3 },
+    { Name = "Uncommon", Max = 0.45, Color = Color3.fromRGB(110, 220, 120), Rank = 2 },
+    { Name = "Common", Max = 1, Color = Color3.fromRGB(200, 200, 210), Rank = 1 },
+}
+RX["lootRarity"] = function(item)
+    local L = S.loot
+    L.rar = L.rar or {}
+    local c = L.rar[item]
+    if c ~= nil and (c ~= false or os.clock() < (L.rarRetry or 0)) then return c or nil end
+    local best
+    local function scan(folder)
+        if not folder then return end
+        for _, m in ipairs(folder:GetChildren()) do
+            local drops = m:FindFirstChild("Drops")
+            local it = drops and drops:FindFirstChild(item)
+            local ch = it and tonumber(it:GetAttribute("DropChance"))
+            if ch and ch > 0 and (not best or ch < best) then best = ch end
+        end
+    end
+    scan(game:GetService("ReplicatedStorage"):FindFirstChild("MobTemplates"))
+    scan(workspace:FindFirstChild("Mobs"))
+    local res = false
+    if best then
+        for i = 1, #LOOT_RARITIES do
+            local r = LOOT_RARITIES[i]
+            if best <= r.Max then res = r; break end
+        end
+    end
+    L.rar[item] = res
+    if not res then L.rarRetry = os.clock() + 60 end
+    return res or nil
+end
+
+local function lootSorted(map)
+    local arr = {}
+    for k, v in pairs(map) do arr[#arr + 1] = { k, v } end
+    table.sort(arr, function(a, b)
+        if a[2] ~= b[2] then return a[2] < b[2] end
+        return a[1] < b[1]
+    end)
+    return arr
+end
+
+RX["lootTick"] = function()
+    local L = S.loot
+    if not L.ready then RX["lootInit"]() end
+    local now = os.clock()
+    if now < L.uiNext then return end
+    L.uiNext = now + 1
+    local el = now - L.t0
+    if ui.lootTiles then
+        ui.lootTiles:Set("time", lootTime(el))
+        ui.lootTiles:Set("gold", fmtNum(L.gold), "Gold")
+        ui.lootTiles:Set("gph", fmtNum(el > 60 and math.floor(L.gold * 3600 / el) or 0), "Gold")
+    end
+    if not L.dirty then return end
+    L.dirty = false
+    local runs = {}
+    for _, k in ipairs({ "Rush", "Dungeon", "World Boss", "Void Portal" }) do
+        if (L.runs[k] or 0) > 0 then runs[#runs + 1] = { Name = k, Value = tostring(L.runs[k]) } end
+    end
+    if ui.lootRunsList then ui.lootRunsList:SetItems(runs) end
+    local acts = {}
+    for name, a in pairs(L.acts) do
+        acts[#acts + 1] = { Name = name, Value = fmtNum(a.n) .. " items · " .. fmtNum(a.gold) .. " g", sort = a.gold + a.n }
+    end
+    table.sort(acts, function(x, y) return x.sort > y.sort end)
+    if ui.lootActsList then ui.lootActsList:SetItems(acts) end
+    local spent = {}
+    if L.goldSpent > 0 then spent[#spent + 1] = { Name = "Gold", Value = fmtNum(L.goldSpent), Tone = "Muted" } end
+    for _, e in ipairs(lootSorted(L.spent)) do spent[#spent + 1] = { Name = e[1], Value = fmtNum(e[2]), Tone = "Muted" } end
+    if ui.lootSpentList then ui.lootSpentList:SetItems(spent) end
+    local changed = false
+    for name, sec in pairs(ui.lootSections or {}) do
+        local a = L.acts[name]
+        local items = {}
+        if a then
+            local arr = lootSorted(a.items)
+            local rank = {}
+            for _, e in ipairs(arr) do
+                local r = RX["lootRarity"](e[1])
+                rank[e[1]] = r
+            end
+            table.sort(arr, function(x, y)
+                local rx, ry = rank[x[1]], rank[y[1]]
+                local kx, ky = rx and rx.Rank or 0, ry and ry.Rank or 0
+                if kx ~= ky then return kx > ky end
+                if x[2] ~= y[2] then return x[2] < y[2] end
+                return x[1] < y[1]
+            end)
+            for _, e in ipairs(arr) do
+                local r = rank[e[1]]
+                items[#items + 1] = {
+                    Name = e[1],
+                    Tag = (r and r.Rank >= 4) and r.Name or nil,
+                    Value = "+" .. fmtNum(e[2]),
+                    Tone = r and r.Color or "Neutral",
+                }
+            end
+        end
+        local show = #items > 0
+        if show then sec.list:SetItems(items) end
+        if sec.shown ~= show then
+            sec.shown = show
+            changed = true
+            pcall(function() sec.cap.Frame.Visible = show end)
+            pcall(function() sec.list.Frame.Visible = show end)
+        end
+    end
+    if changed and ui.lootItemsBox and ui.lootItemsBox.Resize then pcall(ui.lootItemsBox.Resize, ui.lootItemsBox) end
+    if ui.lootBox and ui.lootBox.Resize then pcall(ui.lootBox.Resize, ui.lootBox) end
+end
+end
+pcall(RX["lootInit"])
+
 task.spawn(function()
     -- a failing subsystem must not stop the others, but the error has to show up in the console
     local lastLog = {}
@@ -9165,6 +9437,7 @@ task.spawn(function()
         step("nativeSkillsTick", RX.nativeSkillsTick)
         step("trackerTick", trackerTick)
         step("cameraWatch", RX["cameraWatch"])
+        step("lootTick", RX["lootTick"])
         task.wait(0.05)
     end
 end)
