@@ -387,13 +387,40 @@ RX.info = function()
     -- with forks the server RoomIndex counts main-path slots (the skipped
     -- branch does not advance it), so always resolve the local floor row
     -- from the room id: floor.rooms[i].id == RoomId
+    -- The same room id can appear twice on a floor (e.g. two "frost_shrine" treasure rooms:
+    -- one on a branch, one on the main path). Taking the first match sent the character back
+    -- to the branch and it circled there forever. Tie-break: the row whose step equals the
+    -- server's path slot, then the row that contains the character, then the first one.
     local f = RX.floor()
     if f and type(f.rooms) == "table" and out.room ~= "—" then
+        local cands = {}
         for i, rr in ipairs(f.rooms) do
             if type(rr) == "table" and tostring(rr.id) == out.room then
-                out.index = i
-                break
+                cands[#cands + 1] = i
             end
+        end
+        if #cands == 1 then
+            out.index = cands[1]
+        elseif #cands > 1 then
+            local pick = nil
+            for _, i in ipairs(cands) do
+                if tonumber(f.rooms[i].step) == out.pathPos then pick = i; break end
+            end
+            if not pick then
+                local x = tonumber(P:GetAttribute("X")) or 0
+                local z = tonumber(P:GetAttribute("Z")) or 0
+                for _, i in ipairs(cands) do
+                    local rr = f.rooms[i]
+                    local x0, x1 = tonumber(rr.x0), tonumber(rr.x1)
+                    local z0, z1 = tonumber(rr.z0), tonumber(rr.z1)
+                    if x0 and x1 and z0 and z1 and x >= x0 - 2 and x <= x1 + 2
+                        and z >= z0 - 2 and z <= z1 + 2 then
+                        pick = i
+                        break
+                    end
+                end
+            end
+            out.index = pick or cands[1]
         end
     end
     return out
