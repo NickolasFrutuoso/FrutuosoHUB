@@ -191,6 +191,12 @@ local S = {
     runsDone = 0, wasInRun = false, gold0 = nil, xpGain = 0, xpPrev = nil,
     -- Gear
     autoEquip = false,
+    smartLoot = false,      -- equip anything with more Power, sell the rest (any rarity)
+    autoTomes = false,      -- read new skill tomes, sell duplicates
+    keepOtherTomes = false, -- keep tomes of other classes instead of selling them
+    autoAbilities = false,  -- slot the known skills with the best farm score
+    smartNote = "—", tomeNote = "—", abilNote = "—",
+    smartAt = 0, smartBag = -1, smartCheck = 0, smartSold = 0, tomesRead = 0, tomesSold = 0, abilAt = 0,
     -- Player
     antiAfk = true,
     autoStats = false,
@@ -275,7 +281,7 @@ local PREF_KEYS = {
     "autoDiff", "autoForge", "autoMerchant", "keepGold",
     "autoBoost", "buyBoost", "boostKeys", "autoBagRow",
     "autoMidwinter", "mwCatchup", "mwPiece", "mwGot", "codesDone",
-    "statName",
+    "statName", "smartLoot", "autoTomes", "keepOtherTomes", "autoAbilities",
 }
 
 local RX = {}
@@ -2463,6 +2469,7 @@ RX.sellSalvage = function(forceAll)
     for _, it in ipairs(inv.items or {}) do
         local id = tostring(it.id or "")
         if id ~= "" and not eq[id] and not it.fav and not it.locked
+            and (it.kind ~= "tome" or forceAll and not S.autoTomes)
             and os.clock() > ((S.keepIds or {})[id] or 0) then
             local rarity = tostring(it.rarity or "common"):lower()
             if forceAll or RX.sellWanted(rarity) then
@@ -2512,6 +2519,245 @@ RX.sellTick = function()
         if not okS then S.sellNote = "err " .. tostring(errS):sub(1, 30) end
         S.selling = false
     end)
+end
+
+--// ===================== SMART LOOT / TOMES / SKILLS =====================
+-- Farm score of a skill: damage multiplier per cast x enemies it can reach / cooldown.
+-- Support skills (heals, shields, Vitality) score 0 so they are only slotted when nothing
+-- else is known.
+RX.abilityScore = function(id)
+    local Sh = RX.module("Shared")
+    local a = Sh and Sh.ABILITIES and Sh.ABILITIES[id]
+    if type(a) ~= "table" then return 0 end
+    local function n(k) return tonumber(a[k]) or 0 end
+    local m = n("mult")
+    local healOnly = a.role == "Healer" and n("burn") == 0 and n("splash") == 0 and n("mult") == 0
+    if a.stat == "Vitality" or healOnly or n("cooldown") <= 0 then return 0 end
+    if a.role == "Healer" and n("base") > 0 then return 0 end
+    local per = m
+    if n("hits") > 0 then
+        per = m * n("hits") + n("blades") * n("bladeMult") * n("hits")
+    elseif n("strikes") > 0 then
+        per = m * n("strikes")
+    elseif n("needles") > 0 then
+        local most = n("most") > 0 and n("most") or n("needles")
+        per = m * math.min(n("needles"), most)
+    elseif type(a.rings) == "table" or type(a.radii) == "table" then
+        per = m * #(a.rings or a.radii) * 0.7
+    elseif n("meteors") > 0 then
+        per = m + n("meteorMult") * n("meteors") * 0.35
+    elseif n("echoes") > 0 then
+        per = m + n("echoes") * n("echo")
+    elseif n("answer") > 0 then
+        per = m + n("answer") * n("burst")
+    elseif n("duration") > 0 and n("guard") > 0 then
+        per = m * 2 -- defensive skill with a small damage part
+    elseif n("duration") > 0 and (n("every") > 0 or n("gap") > 0) then
+        local step = n("every") > 0 and n("every") or n("gap")
+        per = m * n("duration") / step
+    end
+    if n("reach") > 0 then per = per * 0.5 end -- only lashes while basic attacking
+    if n("last") > 0 and n("lastRadius") > 0 then per = per + n("last") end
+    if n("tickMult") > 0 then per = per + n("tickMult") * n("duration") / 0.25 end
+    if n("groundMult") > 0 and n("every") > 0 then per = per + n("groundMult") * n("ground") / n("every") end
+    if n("burn") > 0 then
+        if n("burnFor") > 0 then
+            per = per + n("burn") * n("burnFor") * math.max(1, n("stacks")) * 0.5
+        elseif n("duration") > 0 and n("every") > 0 then
+            per = per + n("burn") * n("duration") / n("every")
+        end
+    end
+    local t = 1
+    if n("targets") > 0 then
+        t = n("targets")
+    elseif n("jumps") > 0 then
+        local f = n("falloff") > 0 and n("falloff") or 1
+        local sum = 0
+        for i = 0, n("jumps") do sum = sum + f ^ i end
+        t = n("jumps") + 1
+        per = per * sum / t
+    elseif type(a.rings) == "table" or type(a.radii) == "table" then
+        local big = 0
+        for _, r in ipairs(a.rings or a.radii) do big = math.max(big, tonumber(r) or 0) end
+        t = math.clamp(big * 0.9, 1, 6)
+    elseif n("radius") > 0 then
+        t = math.clamp(n("radius") * 0.9, 1, 6)
+    elseif n("width") > 0 or n("arc") > 0 or n("cone") > 0 or n("half") > 0 or n("blades") > 0 then
+        t = 3
+    end
+    local cc = (n("stun") > 0 or n("freeze") > 0) and 1.1 or 1
+    return per * t * cc / n("cooldown")
+end
+
+RX.knownAbilities = function()
+    local list = RX.decode(P:GetAttribute("Abilities"), {})
+    local set = {}
+    for _, id in ipairs(list) do set[tostring(id)] = true end
+    return list, set
+end
+
+-- the free slot keys (Q E R F) minus the locked ones, up to AbilitySlots
+RX.abilityKeys = function()
+    local Sh = RX.module("Shared")
+    local keys = (Sh and type(Sh.ABILITY_KEYS) == "table") and Sh.ABILITY_KEYS or { "Q", "E", "R", "F" }
+    local locked = tostring(P:GetAttribute("SlotsLocked") or "")
+    local max = tonumber(P:GetAttribute("AbilitySlots")) or 3
+    local out = {}
+    for _, k in ipairs(keys) do
+        if P:GetAttribute("AllSlots") == true or not locked:find(k, 1, true) then
+            if #out < max then out[#out + 1] = k end
+        end
+    end
+    return out
+end
+
+RX.slotBestAbilities = function()
+    local Sh = RX.module("Shared")
+    if not (Sh and Sh.ABILITIES) then return 0 end
+    local class = P:GetAttribute("Class")
+    local list = RX.knownAbilities()
+    local ranked = {}
+    for _, id in ipairs(list) do
+        local def = Sh.ABILITIES[id]
+        if type(def) == "table" and (def.role == nil or def.role == class) then
+            ranked[#ranked + 1] = { id = tostring(id), score = RX.abilityScore(id) }
+        end
+    end
+    table.sort(ranked, function(a, b) return a.score > b.score end)
+    local keys = RX.abilityKeys()
+    local slots = RX.decode(P:GetAttribute("Slots"), {})
+    local changes = 0
+    local names = {}
+    for i, key in ipairs(keys) do
+        local want = ranked[i] and ranked[i].id
+        if want then
+            names[#names + 1] = key .. " " .. ((Sh.ABILITIES[want] and Sh.ABILITIES[want].name) or want)
+            if slots[key] ~= want then
+                RX.fire("Inventory", "slot", key, want)
+                changes = changes + 1
+                task.wait(0.8)
+                slots = RX.decode(P:GetAttribute("Slots"), slots)
+            end
+        end
+    end
+    S.abilNote = (#names > 0 and table.concat(names, " · ") or "no skills"):sub(1, 70)
+    return changes
+end
+
+RX.tomeTick = function(inv)
+    local Sh = RX.module("Shared")
+    if not (Sh and Sh.ABILITIES) then return 0, 0 end
+    local class = P:GetAttribute("Class")
+    local _, known = RX.knownAbilities()
+    local read, sold = 0, 0
+    for _, it in ipairs(inv.items or {}) do
+        if it.kind == "tome" and it.id and not it.fav and not it.locked then
+            local ab = tostring(it.ability or "")
+            local def = Sh.ABILITIES[ab]
+            local mine = type(def) == "table" and (def.role == nil or def.role == class)
+            if mine and not known[ab] then
+                RX.fire("Inventory", "read", it.id)
+                known[ab] = true
+                read = read + 1
+                task.wait(1)
+            elseif not (S.keepOtherTomes and not mine) then
+                RX.fire("Inventory", "salvage", it.id)
+                sold = sold + 1
+                task.wait(0.25)
+            end
+        end
+    end
+    S.tomesRead = S.tomesRead + read
+    S.tomesSold = S.tomesSold + sold
+    if read > 0 or sold > 0 then
+        S.tomeNote = "read " .. S.tomesRead .. " · sold " .. S.tomesSold
+    elseif S.tomeNote == "—" then
+        S.tomeNote = "no new tomes"
+    end
+    return read, sold
+end
+
+-- equip everything with more Power (QoL.bestPlan + offhand), then sell every spare piece
+-- that is not stronger than the worn one, whatever its rarity. A stronger piece that needs
+-- a higher level is kept for later.
+RX.smartGear = function(inv)
+    local qol = RX.module("QoL")
+    local ID = RX.module("ItemData")
+    if not (qol and qol.itemPower and ID and ID.BASES) then
+        S.smartNote = "no QoL"
+        return 0
+    end
+    local level = tonumber(P:GetAttribute("Level")) or 1
+    local function power(it)
+        local ok, pw = pcall(qol.itemPower, it, level)
+        return ok and tonumber(pw) or 0
+    end
+    local byId = {}
+    for _, it in ipairs(inv.items or {}) do byId[tostring(it.id)] = it end
+    local worn = {}
+    local eq = RX.equippedIds(inv)
+    for slot, id in pairs(type(inv.equipped) == "table" and inv.equipped or {}) do
+        local it = byId[tostring(type(id) == "table" and id.id or id)]
+        local key = tostring(slot):gsub("%d+$", "")
+        local pw = it and power(it) or 0
+        if worn[key] == nil or pw < worn[key] then worn[key] = pw end
+    end
+    local sold, kept = 0, 0
+    for _, it in ipairs(inv.items or {}) do
+        local id = tostring(it.id or "")
+        local b = it.base and ID.BASES[it.base]
+        if id ~= "" and it.kind ~= "tome" and type(b) == "table" and not eq[id]
+            and not it.fav and not it.locked
+            and os.clock() > ((S.keepIds or {})[id] or 0) then
+            local cur = worn[tostring(b.slot)] or 0
+            local future = (tonumber(it.req) or 0) > level and power(it) > cur
+            if future then
+                kept = kept + 1
+            else
+                RX.fire("Inventory", "salvage", it.id)
+                sold = sold + 1
+                task.wait(0.22)
+            end
+        end
+    end
+    S.smartSold = S.smartSold + sold
+    S.sellCount = (S.sellCount or 0) + sold
+    S.smartNote = "sold " .. S.smartSold .. (kept > 0 and (" · kept " .. kept .. " for later") or "")
+    return sold
+end
+
+RX.smartTick = function()
+    if S.selling then return end
+    local inv, nItems = RX.bagInfo()
+    if not inv then return end
+    local now = os.clock()
+    -- only when the bag changed (new drops) or every 20 s
+    if nItems == S.smartBag and now - S.smartAt < 20 then return end
+    S.smartAt = now
+    S.selling = true
+    local ok, err = pcall(function()
+        local read = 0
+        if S.autoTomes then read = RX.tomeTick(inv) end
+        if read > 0 and S.autoAbilities then
+            task.wait(1)
+            RX.slotBestAbilities()
+        end
+        if S.smartLoot then
+            local n = RX["equipBest"]()
+            if n > 0 then
+                S.smartNote = "equipped " .. n .. " (more Power)"
+                S.smartAt = 0 -- sell on the next pass, after the swap lands
+            else
+                local fresh = RX.bagInfo()
+                if fresh then RX.smartGear(fresh) end
+            end
+        end
+    end)
+    if not ok then S.smartNote = "err " .. tostring(err):sub(1, 40) end
+    local _, after = RX.bagInfo()
+    S.smartBag = after
+    S.bagCount = after
+    S.selling = false
 end
 
 RX.spendStats = function()
@@ -2988,6 +3234,45 @@ ui.autoEquipToggle = GearBox:AddToggle("AutoEquip", {
         RX.savePrefs()
     end,
 })
+ui.smartLootToggle = GearBox:AddToggle("SmartLoot", {
+    Text = "Smart Loot (equip more Power, sell rest)",
+    Default = S.smartLoot,
+    Callback = function(v)
+        if S._applying then return end
+        S.smartLoot = v == true
+        S.smartAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.autoTomesToggle = GearBox:AddToggle("AutoTomes", {
+    Text = "Auto Read Tomes (sell duplicates)",
+    Default = S.autoTomes,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoTomes = v == true
+        S.smartAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.keepOtherTomesToggle = GearBox:AddToggle("KeepOtherTomes", {
+    Text = "Keep Other Class Tomes",
+    Default = S.keepOtherTomes,
+    Callback = function(v)
+        if S._applying then return end
+        S.keepOtherTomes = v == true
+        RX.savePrefs()
+    end,
+})
+ui.autoAbilitiesToggle = GearBox:AddToggle("AutoAbilities", {
+    Text = "Auto Best Skills (farm score)",
+    Default = S.autoAbilities,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoAbilities = v == true
+        S.abilAt = 0
+        RX.savePrefs()
+    end,
+})
 ui.autoSellToggle = GearBox:AddToggle("AutoSell", {
     Text = "Auto Sell",
     Default = S.autoSell,
@@ -3078,7 +3363,10 @@ ui.gBag = UI.Row(GearStatus, { Label = "Bag", Value = "0" })
 ui.gNote = UI.Row(GearStatus, { Label = "Gear", Value = "—" })
 ui.gSell = UI.Row(GearStatus, { Label = "Sell", Value = "—" })
 ui.gForge = UI.Row(GearStatus, { Label = "Forge", Value = "—" })
-ui.gMerch = UI.Row(GearStatus, { Label = "Merchant", Value = "—",
+ui.gMerch = UI.Row(GearStatus, { Label = "Merchant", Value = "—" })
+ui.gSmart = UI.Row(GearStatus, { Label = "Smart Loot", Value = "—" })
+ui.gTomes = UI.Row(GearStatus, { Label = "Tomes", Value = "—" })
+ui.gSkills = UI.Row(GearStatus, { Label = "Skills", Value = "—",
     Last = true })
 
 --// --------------------- PLAYER TAB ---------------------
@@ -3241,6 +3529,10 @@ RX.applyUI = function()
         if ui.mwPieceDropdown then ui.mwPieceDropdown:SetValue(S.mwPiece) end
         if ui.autoEquipToggle then
             ui.autoEquipToggle:SetValue(S.autoEquip) end
+        if ui.smartLootToggle then ui.smartLootToggle:SetValue(S.smartLoot) end
+        if ui.autoTomesToggle then ui.autoTomesToggle:SetValue(S.autoTomes) end
+        if ui.keepOtherTomesToggle then ui.keepOtherTomesToggle:SetValue(S.keepOtherTomes) end
+        if ui.autoAbilitiesToggle then ui.autoAbilitiesToggle:SetValue(S.autoAbilities) end
         if ui.antiAfkToggle then ui.antiAfkToggle:SetValue(S.antiAfk) end
         if ui.autoStatsToggle then
             ui.autoStatsToggle:SetValue(S.autoStats) end
@@ -3337,6 +3629,9 @@ RX.refreshLabels = function()
         ui.gSell:SetValue(tostring(sn)) end
     if ui.gForge then ui.gForge:SetValue(S.autoForge and tostring(S.forgeNote) or "off") end
     if ui.gMerch then ui.gMerch:SetValue(S.autoMerchant and tostring(S.merchNote) or "off") end
+    if ui.gSmart then ui.gSmart:SetValue(S.smartLoot and tostring(S.smartNote) or "off") end
+    if ui.gTomes then ui.gTomes:SetValue(S.autoTomes and tostring(S.tomeNote) or "off") end
+    if ui.gSkills then ui.gSkills:SetValue(tostring(S.abilNote)) end
     if ui.pStat then
         ui.pStat:SetValue("points " .. tostring(P:GetAttribute("StatPoints")
             or 0))
@@ -3455,6 +3750,12 @@ RX.statusTable = function()
         autoMidwinter = S.autoMidwinter,
         mwNote = S.mwNote,
         codeNote = S.codeNote,
+        smartLoot = S.smartLoot,
+        smartNote = S.smartNote,
+        autoTomes = S.autoTomes,
+        tomeNote = S.tomeNote,
+        autoAbilities = S.autoAbilities,
+        abilNote = S.abilNote,
         loopErr = S.loopErr,
     }
 end
@@ -3617,7 +3918,21 @@ task.spawn(function()
             local okC, errC = pcall(RX.spendStats)
             if not okC then S.loopErr = "stats: " .. tostring(errC) end
         end
-        if S.autoSell or S.sellWhenFull then
+        if (S.smartLoot or S.autoTomes) and now - (S.smartCheck or 0) > 2 then
+            S.smartCheck = now
+            task.spawn(function()
+                local okM, errM = pcall(RX.smartTick)
+                if not okM then S.loopErr = "smart: " .. tostring(errM) end
+            end)
+        end
+        if S.autoAbilities and now - S.abilAt > 30 then
+            S.abilAt = now
+            task.spawn(function()
+                local okA, errA = pcall(RX.slotBestAbilities)
+                if not okA then S.loopErr = "skills: " .. tostring(errA) end
+            end)
+        end
+        if (S.autoSell or S.sellWhenFull) and not S.smartLoot then
             local okC, errC = pcall(RX.sellTick)
             if not okC then S.loopErr = "sell: " .. tostring(errC) end
         end
