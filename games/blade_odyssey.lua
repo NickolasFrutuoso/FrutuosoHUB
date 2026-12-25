@@ -248,6 +248,9 @@ local S = {
     tried = {},
     islandOf = {},
     farGoal = false,      -- multi-target farm: target being reached on another island
+    badHint = {},         -- [name] = true: the island hint was wrong (target alive elsewhere)
+    mobTurn = 0,          -- several normal mobs selected: whose turn it is
+    mobTurnKills = 0,     -- kills since the last mob rotation
     orbitAngle = 0,
     holdOn = false,
     lastTravel = 0,
@@ -294,7 +297,7 @@ local S = {
     relic = { auto = false, next = 0, data = nil, message = "", lastTp = 0, atDealer = false },
     -- relic farm cycle: buy -> upgrade -> equip -> farm -> open -> next (loop)
     relicFarm = {
-        auto = false, next = 0, upgrade = true, upgradeTier = 3, useBounties = true, target = "",
+        auto = false, next = 0, upgrade = true, upgradeTier = 3, useBounties = true, target = "", targets = {},
         selected = {}, cursor = 0, activeId = nil, activeItem = nil,
         mode = "", phase = "idle", message = "",
         opened = 0, bought = 0, progress = 0, required = 0, traces = 0,
@@ -578,13 +581,14 @@ local HINTS = {
     ["Bandit Chief"] = "Mushroom Village",
     ["Pirate Captain"] = "Floating Village",
     ["Bero"] = "Snow Peaks",
-    ["Magma Demon"] = "Rush Altar",
+    ["Magma Demon"] = "Skull Island", -- spawns on Skull Island (was "Rush Altar": farm got stuck)
     ["Giant Statue"] = "Red Valley",
     ["Ice General"] = "Snow Peaks",
     ["Colossal Titan"] = "Shiganshina District",
     ["Thunder God"] = "Sky Island",
     ["Berserker Armor"] = "Shadow Realm",
     ["Rize"] = "Neon Oasis",
+    ["Starscourge Demigod"] = "Ancient Tree",
     ["Gunko"] = "Elbaf",
     ["Leopard Lucci"] = "Elbaf",
 }
@@ -748,9 +752,43 @@ local function portalList()
     return list
 end
 
+-- Island of a target from where the game keeps its model: workspace.Mobs has every boss
+-- (even unstreamed ones) and Model:GetPivot() works without parts; nearest portal wins.
+RX["guessIsland"] = function(targetName)
+    local folder = workspace:FindFirstChild("Mobs")
+    local portals = workspace:FindFirstChild("Portals")
+    if not (folder and portals) then return nil end
+    local m
+    for _, c in ipairs(folder:GetChildren()) do
+        if c.Name == targetName and c:IsA("Model") and not c:GetAttribute("BossRush") and not c:GetAttribute("Dungeon") then
+            m = c
+            break
+        end
+    end
+    if not m then return nil end
+    local okP, piv = pcall(function() return m:GetPivot().Position end)
+    if not okP or not piv or piv.Magnitude < 1 then return nil end
+    local best, bd
+    for _, p in ipairs(portals:GetChildren()) do
+        local part = p:FindFirstChildWhichIsA("BasePart", true)
+        local pos = part and part.Position
+        if not pos then
+            local ok2, pv = pcall(function() return p:GetPivot().Position end)
+            pos = ok2 and pv or nil
+        end
+        if pos then
+            local d = Vector2.new(pos.X - piv.X, pos.Z - piv.Z).Magnitude
+            if not bd or d < bd then best, bd = p.Name, d end
+        end
+    end
+    if bd and bd < 1500 then return best end
+    return nil
+end
+
 local function pickPortal(targetName)
     local list = portalList()
-    local hint = HINTS[targetName] or S.islandOf[targetName]
+    local hint = S.islandOf[targetName] or RX["guessIsland"](targetName) or HINTS[targetName]
+    if S.badHint and S.badHint[targetName] and hint == HINTS[targetName] then hint = nil end
     local ordered = {}
     if hint then
         for _, p in ipairs(list) do
@@ -947,6 +985,17 @@ local function priorityList()
         if la ~= lb then return la > lb end
         return a < b
     end)
+    -- rotate the normal mobs (bosses keep their order in front)
+    local bosses, mobs = {}, {}
+    for _, nm in ipairs(list) do
+        if BOSS_NAMES[nm] == true then bosses[#bosses + 1] = nm else mobs[#mobs + 1] = nm end
+    end
+    if #mobs > 1 then
+        local turn = (S.mobTurn or 0) % #mobs
+        local out = bosses
+        for i = 1, #mobs do out[#out + 1] = mobs[((i - 1 + turn) % #mobs) + 1] end
+        return out
+    end
     return list
 end
 
@@ -1022,7 +1071,7 @@ local function hopTick(root)
     -- only hop spawner pads of the island the character is on; otherwise farmStep falls
     -- through to travelTick (portal travel)
     local here = currentIslandName()
-    local island = HINTS[name] or S.islandOf[name] or here
+    local island = S.islandOf[name] or HINTS[name] or here
     if here and island ~= here then return false end
     local now = os.clock()
     if S.hop.name ~= name or S.hop.island ~= tostring(island) or #S.hop.list == 0 or now - (S.hop.builtAt or 0) > 3 then
@@ -1150,6 +1199,16 @@ local function farmStep()
     if S.targetModel and S.targetHum and S.targetHum.Parent then
         if isTargetDead(S.targetModel, S.targetHum) then
             S.kills += 1
+            -- several normal mobs selected: rotate to the next one every 15 kills (mobs never
+            -- run out, so before the farm stayed on the highest-level one forever)
+            local deadName = S.targetModel.Name
+            if not BOSS_NAMES[deadName] then
+                S.mobTurnKills = (S.mobTurnKills or 0) + 1
+                if S.mobTurnKills >= 15 then
+                    S.mobTurnKills = 0
+                    S.mobTurn = (S.mobTurn or 0) + 1
+                end
+            end
             -- Does NOT turn off Auto M1 on kill: the attack stays on and already catches the
             -- next mob as soon as it appears (there used to be a 1 s re-arm delay).
             S.hop.next = 0
@@ -1266,6 +1325,50 @@ local function farmStep()
                 end
             end
         end
+        -- boss priority: a normal mob was picked here, but a selected boss is alive on another
+        -- island (workspace.Mobs keeps every boss) -> go for the boss
+        if picked and not S.arena.on and S.autoTravel and not BOSS_NAMES[picked] then
+            local bosses = {}
+            for _, tname in ipairs(list) do if BOSS_NAMES[tname] then bosses[#bosses + 1] = tname end end
+            local farFn = #bosses > 0 and RX and RX["farFarmTarget"]
+            local goal = farFn and farFn(bosses)
+            if goal then
+                m, th, tr, picked = nil, nil, nil, nil
+                if S.farGoal ~= goal then
+                    S.farGoal = goal
+                    S.travel = nil
+                    S.tried = {}
+                end
+                S.selectedTarget = goal
+                releaseMotion()
+                travelTick(goal, root)
+                return
+            end
+        end
+        -- several normal mobs: the mob whose turn it is (rotation every 15 kills) wins even
+        -- if another selected mob is alive here; travel to its island
+        if picked and not S.arena.on and S.autoTravel and not BOSS_NAMES[picked] then
+            local turnMob
+            for _, tname in ipairs(list) do
+                if not BOSS_NAMES[tname] then
+                    turnMob = tname
+                    break
+                end
+            end
+            local nMobs = 0
+            for _, tname in ipairs(list) do if not BOSS_NAMES[tname] then nMobs += 1 end end
+            if nMobs > 1 and turnMob and turnMob ~= picked then
+                m, th, tr, picked = nil, nil, nil, nil
+                if S.selectedTarget ~= turnMob then
+                    S.selectedTarget = turnMob
+                    S.travel = nil
+                    S.tried = {}
+                end
+                releaseMotion()
+                travelTick(turnMob, root)
+                return
+            end
+        end
         if picked then
             if S.selectedTarget ~= picked then
                 S.selectedTarget = picked
@@ -1332,11 +1435,49 @@ local function farmStep()
                 end
             end
             S.farGoal = false
+            -- every selected boss is dead: farm a selected normal mob meanwhile (mobs are
+            -- always alive somewhere), the boss check below brings the farm back on respawn
+            if S.autoTravel and #list > 1 then
+                local mob
+                for _, tname in ipairs(list) do
+                    if not BOSS_NAMES[tname] then
+                        mob = tname
+                        break
+                    end
+                end
+                if mob and BOSS_NAMES[list[1]] then
+                    if S.selectedTarget ~= mob then
+                        S.selectedTarget = mob
+                        S.travel = nil
+                        S.tried = {}
+                    end
+                    S.waitingSince = nil
+                    travelTick(mob, root)
+                    return
+                end
+            end
             local first = list[1]
             S.selectedTarget = first
             -- every selected target is dead: wait for the respawn on the island of the first one
             -- instead of cycling through every island looking for it
-            local home = HINTS[first] or S.islandOf[first]
+            local gi = RX and RX["guessIsland"]
+            local home = S.islandOf[first] or (gi and gi(first)) or HINTS[first]
+            -- a wrong island hint used to mean waiting here forever (Magma Demon was listed on
+            -- "Rush Altar"): if its model is alive somewhere else, this island is wrong; drop
+            -- the hint and travel through the other islands
+            if home and currentIslandName() == home and not findAnyModel(first) then
+                local farFn = RX and RX["farFarmTarget"]
+                if S.autoTravel and farFn and farFn({ first }) then
+                    S.badHint = S.badHint or {}
+                    if not S.badHint[first] then
+                        S.badHint[first] = true
+                        if S.islandOf[first] == home then S.islandOf[first] = nil end
+                        S.travel = nil
+                        S.tried = { [home] = true }
+                    end
+                    home = nil
+                end
+            end
             if home and currentIslandName() == home and not findAnyModel(first) then
                 S.waitingSince = nil
                 S.status = "Waiting for respawn"
@@ -1344,9 +1485,11 @@ local function farmStep()
                 return
             end
             if findAnyModel(first) then
-                -- waiting for respawn is capped at 3 s
+                -- waiting for respawn: 3 s cap, 25 s when this is the island where the
+                -- target was found before (bosses respawn in ~15 s; hopping islands lost them)
                 S.waitingSince = S.waitingSince or os.clock()
-                if os.clock() - S.waitingSince > 3 then
+                local cap = (S.islandOf[first] and currentIslandName() == S.islandOf[first]) and 25 or 3
+                if os.clock() - S.waitingSince > cap then
                     S.waitingSince = nil
                     if S.autoTravel then
                         travelTick(first, root)
@@ -1601,15 +1744,72 @@ Window:AddDiscordTab({
 --// ===================== WEAPONS & SKILLS =====================
 local SkillsFolder = RS:FindFirstChild("Skills")
 
+-- The skills folder of a weapon is not always named exactly like the weapon (spaces,
+-- hyphens, case: e.g. "Anti Magic" vs "Antimagic"). Exact name first, then a match that
+-- ignores case and anything that is not a letter or digit.
+RX["skillFolderFor"] = function(weaponName)
+    local function normName(s)
+        return (tostring(s or ""):lower():gsub("[^%w]", ""))
+    end
+    if not SkillsFolder or type(weaponName) ~= "string" or weaponName == "" then return nil end
+    local exact = SkillsFolder:FindFirstChild(weaponName)
+    if exact then return exact end
+    -- renamed items whose skills still live under the old folder name (checked against the
+    -- Items module: these are the only ones without a matching folder)
+    local ALIAS = { ["Anti Magic"] = "Demon Slayer", ["Maneuver Gear"] = "ODM Gear" }
+    local alias = ALIAS[weaponName] and SkillsFolder:FindFirstChild(ALIAS[weaponName])
+    if alias then return alias end
+    local want = normName(weaponName)
+    if want == "" then return nil end
+    for _, f in ipairs(SkillsFolder:GetChildren()) do
+        if normName(f.Name) == want then return f end
+    end
+    -- Renamed weapons keep their old skills folder ("Anti Magic" uses "Demon Slayer"):
+    -- pick the folder holding the most unlocked skills (AvailableSkills level > 0) that is
+    -- not the folder of another equipped item (fruit / power / weapon).
+    local av = P:FindFirstChild("AvailableSkills")
+    if not av then return nil end
+    local unlocked = {}
+    for _, c in ipairs(av:GetChildren()) do
+        local key = c:IsA("ValueBase") and tostring(c.Value) or ""
+        if key ~= "" and key ~= "BasicAttack" then unlocked[c.Name] = true end
+    end
+    local taken = {}
+    for _, statName in ipairs({ "CurrentWeapon", "CurrentFruit", "CurrentPower" }) do
+        local ok, v = pcall(function() return P.Stats[statName].Value end)
+        if ok and type(v) == "string" and v ~= weaponName then
+            local f = SkillsFolder:FindFirstChild(v)
+            if f then taken[f] = true end
+        end
+    end
+    local best, bestN = nil, 0
+    for _, f in ipairs(SkillsFolder:GetChildren()) do
+        if not taken[f] then
+            local n = 0
+            for _, c in ipairs(f:GetChildren()) do
+                if unlocked[c.Name] then n += 1 end
+            end
+            if n > bestN then best, bestN = f, n end
+        end
+    end
+    return best
+end
+
 local function weaponSkills(weaponName)
     local list = {}
     if not weaponName or weaponName == "" then return list end
     local av = P:FindFirstChild("AvailableSkills")
-    local folder = SkillsFolder and SkillsFolder:FindFirstChild(weaponName)
+    local folder = RX["skillFolderFor"](weaponName)
     if not (av and folder) then return list end
+    -- AvailableSkills: StringValue whose Value is the key (Z/X/C/V/B) or "BasicAttack" for
+    -- the M1 combo; SkillLevel is the level that unlocks it. The first skill (Z) unlocks at
+    -- level 0, so "level > 0" dropped it and every weapon showed one skill less.
     for _, c in ipairs(av:GetChildren()) do
         local level = tonumber(c:GetAttribute("SkillLevel")) or 0
-        if level > 0 and folder:FindFirstChild(c.Name) then
+        local key = c:IsA("ValueBase") and tostring(c.Value) or ""
+        local isSkill = key ~= "" and key ~= "BasicAttack"
+        if not c:IsA("ValueBase") then isSkill = level > 0 end
+        if isSkill and folder:FindFirstChild(c.Name) then
             list[#list + 1] = { name = c.Name, level = level }
         end
     end
@@ -1732,7 +1932,8 @@ local function buildWeaponList()
     local set, list = {}, {}
     local function add(nm)
         if type(nm) ~= "string" or nm == "" or nm == "—" or set[nm] then return end
-        if SkillsFolder and not SkillsFolder:FindFirstChild(nm) then return end
+        -- equipped items always show; the skills list may be empty if the game has no
+        -- skills folder for it (before, the weapon was dropped from the list)
         set[nm] = true
         list[#list + 1] = nm
     end
@@ -1806,6 +2007,23 @@ local function refreshWeapons()
     end
     refreshSkills()
 end
+
+-- the list used to refresh only on load and on the Refresh button: a weapon equipped
+-- after the script started never showed up
+task.defer(function()
+    local st = P:FindFirstChild("Stats") or P:WaitForChild("Stats", 20)
+    if not st then return end
+    for _, statName in ipairs({ "CurrentWeapon", "CurrentFruit", "CurrentPower" }) do
+        local v = st:FindFirstChild(statName)
+        if v then
+            table.insert(S.connections, v.Changed:Connect(function()
+                task.delay(0.5, function()
+                    if S.alive then pcall(refreshWeapons) end
+                end)
+            end))
+        end
+    end
+end)
 
 -- Auto Attack (M1) checkbox (single toggle in the Farm box; mirrored from headless Configure)
 local function setAutoM1(v, from)
@@ -2587,7 +2805,8 @@ ui.relicBountiesToggle = RelicBox:AddToggle("RelicBounties", {
         if on then
             -- Bounties checked -> no mob target (the dropdown stays empty)
             S.relicFarm.target = ""
-            pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(nil) end end)
+            S.relicFarm.targets = {}
+            pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue({}) end end)
         end
         S.relicFarm.next = 0
     end,
@@ -2632,17 +2851,29 @@ do
     if #relicTargets == 0 then relicTargets = { "—" } end
 end
 ui.relicTargetDropdown = RelicBox:AddDropdown("RelicTarget", {
-    Text = "Farm Target",
+    Text = "Farm Targets",
     Values = relicTargets,
     Searchable = true,
+    Multi = true,
     Callback = function(v)
-        if v == nil then return end
-        local picked = tostring(v)
-        if picked == "" or picked == "—" then return end
-        -- picking a mob target turns Bounties off
-        S.relicFarm.target = RX.targetName[picked] or picked
-        S.relicFarm.useBounties = false
-        pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(false) end end)
+        -- several mobs/bosses can be picked: the farm alternates between them (same engine
+        -- as the multi-target Auto Farm)
+        local names = {}
+        if type(v) == "table" then
+            for label, on in pairs(v) do
+                if on and label ~= "—" then names[#names + 1] = RX.targetName[label] or label end
+            end
+        elseif v ~= nil and tostring(v) ~= "" and tostring(v) ~= "—" then
+            names[1] = RX.targetName[tostring(v)] or tostring(v)
+        end
+        table.sort(names)
+        S.relicFarm.targets = names
+        S.relicFarm.target = names[1] or ""
+        if #names > 0 then
+            -- picking a mob target turns Bounties off
+            S.relicFarm.useBounties = false
+            pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(false) end end)
+        end
         S.relicFarm.next = 0
     end,
 })
@@ -4860,9 +5091,24 @@ local function relicApplyTarget()
             setBountyAuto(false)
             pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(false) end end)
         end
-        if ROWS[tgt] then
-            if not S.selected[tgt] or next(S.selected) ~= tgt or S.selectedTarget ~= tgt then
-                selectTarget(tgt, true)
+        local names = {}
+        for _, nm in ipairs(type(S.relicFarm.targets) == "table" and S.relicFarm.targets or {}) do
+            if ROWS[nm] then names[#names + 1] = nm end
+        end
+        if #names == 0 and ROWS[tgt] then names[1] = tgt end
+        if #names > 0 then
+            local same = true
+            local count = 0
+            for _ in pairs(S.selected) do count += 1 end
+            if count ~= #names then same = false end
+            for _, nm in ipairs(names) do if not S.selected[nm] then same = false end end
+            if not same then
+                S.selected = {}
+                for _, nm in ipairs(names) do S.selected[nm] = true end
+                resetFarmProgress()
+                S.selectedTarget = nil
+                refreshRows()
+                pcall(updateLabels)
             end
             if not S.running then
                 setRunning(true)
@@ -6415,6 +6661,7 @@ local function statusTable()
             activeId = S.relicFarm.activeId,
             activeItem = S.relicFarm.activeItem,
             target = S.relicFarm.target,
+            targets = S.relicFarm.targets,
             upgrade = S.relicFarm.upgrade,
             upgradeTier = S.relicFarm.upgradeTier,
             useBounties = S.relicFarm.useBounties,
@@ -6650,15 +6897,17 @@ control.OnInvoke = function(action, data)
                     -- empty / "Bounties" means: no mob target (Bounties mode)
                     if tg == "Bounties" then S.relicFarm.useBounties = true end
                     S.relicFarm.target = ""
-                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(nil) end end)
+                    S.relicFarm.targets = {}
+                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue({}) end end)
                     if tg == "Bounties" then
                         pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(true) end end)
                     end
                 else
                     S.relicFarm.target = RX.targetName[tg] or tg
+                    S.relicFarm.targets = { S.relicFarm.target }
                     S.relicFarm.useBounties = false
                     local label = RX.targetLabel[S.relicFarm.target] or tg
-                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(label) end end)
+                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue({ [label] = true }) end end)
                     pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(false) end end)
                 end
             end
@@ -6667,7 +6916,8 @@ control.OnInvoke = function(action, data)
                 S.relicFarm.useBounties = on
                 if on then
                     S.relicFarm.target = ""
-                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue(nil) end end)
+                    S.relicFarm.targets = {}
+                    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue({}) end end)
                 end
                 pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(on) end end)
             end
