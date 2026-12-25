@@ -173,7 +173,19 @@ local S = {
     autoDiff = false,     -- pick the best dungeon/difficulty for the level and Power
     autoForge = false,    -- forge equipped gear with gold (only 100% chance steps)
     autoMerchant = false, -- buy merchant gear that beats the equipped piece
-    keepGold = 10000,     -- gold reserve for forge/merchant
+    keepGold = 10000,     -- gold reserve for forge/merchant/boosts/bag
+    -- Shop / events
+    autoBoost = false,    -- activate boosts from the bag (bought or event rewards)
+    buyBoost = false,     -- also buy boosts with gold (daily limit, above Keep Gold)
+    boostKeys = { gold = true, drop = true },
+    autoBagRow = false,   -- buy bag rows with gold (above Keep Gold)
+    autoMidwinter = true, -- open Midwinter calendar doors
+    mwCatchup = true,     -- use catch-ups on missed doors
+    mwPiece = "Auto",     -- calendar set piece choice
+    mwGot = {},
+    codesDone = {},
+    boostNote = "—", bagNote = "—", mwNote = "—", codeNote = "—",
+    shopAt = 0, mwAt = 0, boostCount = 0, bagRowsBought = 0, mwDoors = 0,
     diffNote = "—", forgeNote = "—", merchNote = "—",
     forgeCheckAt = 0, merchCheckAt = 0, forgeCount = 0, merchCount = 0,
     runsDone = 0, wasInRun = false, gold0 = nil, xpGain = 0, xpPrev = nil,
@@ -261,6 +273,8 @@ local PREF_KEYS = {
     "dungeon", "difficulty", "autoDaily", "autoEquip", "antiAfk", "autoStats",
     "autoVault", "autoCampfire", "autoStay", "autoBounty",
     "autoDiff", "autoForge", "autoMerchant", "keepGold",
+    "autoBoost", "buyBoost", "boostKeys", "autoBagRow",
+    "autoMidwinter", "mwCatchup", "mwPiece", "mwGot", "codesDone",
     "statName",
 }
 
@@ -2109,6 +2123,217 @@ RX.daily = function()
     end
 end
 
+--// ===================== SHOP: BOOSTS / BAG =====================
+-- Boosts bought with gold (or given by events) wait in BoostBag until used:
+-- ShopRemotes.Act("useBoost", key, "b"|"t"). Buying: Act("buyGold", key), limited per day.
+RX.BOOST_LABELS = { "Gold", "Drop", "XP", "Power" }
+RX.shopRemote = function(name)
+    return RX.moduleChild("ShopRemotes", name)
+end
+
+RX.shopAct = function(...)
+    local act = RX.shopRemote("Act")
+    if not act then return nil end
+    local args = table.pack(...)
+    local ok, res = pcall(function()
+        return act:InvokeServer(table.unpack(args, 1, args.n))
+    end)
+    if not ok then return nil end
+    return res
+end
+
+RX.shopTick = function()
+    if not (S.autoBoost or S.buyBoost or S.autoBagRow) then return end
+    local gs = RX.shopRemote("GetState")
+    if not gs then
+        S.boostNote = "no shop"
+        return
+    end
+    local ok, st = pcall(function() return gs:InvokeServer() end)
+    if not ok or type(st) ~= "table" then return end
+    local gold = tonumber(st.gold) or tonumber(P:GetAttribute("Gold")) or 0
+    local keep = tonumber(S.keepGold) or 0
+    local notes = {}
+    if (S.autoBoost or S.buyBoost) and type(st.boosts) == "table" then
+        for key, on in pairs(S.boostKeys) do
+            local b = st.boosts[key]
+            if on and type(b) == "table" then
+                local left = tonumber(b.left) or 0
+                if left > 0 then
+                    notes[#notes + 1] = key .. " " .. math.floor(left / 60) .. "m"
+                else
+                    local src = nil
+                    if (tonumber(b.bagB) or 0) > 0 then
+                        src = "b"
+                    elseif (tonumber(b.bagT) or 0) > 0 then
+                        src = "t"
+                    end
+                    local price = tonumber(b.price) or math.huge
+                    if not src and S.buyBoost and (tonumber(b.goldLeft) or 0) > 0
+                        and gold - price >= keep then
+                        local r = RX.shopAct("buyGold", key)
+                        if type(r) == "table" and r.ok then
+                            gold = gold - price
+                            src = "b"
+                            task.wait(0.5)
+                        end
+                    end
+                    if src and S.autoBoost then
+                        local r = RX.shopAct("useBoost", key, src)
+                        if type(r) == "table" and r.ok then
+                            S.boostCount = S.boostCount + 1
+                            notes[#notes + 1] = key .. " on"
+                        else
+                            notes[#notes + 1] = key .. " ?"
+                        end
+                        task.wait(0.5)
+                    elseif src then
+                        notes[#notes + 1] = key .. " in bag"
+                    end
+                end
+            end
+        end
+        S.boostNote = #notes > 0 and table.concat(notes, " · ") or "waiting"
+    end
+    if S.autoBagRow and type(st.bag) == "table" then
+        local cost = tonumber(st.bag.nextRow)
+        if cost and cost > 0 and gold - cost >= keep then
+            local r = RX.shopAct("buyBagRow")
+            if type(r) == "table" and r.ok then
+                S.bagRowsBought = S.bagRowsBought + 1
+                S.bagNote = "+1 row (" .. RX.fmt(cost) .. ")"
+            else
+                S.bagNote = "buy failed"
+            end
+        elseif cost and cost > 0 then
+            S.bagNote = "next row " .. RX.fmt(cost) .. " · size " .. tostring(st.bag.size or "?")
+        else
+            S.bagNote = "max · size " .. tostring(st.bag.size or "?")
+        end
+    end
+end
+
+--// ===================== MIDWINTER CALENDAR =====================
+-- Midwinter:InvokeServer("get") -> state.calendar.doors[{day,state,rewards}]
+-- ("door", day) opens a ready door, or a missed one with a catch-up.
+-- Doors with a "choice" reward need ("door", day, pick, Class).
+-- The server answers "busy" to calls closer than ~2 s apart.
+RX.MW_PIECES = { "Auto", "Chest", "Leggings", "Gloves", "Ring" }
+RX.mwPick = function(rewards)
+    for _, rw in ipairs(rewards or {}) do
+        if type(rw) == "table" and rw.kind == "choice" and type(rw.options) == "table" then
+            local opts = rw.options
+            if S.mwPiece ~= "Auto" then
+                for _, o in ipairs(opts) do
+                    if o.slot == S.mwPiece then return o.pick, o.id end
+                end
+            end
+            for _, o in ipairs(opts) do
+                if o.id and not S.mwGot[tostring(o.id)] then return o.pick, o.id end
+            end
+            if opts[1] then return opts[1].pick, opts[1].id end
+        end
+    end
+    return nil, nil
+end
+
+RX.midwinterTick = function()
+    local mw = RX.moduleChild("Remotes", "Midwinter")
+    if not mw then
+        S.mwNote = "no event"
+        return
+    end
+    local ok, r = pcall(function() return mw:InvokeServer("get") end)
+    if not ok or type(r) ~= "table" or type(r.state) ~= "table" then
+        S.mwNote = "busy"
+        return
+    end
+    local st = r.state
+    local cal = st.calendar
+    if st.on == false or type(cal) ~= "table" or type(cal.doors) ~= "table" then
+        S.mwNote = "off"
+        return
+    end
+    local catchups = tonumber(cal.catchups) or 0
+    local opened, pending = 0, 0
+    for _, d in ipairs(cal.doors) do
+        if type(d) == "table" then
+            local state = d.state
+            local can = state == "ready" or (state == "missed" and S.mwCatchup and catchups > 0)
+            if can then
+                task.wait(2.5)
+                local pick, pid = RX.mwPick(d.rewards)
+                local okD, res
+                if pick then
+                    okD, res = pcall(function()
+                        return mw:InvokeServer("door", d.day, pick, P:GetAttribute("Class"))
+                    end)
+                else
+                    okD, res = pcall(function() return mw:InvokeServer("door", d.day) end)
+                end
+                local good = okD and type(res) == "table" and (res.state ~= nil or res.ok == true)
+                if good then
+                    opened = opened + 1
+                    S.mwDoors = S.mwDoors + 1
+                    if state == "missed" then catchups = catchups - 1 end
+                    if pid then
+                        S.mwGot[tostring(pid)] = true
+                        RX.savePrefs()
+                    end
+                else
+                    pending = pending + 1
+                end
+            elseif state == "missed" then
+                pending = pending + 1
+            end
+        end
+    end
+    local note = "day " .. tostring(cal.day or "?")
+    if opened > 0 then note = note .. " · opened " .. opened end
+    if pending > 0 then note = note .. " · " .. pending .. " left" end
+    note = note .. " · catch-ups " .. tostring(catchups)
+    S.mwNote = note
+end
+
+--// ===================== CODES =====================
+RX.redeemCodes = function(text)
+    local codes = RX.moduleChild("Remotes", "Codes")
+    if not codes then
+        S.codeNote = "codes offline"
+        return
+    end
+    local done, bad, last = 0, 0, ""
+    for raw in tostring(text or ""):gmatch("[^,;%s]+") do
+        local code = raw:upper():gsub("[^%w]", "")
+        if #code >= 2 and #code <= 24 and not S.codesDone[code] then
+            -- the server allows about 6 tries a minute ("Too many tries"): wait and retry once
+            for attempt = 1, 2 do
+                S.codeNote = "checking " .. code
+                local ok, res = pcall(function() return codes:InvokeServer("redeem", code) end)
+                local msg = ok and type(res) == "table" and tostring(res.msg or res.text or "") or "error"
+                if ok and type(res) == "table" and res.ok then
+                    done = done + 1
+                    S.codesDone[code] = true
+                    last = code .. " ok"
+                    break
+                end
+                if attempt == 1 and msg:lower():find("too many") then
+                    S.codeNote = "rate limit, waiting 60s"
+                    task.wait(61)
+                else
+                    bad = bad + 1
+                    if msg:lower():find("already") then S.codesDone[code] = true end
+                    last = code .. ": " .. msg
+                    break
+                end
+            end
+            task.wait(2)
+        end
+    end
+    S.codeNote = ("ok " .. done .. " · failed " .. bad .. (last ~= "" and (" · " .. last) or "")):sub(1, 70)
+    RX.savePrefs()
+end
+
 RX.equipBest = function()
     local qol = RX.module("QoL")
     if not (qol and qol.bestPlan and qol.inventory) then
@@ -2637,6 +2862,106 @@ UI.ButtonRow(RewardsBox, {
         RX.notify("daily checked")
     end },
 })
+ui.shopBox = UI:ControlBox(RewardsTab, "Left", "Shop & Events", "shopping-cart")
+ui.autoBoostToggle = ui.shopBox:AddToggle("AutoBoost", {
+    Text = "Auto Use Boosts",
+    Default = S.autoBoost,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoBoost = v == true
+        S.shopAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.buyBoostToggle = ui.shopBox:AddToggle("BuyBoost", {
+    Text = "Buy Boosts With Gold",
+    Default = S.buyBoost,
+    Callback = function(v)
+        if S._applying then return end
+        S.buyBoost = v == true
+        S.shopAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.boostKeysDropdown = ui.shopBox:AddDropdown("BoostKeys", {
+    Text = "Boosts",
+    Default = { "Gold", "Drop" },
+    Values = RX.BOOST_LABELS,
+    Multi = true,
+    Callback = function(v)
+        if S._applying then return end
+        S.boostKeys = {}
+        if type(v) == "table" then
+            for name, on in pairs(v) do
+                if on then S.boostKeys[tostring(name):lower()] = true end
+            end
+        elseif type(v) == "string" then
+            S.boostKeys[v:lower()] = true
+        end
+        S.shopAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.autoBagRowToggle = ui.shopBox:AddToggle("AutoBagRow", {
+    Text = "Auto Expand Bag",
+    Default = S.autoBagRow,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoBagRow = v == true
+        S.shopAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.autoMidwinterToggle = ui.shopBox:AddToggle("AutoMidwinter", {
+    Text = "Auto Midwinter Calendar",
+    Default = S.autoMidwinter,
+    Callback = function(v)
+        if S._applying then return end
+        S.autoMidwinter = v == true
+        S.mwAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.mwCatchupToggle = ui.shopBox:AddToggle("MidwinterCatchup", {
+    Text = "Use Catch-ups (missed days)",
+    Default = S.mwCatchup,
+    Callback = function(v)
+        if S._applying then return end
+        S.mwCatchup = v == true
+        S.mwAt = 0
+        RX.savePrefs()
+    end,
+})
+ui.mwPieceDropdown = ui.shopBox:AddDropdown("MidwinterPiece", {
+    Text = "Calendar Set Piece",
+    Default = S.mwPiece,
+    Values = RX.MW_PIECES,
+    Callback = function(v)
+        if S._applying then return end
+        S.mwPiece = tostring(v or "Auto")
+        RX.savePrefs()
+    end,
+})
+ui.codeInput = ui.shopBox:AddInput("RedeemCodes", {
+    Text = "Codes (comma separated)",
+    Default = "",
+    Finished = true,
+    ClearTextOnFocus = false,
+    ClearTextOnBlur = false,
+    Placeholder = "CODE1, CODE2",
+})
+UI.ButtonRow(ui.shopBox, {
+    { Text = "Redeem Codes", Func = function()
+        local text = ui.codeInput and ui.codeInput.Value or ""
+        task.spawn(RX.redeemCodes, text)
+        RX.notify("redeeming codes")
+    end },
+    { Text = "Check Now", Func = function()
+        S.shopAt = 0
+        S.mwAt = 0
+        RX.notify("shop/events checked")
+    end },
+})
 local RewardsStatus = UI:StatusBox(RewardsTab, "Right", "Status", "activity")
 ui.rDaily = UI.Row(RewardsStatus, { Label = "Daily", Value = "—" })
 ui.rBoon = UI.Row(RewardsStatus, { Label = "Boon", Value = "—" })
@@ -2644,7 +2969,11 @@ ui.rLoot = UI.Row(RewardsStatus, { Label = "Loot", Value = "—" })
 ui.rBounty = UI.Row(RewardsStatus, { Label = "Bounties", Value = "—" })
 ui.rVault = UI.Row(RewardsStatus, { Label = "Vault", Value = "—" })
 ui.rCamp = UI.Row(RewardsStatus, { Label = "Campfire", Value = "—" })
-ui.rStay = UI.Row(RewardsStatus, { Label = "Stay Reward", Value = "—",
+ui.rStay = UI.Row(RewardsStatus, { Label = "Stay Reward", Value = "—" })
+ui.rBoost = UI.Row(RewardsStatus, { Label = "Boosts", Value = "—" })
+ui.rBagRow = UI.Row(RewardsStatus, { Label = "Bag", Value = "—" })
+ui.rMidwinter = UI.Row(RewardsStatus, { Label = "Midwinter", Value = "—" })
+ui.rCodes = UI.Row(RewardsStatus, { Label = "Codes", Value = "—",
     Last = true })
 
 --// --------------------- GEAR TAB ---------------------
@@ -2718,7 +3047,7 @@ ui.autoMerchantToggle = GearBox:AddToggle("AutoMerchant", {
     end,
 })
 ui.keepGoldSlider = GearBox:AddSlider("KeepGold", {
-    Text = "Keep Gold (forge/merchant)",
+    Text = "Keep Gold (forge/merchant/boosts/bag)",
     Default = S.keepGold,
     Min = 0,
     Max = 200000,
@@ -2897,6 +3226,19 @@ RX.applyUI = function()
         if ui.autoForgeToggle then ui.autoForgeToggle:SetValue(S.autoForge) end
         if ui.autoMerchantToggle then ui.autoMerchantToggle:SetValue(S.autoMerchant) end
         if ui.keepGoldSlider then ui.keepGoldSlider:SetValue(S.keepGold) end
+        if ui.autoBoostToggle then ui.autoBoostToggle:SetValue(S.autoBoost) end
+        if ui.buyBoostToggle then ui.buyBoostToggle:SetValue(S.buyBoost) end
+        if ui.boostKeysDropdown then
+            local sel = {}
+            for _, label in ipairs(RX.BOOST_LABELS) do
+                if S.boostKeys[label:lower()] then sel[label] = true end
+            end
+            ui.boostKeysDropdown:SetValue(sel)
+        end
+        if ui.autoBagRowToggle then ui.autoBagRowToggle:SetValue(S.autoBagRow) end
+        if ui.autoMidwinterToggle then ui.autoMidwinterToggle:SetValue(S.autoMidwinter) end
+        if ui.mwCatchupToggle then ui.mwCatchupToggle:SetValue(S.mwCatchup) end
+        if ui.mwPieceDropdown then ui.mwPieceDropdown:SetValue(S.mwPiece) end
         if ui.autoEquipToggle then
             ui.autoEquipToggle:SetValue(S.autoEquip) end
         if ui.antiAfkToggle then ui.antiAfkToggle:SetValue(S.antiAfk) end
@@ -2965,6 +3307,14 @@ RX.refreshLabels = function()
         end
         ui.rStay:SetValue(tostring(sn))
     end
+    if ui.rBoost then
+        ui.rBoost:SetValue((S.autoBoost or S.buyBoost) and tostring(S.boostNote) or "off")
+    end
+    if ui.rBagRow then ui.rBagRow:SetValue(S.autoBagRow and tostring(S.bagNote) or "off") end
+    if ui.rMidwinter then
+        ui.rMidwinter:SetValue(S.autoMidwinter and tostring(S.mwNote) or "off")
+    end
+    if ui.rCodes then ui.rCodes:SetValue(tostring(S.codeNote)) end
     if ui.fRuns then ui.fRuns:SetValue(tostring(S.runsDone)) end
     if ui.fRates then
         local el = os.clock() - (S.sessionAt or os.clock())
@@ -3097,6 +3447,14 @@ RX.statusTable = function()
         statNote = S.statNote,
         skillName = S.skillName,
         bagCount = S.bagCount,
+        autoBoost = S.autoBoost,
+        buyBoost = S.buyBoost,
+        boostNote = S.boostNote,
+        autoBagRow = S.autoBagRow,
+        bagNote = S.bagNote,
+        autoMidwinter = S.autoMidwinter,
+        mwNote = S.mwNote,
+        codeNote = S.codeNote,
         loopErr = S.loopErr,
     }
 end
@@ -3264,6 +3622,24 @@ task.spawn(function()
             if not okC then S.loopErr = "sell: " .. tostring(errC) end
         end
         task.wait(0.5)
+    end
+end)
+
+task.spawn(function()
+    task.wait(5)
+    while S.alive do
+        local now = os.clock()
+        if (S.autoBoost or S.buyBoost or S.autoBagRow) and now - S.shopAt > 30 then
+            S.shopAt = now
+            local okS, errS = pcall(RX.shopTick)
+            if not okS then S.loopErr = "shop: " .. tostring(errS) end
+        end
+        if S.autoMidwinter and now - S.mwAt > 120 then
+            S.mwAt = now
+            local okM, errM = pcall(RX.midwinterTick)
+            if not okM then S.loopErr = "midwinter: " .. tostring(errM) end
+        end
+        task.wait(1)
     end
 end)
 
