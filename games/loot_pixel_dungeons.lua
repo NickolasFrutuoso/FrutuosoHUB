@@ -248,7 +248,10 @@ local S = {
     _applying = false,
     M = {},
     loopErr = nil,
-    prefsFile = "FrutuosoLootPixel/prefs.json",
+    -- per account: alt accounts on the same executor used to inherit the main's dungeon,
+    -- difficulty and Hardcore (a level 3 account started Crypt runs in Hardcore)
+    prefsFile = "FrutuosoLootPixel/prefs_" .. tostring(game:GetService("Players").LocalPlayer.UserId) .. ".json",
+    prefsShared = "FrutuosoLootPixel/prefs.json",
 }
 
 local PREF_KEYS = {
@@ -280,14 +283,28 @@ end
 
 RX.loadPrefs = function()
     if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
-    local okf, exists = pcall(function() return isfile(S.prefsFile) end)
-    if not okf or not exists then return end
-    local okr, raw = pcall(function() return readfile(S.prefsFile) end)
+    local path = S.prefsFile
+    local shared = false
+    local okf, exists = pcall(function() return isfile(path) end)
+    if not okf or not exists then
+        -- first run of this account: start from the old shared file (if any), minus the
+        -- choices that depend on the account (Hardcore, dungeon, difficulty)
+        path = S.prefsShared
+        shared = true
+        okf, exists = pcall(function() return isfile(path) end)
+        if not okf or not exists then return end
+    end
+    local okr, raw = pcall(function() return readfile(path) end)
     if not okr or type(raw) ~= "string" or #raw < 2 then return end
     local okd, data = pcall(function()
         return game:GetService("HttpService"):JSONDecode(raw)
     end)
     if not okd or type(data) ~= "table" then return end
+    if shared then
+        data.hardcore = nil
+        data.dungeon = nil
+        data.difficulty = nil
+    end
     for _, k in ipairs(PREF_KEYS) do
         if type(data[k]) == type(S[k]) then S[k] = data[k] end
     end
@@ -1917,7 +1934,8 @@ RX.bountyTick = function()
         end
     end
     local h = b.hunt
-    if type(h) == "table" and not h.claimed and (tonumber(h.beaten) or 0) >= (tonumber(h.need) or 1) then
+    if type(h) == "table" and not h.claimed and (tonumber(h.need) or 0) > 0
+        and (tonumber(h.beaten) or 0) >= (tonumber(h.need) or 1) then
         todo[#todo + 1] = "hunt"
     end
     local sp = b.spin
@@ -1970,6 +1988,26 @@ RX.runTick = function()
     if RX.hubTick() then
         S.runNote = "town: " .. tostring(S.hubGoal and S.hubGoal.id or "")
         return
+    end
+    -- the chosen tier must be open for this level (new/alt accounts): otherwise use the best
+    -- one the level allows
+    do
+        local sh = RX.module("Shared")
+        local def = sh and sh.DUNGEONS and sh.DUNGEONS[S.dungeon]
+        local d = def and def.difficulties and def.difficulties[S.difficulty]
+        local need = d and tonumber(d.level) or 1
+        local level = tonumber(P:GetAttribute("Level")) or 1
+        if (not d or level < need) and not S.autoDiff then
+            local bd, bf = RX.bestTier()
+            S.dungeon, S.difficulty = bd or "desert", bf or "easy"
+            S._applying = true
+            pcall(function()
+                local dd, lf, df = ui["dungeonDropdown"], RX["dungeonLabelFor"], ui["difficultyDropdown"]
+                if dd and lf then dd:SetValue(lf(S.dungeon)) end
+                if df then df:SetValue(S.difficulty) end
+            end)
+            S._applying = false
+        end
     end
     if S.autoDiff then
         local bd, bf = RX.bestTier()
