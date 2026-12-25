@@ -276,7 +276,7 @@ local S = {
         stopPending = false, startPending = false, castWait = false,
         selected = nil, labelByKey = nil, keyByLabel = nil, dropdownLabels = {},
         dropdownSilent = false, dropdownSig = "", dropdownValueSig = "",
-        fetching = false, fetchReady = false,
+        fetching = false, fetchReady = false, farmTargets = false,
     },
     -- collectibles (map items, E prompt)
     collect = {
@@ -7778,11 +7778,16 @@ function RX.questsGuildTasks()
         local def = type(q) == "table" and gc.GetQuest(q.Id) or nil
         if def then
             local obj = type(def.Objective) == "table" and def.Objective or {}
-            local cat, target = "Other", nil
+            local cat, target, gtargets = "Other", nil, nil
             if obj.Event == "DefeatEnemy" then
                 cat, target = "MobKilled", "Bandit"
+            elseif obj.Event == "DefeatBoss" and obj.Target ~= nil and ROWS[tostring(obj.Target)] then
+                cat, target = "MobKilled", tostring(obj.Target)
             elseif obj.Event == "DefeatBoss" then
-                cat, target = "MobKilled", RX.questsPickDamageTarget()
+                local ab = RX["questsAnyBoss"]
+                local main, blist = nil, nil
+                if ab then main, blist = ab() end
+                cat, target, gtargets = "MobKilled", main or RX.questsPickDamageTarget(), blist
             elseif obj.Stat == "Gold" then
                 cat = "Damage"
             elseif obj.Type == "PlayTime" then
@@ -7790,6 +7795,7 @@ function RX.questsGuildTasks()
             end
             out[#out + 1] = {
                 sys = "guild", id = tostring(q.Id), index = i, cat = cat, target = target,
+                targets = gtargets,
                 goal = tonumber(def.Goal) or 1, progress = tonumber(q.Progress) or 0,
                 claimed = q.Claimed == true, desc = tostring(def.Description or q.Id),
             }
@@ -7806,6 +7812,22 @@ RX["questsPickAnyMob"] = function()
         if ROWS[nm] then return nm end
     end
     return "Bandit"
+end
+
+-- "Defeat any boss": the 3 weakest bosses this server has (BASE_BOSSES is ordered by level),
+-- farmed together so the farm moves to the next one while the others respawn.
+RX["questsAnyBoss"] = function()
+    local list = {}
+    for _, b in ipairs(BASE_BOSSES) do
+        local nm = b[1]
+        if ROWS[nm] and #list < 3 then list[#list + 1] = nm end
+    end
+    if #list == 0 then
+        for _, b in ipairs(BOSSES or {}) do
+            if ROWS[b.name] and #list < 3 then list[#list + 1] = b.name end
+        end
+    end
+    return list[1], list
 end
 
 -- Which mob to farm for a dropped item: normal mobs from ReplicatedStorage.MobTemplates (their
@@ -7909,8 +7931,14 @@ RX["questsPathTasks"] = function()
                     local obj = type(def.Objective) == "table" and def.Objective or {}
                     local cat, target = "Manual", nil
                     local ev, tg = obj.Event, obj.Target
+                    local targets = nil
                     if obj.Type == "Event" and (ev == "DefeatEnemy" or ev == "DefeatBoss") then
-                        if tg == nil then
+                        if tg == nil and ev == "DefeatBoss" then
+                            -- "Defeat any boss": a normal mob does not count (it farmed Desert
+                            -- Statues for this before)
+                            local main, list = RX["questsAnyBoss"]()
+                            if main then cat, target, targets = "MobKilled", main, list end
+                        elseif tg == nil then
                             cat, target = "MobKilled", RX["questsPickAnyMob"]()
                         elseif ROWS[tostring(tg)] then
                             cat, target = "MobKilled", tostring(tg)
@@ -7932,6 +7960,7 @@ RX["questsPathTasks"] = function()
                     out[#out + 1] = {
                         sys = "path", id = p.id, path = p.mod, label = p.label, short = p.short,
                         qid = tostring(qid), index = idx, total = total, cat = cat, target = target,
+                        targets = targets,
                         goal = tonumber(def.Goal) or 1, progress = tonumber(d.Progress) or 0,
                         claimed = false, desc = tostring(def.Description or def.Name or qid),
                     }
@@ -8137,7 +8166,7 @@ function RX.questsRestoreCombat()
     S.weapon.next = 0
 end
 
-function RX.questsStartFarm(target, now)
+function RX.questsStartFarm(target, now, targets)
     local Q = S.quests
     if RX.castBusy() then return false end
     if not ROWS[target] then return false end
@@ -8146,6 +8175,17 @@ function RX.questsStartFarm(target, now)
     S.collect.pending = nil
     RX.questsEnsureCombat()
     S.selected = { [target] = true }
+    Q.farmTargets = false
+    if type(targets) == "table" and #targets > 1 then
+        local set = {}
+        for _, nm in ipairs(targets) do
+            if ROWS[nm] then
+                S.selected[nm] = true
+                set[#set + 1] = nm
+            end
+        end
+        Q.farmTargets = set
+    end
     S.selectedTarget = target
     S.bounty.autoSet = false
     S.tried = {}
@@ -8341,9 +8381,11 @@ function RX.questsDecide(now)
         Q.task = found
         if Q.task and (Q.task.claimed or not usable(Q.task)) then Q.task = nil end
     end
-    -- 1) claim finished quests
+    -- 1) claim finished quests (also the ones not selected: a finished quest only needs the
+    -- claim, leaving it unclaimed only loses the reward)
     for _, t in ipairs(tasks) do
-        if usable(t) and not t.claimed and (tonumber(t.progress) or 0) >= (tonumber(t.goal) or 1) then
+        local locked = t.sys == "bp" and t.track == "Premium" and not Q.bpPremium
+        if not locked and not t.claimed and (tonumber(t.progress) or 0) >= (tonumber(t.goal) or 1) then
             if RX.questsClaim(t) then
                 Q.claimed = (tonumber(Q.claimed) or 0) + 1
                 Q.done = (tonumber(Q.done) or 0) + 1
@@ -8397,7 +8439,7 @@ function RX.questsDecide(now)
         elseif cur.cat == "MobKilled" then
             local target = tostring(cur.target or "")
             if ROWS[target] then
-                if Q.mode ~= "farm" or Q.farmTarget ~= target then RX.questsStartFarm(target, now) end
+                if Q.mode ~= "farm" or Q.farmTarget ~= target then RX.questsStartFarm(target, now, cur.targets) end
             else
                 Q.task = nil
                 cur = nil
@@ -8496,8 +8538,9 @@ function RX.questsDecide(now)
             Q.task = nil
         end
     elseif pick.cat == "MobKilled" then
-        RX.questsStartFarm(tostring(pick.target), now)
-        Q.message = "farming " .. tostring(pick.target)
+        RX.questsStartFarm(tostring(pick.target), now, pick.targets)
+        Q.message = "farming " .. (type(pick.targets) == "table" and #pick.targets > 1
+            and table.concat(pick.targets, " / ") or tostring(pick.target))
     elseif pick.cat == "Fish" then
         if not RX["questsStartFish"](now) then Q.task = nil end
     else
@@ -8819,6 +8862,7 @@ function RX.questsAutoTick()
         if Q.task and not Q.task.claimed and (tonumber(Q.task.progress) or 0) < (tonumber(Q.task.goal) or 1) then
             if not S.selected[Q.farmTarget] then
                 S.selected = { [Q.farmTarget] = true }
+                for _, nm in ipairs(Q.farmTargets or {}) do S.selected[nm] = true end
                 S.selectedTarget = Q.farmTarget
             end
             setRunning(true)
