@@ -1703,6 +1703,15 @@ function Library:GetIcon(IconName: string): Icon?
 
     local Success, Icon = pcall(Icons.GetAsset, IconName)
     if Success and Icon then
+        -- Executors with getcustomasset get a font glyph (FontFace + Text = icon name). When the
+        -- font lacks that ligature the raw name is drawn ("house" next to "Home" on mobile), so
+        -- use the sprite whenever the icon has one.
+        if typeof(Icon) == "table" and Icon.Url and Icon.FontFace then
+            local Img = table.clone(Icon)
+            Img.FontFace = nil
+            Img.Text = nil
+            return Img
+        end
         return Icon
     end
 
@@ -18097,11 +18106,51 @@ function Library:GetAdaptiveScale()
     return math.clamp(scale, 0.6, 1.5)
 end
 
+-- Mobile: the window keeps its desktop size in layout units, so at 50% it covered half the
+-- screen. Resize it to fill the screen at the current scale (the layout gets more room, the
+-- text stays at the chosen scale) and centre it.
+function Library:FitMobileWindow()
+    if not Library.IsMobile or Library.Unloaded then
+        return
+    end
+    local W = Library.Window
+    local Frame = W and W.MainFrame
+    local Gui = Library.ScreenGui
+    if not (Frame and Frame.Parent and Gui) then
+        return
+    end
+    local Screen = Gui.AbsoluteSize
+    if Screen.X < 50 or Screen.Y < 50 then
+        local Cam = workspace.CurrentCamera
+        Screen = Cam and Cam.ViewportSize or Screen
+    end
+    local Scale = math.max(tonumber(Library.DPIScale) or 1, 0.1)
+    local Width = math.floor(Screen.X * 0.94 / Scale)
+    local Height = math.floor(Screen.Y * 0.86 / Scale)
+    if Width < 320 then Width = 320 end
+    if Height < 200 then Height = 200 end
+    Frame.Size = UDim2.fromOffset(Width, Height)
+    Frame.Position = UDim2.fromOffset(
+        math.floor((Screen.X - Width * Scale) / 2),
+        math.floor((Screen.Y - Height * Scale) / 2)
+    )
+    for _, Tab in Library.Tabs do
+        if typeof(Tab) == "table" and typeof(Tab.Resize) == "function" then
+            pcall(Tab.Resize, Tab, true)
+        end
+    end
+end
+
 function Library:RefreshScale()
     local adaptive = if Library.AdaptiveSize then Library:GetAdaptiveScale() else 1
     Library.AdaptiveScale = adaptive
     local percent = math.clamp((Library.UserScale / 100) * adaptive * 100, 50, 300)
     Library:SetDPIScale(percent)
+    if Library.IsMobile then
+        task.defer(function()
+            pcall(Library.FitMobileWindow, Library)
+        end)
+    end
 end
 
 function Library:SetAdaptiveSize(Enabled)
@@ -20933,6 +20982,11 @@ function Library:CreateWindow(WindowInfo)
     local W = FrutuosoOriginalCreateWindow(self, WindowInfo)
     if W then
         FrutuosoDecorateWindow(W)
+        if Library.IsMobile then
+            task.defer(function()
+                pcall(Library.FitMobileWindow, Library)
+            end)
+        end
     end
     return W
 end
