@@ -276,7 +276,8 @@ local S = {
         stopPending = false, startPending = false, castWait = false,
         selected = nil, labelByKey = nil, keyByLabel = nil, dropdownLabels = {},
         dropdownSilent = false, dropdownSig = "", dropdownValueSig = "",
-        fetching = false, fetchReady = false, farmTargets = false,
+        fetching = false, fetchReady = false, farmTargets = false, bountyByQuest = false,
+        raceHome = false, rollNext = 0, rolls = 0,
     },
     -- collectibles (map items, E prompt)
     collect = {
@@ -7789,7 +7790,7 @@ function RX.questsGuildTasks()
                 if ab then main, blist = ab() end
                 cat, target, gtargets = "MobKilled", main or RX.questsPickDamageTarget(), blist
             elseif obj.Stat == "Gold" then
-                cat = "Damage"
+                cat = "Gold"
             elseif obj.Type == "PlayTime" then
                 cat = "PlayTime"
             end
@@ -7877,6 +7878,7 @@ end
 RX["questsStartFish"] = function(now)
     local Q = S.quests
     if RX.castBusy() then return false end
+    RX["questsStopBounty"]()
     RX.questsCombatOff()
     Q.collectKey = nil
     S.collect.pending = nil
@@ -7900,6 +7902,80 @@ RX["questsStartFish"] = function(now)
     return true
 end
 
+-- "Earn X Gold" quests: Auto Bounties does the work (each bounty pays 500-6000 gold on top
+-- of the kills). The quest engine turns it on while such a quest is active and off after.
+RX["questsStopBounty"] = function()
+    local Q = S.quests
+    if not Q.bountyByQuest then return end
+    Q.bountyByQuest = false
+    setBountyAuto(false)
+    pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(false) end end)
+end
+RX["questsStartBounty"] = function(now)
+    local Q = S.quests
+    if RX.castBusy() then return false end
+    RX["questsStopFish"]()
+    Q.collectKey = nil
+    S.collect.pending = nil
+    RX.questsEnsureCombat()
+    if not S.bounty.auto then
+        S.selected = {}
+        S.selectedTarget = nil
+        setBountyAuto(true)
+        pcall(function() if ui.bountyToggle then ui.bountyToggle:SetValue(true) end end)
+    end
+    Q.bountyByQuest = true
+    Q.mode = "bounty"
+    Q.farmTarget = nil
+    Q.farmTargets = false
+    Q.taskSince = now
+    Q.message = "bounties (gold / xp)"
+    return true
+end
+
+-- "Roll a race" quests (Gambler Path): a roll costs 1 Essence of Rebirth. Tested: the roll only
+-- discovers the race, the equipped one stays. As a safeguard the race the player had is
+-- remembered and put back with RequestRaceChange if it ever changes.
+RX["questsRaceNow"] = function()
+    return tostring(statValue("Race") or "")
+end
+RX["questsRestoreRace"] = function()
+    local Q = S.quests
+    local home = Q.raceHome
+    if not home then return true end
+    if RX["questsRaceNow"]() == home then
+        Q.raceHome = false
+        return true
+    end
+    local ok, res, code = pcall(function() return Remotes.RequestRaceChange:InvokeServer(home) end)
+    if ok and (res == true or code == "AlreadyEquipped" or res == "AlreadyEquipped") then
+        Q.raceHome = false
+        Q.message = "race back to " .. home
+        return true
+    end
+    Q.message = "race restore failed: " .. tostring(code or res)
+    return false
+end
+RX["questsRollRace"] = function(now)
+    local Q = S.quests
+    if now < (Q.rollNext or 0) then return true end
+    Q.rollNext = now + 2.5
+    if invCount("Essence of Rebirth") <= 0 then
+        Q.message = "roll race: no Essence of Rebirth"
+        return false
+    end
+    if not Q.raceHome then Q.raceHome = RX["questsRaceNow"]() end
+    local ok, res = pcall(function() return Remotes.RollRandomRace:InvokeServer() end)
+    if ok and res then
+        Q.rolls = (tonumber(Q.rolls) or 0) + 1
+        Q.message = "rolled " .. tostring(res) .. " (keeps " .. tostring(Q.raceHome) .. ")"
+        Q.forceFetch = true
+        return true
+    end
+    Q.message = "roll race failed"
+    return false
+end
+
 -- Sequential quest lines (Ghoul Path / Gambler Path): one quest at a time. Request<Id>() returns
 -- { Ids, Index, Progress, Total }; RequestClaim<Id>(questId) claims and moves to the next one.
 -- Each line is one fixed task in the list (sys "path", id ghoul/gambler) so the selection sticks
@@ -7910,6 +7986,7 @@ RX["questsPathTasks"] = function()
     local out = {}
     local lines = Modules:FindFirstChild("QuestLines")
     for _, p in ipairs({
+        { id = "hero", mod = "HeroPath", label = "Hero Path", short = "Hr" },
         { id = "ghoul", mod = "GhoulPath", label = "Ghoul Path", short = "Gh" },
         { id = "gambler", mod = "GamblerPath", label = "Gambler Path", short = "Gb" },
     }) do
@@ -7952,8 +8029,12 @@ RX["questsPathTasks"] = function()
                         if mob then cat, target = "MobKilled", mob end
                     elseif obj.Type == "Event" and ev == "Fish" then
                         cat = "Fish"
+                    elseif obj.Type == "Event" and ev == "RollRace" then
+                        cat = "RollRace"
                     elseif obj.Type == "StatGain" and obj.Stat == "Gold" then
-                        cat = "Damage"
+                        cat = "Gold" -- earned gold: bounties pay it (mob kills barely do)
+                    elseif obj.Type == "StatReach" and obj.Stat == "Level" then
+                        cat = "Level" -- reach a level: bounties give the most XP too
                     elseif obj.Type == "PlayTime" then
                         cat = "PlayTime"
                     end
@@ -8171,6 +8252,7 @@ function RX.questsStartFarm(target, now, targets)
     if RX.castBusy() then return false end
     if not ROWS[target] then return false end
     RX["questsStopFish"]()
+    RX["questsStopBounty"]()
     Q.collectKey = nil
     S.collect.pending = nil
     RX.questsEnsureCombat()
@@ -8218,6 +8300,7 @@ function RX.questsStartCollect(t, now)
     local key = tostring(t.target or "")
     if not RX.collectCfg.items[key] then return false end
     RX["questsStopFish"]()
+    RX["questsStopBounty"]()
     RX.questsCombatOff()
     Q.mode = "collect"
     Q.collectKey = key
@@ -8262,6 +8345,7 @@ function RX.questsStopActions()
     local Q = S.quests
     if RX.castBusy() then return end
     RX["questsStopFish"]()
+    RX["questsStopBounty"]()
     RX.questsCombatOff()
     if S.running then
         setRunning(false)
@@ -8422,6 +8506,21 @@ function RX.questsDecide(now)
             end
         end
     end
+    -- 2b) race rolls are instant (no travel): do them right away, then put the race back
+    local rollLeft = false
+    for _, t in ipairs(tasks) do
+        if usable(t) and not t.claimed and t.cat == "RollRace"
+            and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1) then
+            if RX["questsRollRace"](now) then
+                rollLeft = true
+            end
+            break
+        end
+    end
+    if not rollLeft and Q.raceHome and now >= (Q.rollNext or 0) then
+        Q.rollNext = now + 3
+        RX["questsRestoreRace"]()
+    end
     -- 3) keep the current task action if still valid
     local cur = Q.task
     if cur and (cur.claimed or not usable(cur) or (tonumber(cur.progress) or 0) >= (tonumber(cur.goal) or 1)) then
@@ -8450,6 +8549,8 @@ function RX.questsDecide(now)
             if Q.mode ~= "farm" or Q.farmTarget ~= target then RX.questsStartFarm(target, now) end
         elseif cur.cat == "Fish" then
             if Q.mode ~= "fish" or not S.fish.auto then RX["questsStartFish"](now) end
+        elseif cur.cat == "Gold" or cur.cat == "Level" then
+            if Q.mode ~= "bounty" or not S.bounty.auto then RX["questsStartBounty"](now) end
         else
             Q.task = nil
             cur = nil
@@ -8490,6 +8591,14 @@ function RX.questsDecide(now)
         for _, t in ipairs(tasks) do
             if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
                 and (t.cat == "Damage" or t.cat == "SkillUsed") then
+                pick = t; break
+            end
+        end
+    end
+    if not pick then
+        for _, t in ipairs(tasks) do
+            if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+                and (t.cat == "Gold" or t.cat == "Level") then
                 pick = t; break
             end
         end
@@ -8543,6 +8652,8 @@ function RX.questsDecide(now)
             and table.concat(pick.targets, " / ") or tostring(pick.target))
     elseif pick.cat == "Fish" then
         if not RX["questsStartFish"](now) then Q.task = nil end
+    elseif pick.cat == "Gold" or pick.cat == "Level" then
+        if not RX["questsStartBounty"](now) then Q.task = nil end
     else
         local nm = RX.questsPickDamageTarget()
         RX.questsStartFarm(nm, now)
@@ -8739,6 +8850,8 @@ function RX.setQuestsAuto(v)
         Q.message = ""
         Q.farmTarget = nil
         RX["questsStopFish"]()
+        RX["questsStopBounty"]()
+        pcall(RX["questsRestoreRace"])
         S.collect.pending = nil
         S.collect.phase = "idle"
         S.collect.nodes = 0
