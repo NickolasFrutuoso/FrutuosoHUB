@@ -16735,34 +16735,15 @@ function Library:CreateWindow(WindowInfo)
         task.spawn(Library.Toggle)
     end
 
+    --// Mobile: the floating logo circle opens/closes the window (and is draggable), so the
+    --// old "Toggle" / "Lock" text buttons were removed. The circle is always shown on mobile,
+    --// otherwise a phone would have no way to reopen a closed window.
     if Library.IsMobile then
-        local ToggleButton = Library:AddDraggableButton("Toggle", function()
-            Library:Toggle()
-        end, true)
-
-        local LockButton = Library:AddDraggableButton("Lock", function(self)
-            Library.CantDragForced = not Library.CantDragForced
-            self:SetText(Library.CantDragForced and "Unlock" or "Lock")
-        end, true)
-
-        if WindowInfo.MobileButtonsSide == "Right" then
-            ToggleButton.Button.AnchorPoint = Vector2.new(1, 0)
-            ToggleButton.Button.Position = UDim2.new(1, -6, 0, 6)
-
-            LockButton.Button.AnchorPoint = Vector2.new(1, 0)
-            LockButton.Button.Position = UDim2.new(1, -(ToggleButton.Button.Size.X.Offset + 12), 0, 6)
-        else
-            ToggleButton.Button.AnchorPoint = Vector2.new(0, 0)
-            ToggleButton.Button.Position = UDim2.fromOffset(6, 6)
-
-            LockButton.Button.AnchorPoint = Vector2.new(0, 0)
-            LockButton.Button.Position = UDim2.fromOffset(ToggleButton.Button.Size.X.Offset + 12, 6)
-        end
-
-        if WindowInfo.ShowMobileButtons == false then
-            ToggleButton.Button.Visible = false
-            LockButton.Button.Visible = false
-        end
+        task.defer(function()
+            if not Library.Unloaded then
+                pcall(function() Library:SetToggleButtonVisible(true) end)
+            end
+        end)
     end
 
     --// Execution \\--
@@ -18094,6 +18075,11 @@ Library.AdaptiveBaseSize = Vector2.new(
 )
 
 function Library:GetAdaptiveScale()
+    -- Mobile: the window is already sized to the screen (and has its own 0.8 base scale);
+    -- the adaptive factor shrank it further to the 60% floor by default, too small to use
+    if Library.IsMobile then
+        return 1
+    end
     local cam = workspace.CurrentCamera
     local base = Library.AdaptiveBaseSize
     if not cam or not base or base.X <= 0 or base.Y <= 0 then
@@ -18601,6 +18587,8 @@ local function FrutuosoBuildToggleCircle()
 end
 
 function Library:SetToggleButtonVisible(Visible)
+    -- on mobile the circle is the only way to reopen the window: never hide it there
+    if Library.IsMobile then Visible = true end
     Library._ToggleButtonVisible = Visible == true
 
     if Library._ToggleButtonVisible and not Library.ToggleButton and Library.ScreenGui and Library.ScreenGui.Parent then
