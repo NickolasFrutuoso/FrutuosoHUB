@@ -8741,6 +8741,12 @@ do
     function Funcs:AddSlider(Idx, Info)
         if self.Destroyed then return nil end
 
+        -- Mobile: every script's "UI Scale" slider starts at 50% (same as Library.UserScale)
+        if Idx == "UIScale" and Library.IsMobile and typeof(Info) == "table"
+            and (Info.Default == nil or Info.Default == 100) then
+            Info.Default = 50
+        end
+
         Info = Library:Validate(Info, Templates.Slider)
 
         local Groupbox = self
@@ -18067,7 +18073,8 @@ end
 -- Adaptive scale / User scale
 --=====================================================================
 Library.AdaptiveSize = false
-Library.UserScale = 100
+-- Mobile starts at 50% UI scale (with Adaptive Size on the screen factor is 100% there)
+Library.UserScale = if Library.IsMobile then 50 else 100
 Library.AdaptiveScale = 1
 Library.AdaptiveBaseSize = Vector2.new(
     (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X) or 1920,
