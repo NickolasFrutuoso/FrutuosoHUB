@@ -160,9 +160,12 @@ local S = {
     kiteRange = 5,
     lowHpPct = 35,        -- below this HP % the character backs away from the pack
     arrows = {},          -- enemy projectiles in flight (Fx "arrow")
+    lines = {},           -- line telegraphs (Fx "warnLine": Grave Warden beams...)
     runLog = {},          -- last run results (victory / cashout / death / abandon)
     tierBad = {},         -- "dungeon_diff" -> os.clock() until it is skipped by Auto Difficulty
-    lastResult = nil, arrowDodges = 0, lowHpCount = 0,
+    lastResult = nil, arrowDodges = 0, lowHpCount = 0, lineDodges = 0,
+    cleanStreak = {},     -- "dungeon_diff" -> wins in a row without a low-HP moment
+    runLowHp = false, diffWhy = "",
     dungeon = "desert",
     difficulty = "easy",
     -- Rewards
@@ -204,6 +207,7 @@ local S = {
     smartAt = 0, smartBag = -1, smartCheck = 0, smartSold = 0, tomesRead = 0, tomesSold = 0, abilAt = 0,
     -- Player
     antiAfk = true,
+    afkOrig = false, afkNote = "—", afkAt = 0, afkClickAt = 0,
     autoStats = false,
     statName = "SpellPower",
     -- status
@@ -1099,6 +1103,14 @@ RX.hookEvents = function()
                         st = tonumber(data.st) or RX.serverNow(), at = os.clock(),
                     }
                 end
+            elseif action == "warnLine" then
+                S.lines[#S.lines + 1] = {
+                    x0 = tonumber(data.x0) or 0, z0 = tonumber(data.z0) or 0,
+                    x1 = tonumber(data.x1) or 0, z1 = tonumber(data.z1) or 0,
+                    w = tonumber(data.w) or 1.2, m = tonumber(data.margin) or 0.3,
+                    t = tonumber(data.t) or 1, at = os.clock(),
+                }
+                if #S.lines > 16 then table.remove(S.lines, 1) end
             elseif action == "arrowEnd" then
                 S.arrows[tostring(data.id or "")] = nil
             elseif action == "warn" or action == "cavein" then
@@ -1203,6 +1215,53 @@ RX.danger = function(x, z, list, now)
         local d = math.sqrt(wx * wx + wz * wz)
         if d < 0.05 then return S.dodgeX, S.dodgeZ, true end
         return wx / d, wz / d, true
+    end
+    -- line telegraphs (boss beams, often fanned 3 at a time): if I stand in a strip, try 8
+    -- directions and take the free one that ends inside the fewest strips
+    local active = {}
+    for i = #S.lines, 1, -1 do
+        local L = S.lines[i]
+        if now - L.at > L.t + 0.35 then
+            table.remove(S.lines, i)
+        else
+            local lx, lz = L.x1 - L.x0, L.z1 - L.z0
+            local len = math.sqrt(lx * lx + lz * lz)
+            if len > 0.05 then
+                active[#active + 1] = { x0 = L.x0, z0 = L.z0, ux = lx / len, uz = lz / len,
+                    len = len, half = L.w / 2 + L.m + 0.7 }
+            end
+        end
+    end
+    if #active > 0 then
+        local function inStrips(px, pz)
+            local n, worst = 0, 0
+            for _, L in ipairs(active) do
+                local rx, rz = px - L.x0, pz - L.z0
+                local along = rx * L.ux + rz * L.uz
+                local side = math.abs(rx * L.uz - rz * L.ux)
+                if along > -1 and along < L.len + 1 and side < L.half then
+                    n = n + 1
+                    worst = math.max(worst, L.half - side)
+                end
+            end
+            return n, worst
+        end
+        local n0 = inStrips(x, z)
+        if n0 > 0 then
+            local bx, bz, bn, bw = nil, nil, math.huge, math.huge
+            for k = 0, 7 do
+                local ang = k * math.pi / 4
+                local mx, mz = math.cos(ang), math.sin(ang)
+                if RX.probeFree(x, z, mx * 1.2, mz * 1.2) >= 0.5 then
+                    local n, w = inStrips(x + mx * 2, z + mz * 2)
+                    if n < bn or (n == bn and w < bw) then bx, bz, bn, bw = mx, mz, n, w end
+                end
+            end
+            if bx then
+                S.lineDodges = S.lineDodges + 1
+                return bx, bz, true
+            end
+        end
     end
     -- enemy arrows/bolts: step sideways when one will pass within reach in the next 0.7 s
     if next(S.arrows) then
@@ -1495,6 +1554,7 @@ RX.combatTick = function()
         end
         if cn > 0 then
             if S.phase ~= "low hp" then S.lowHpCount = S.lowHpCount + 1 end
+            S.runLowHp = true
             S.phase = "low hp"
             RX.moveAway(cx / cn, cz / cn, 0.16, true)
             if bd <= range - 0.3 and now >= S.nextAttack then
@@ -1826,26 +1886,55 @@ end
 
 -- Auto difficulty: highest tier whose level gate is met and whose Recommended Power
 -- (MomentumData.RECOMMENDED) the player reaches (15% more in Hardcore).
+-- Auto Difficulty. The game itself calls a player "ready" at 95% of the recommended Power
+-- (MomentumData.READY) and "under" below 80%. Normal mode uses READY, Hardcore asks 100%.
+-- After 3 clean wins in a row (no low-HP moment) on the chosen tier, the next tier is tried
+-- from 90% of its recommended Power; a death/abandon blocks a tier for 30 min.
 RX.bestTier = function()
     local sh, md = RX.module("Shared"), RX.module("MomentumData")
     if not (sh and sh.DUNGEONS and md and md.RECOMMENDED) then return nil end
     local level = tonumber(P:GetAttribute("Level")) or 1
     local power = tonumber(P:GetAttribute("Power")) or 0
-    -- a little margin over the game's recommended Power (more in Hardcore)
-    local need = S.hardcore and 1.25 or 1.1
-    local bd, bf
+    local ready = tonumber(md.READY) or 0.95
+    local need = S.hardcore and math.max(1, ready) or ready
+    local list = {}
     for _, id in ipairs(sh.DUNGEON_ORDER or {}) do
         local def = sh.DUNGEONS[id]
         for _, dn in ipairs(sh.DIFFICULTY_ORDER or { "easy", "medium", "hard" }) do
             local d = def and def.difficulties and def.difficulties[dn]
             local rec = tonumber(md.RECOMMENDED[id .. "_" .. dn])
-            local bad = (S.tierBad[id .. "_" .. dn] or 0) > os.clock()
-            if d and rec and level >= (tonumber(d.level) or 1) and power >= rec * need and not bad then
-                bd, bf = id, dn
+            if d and rec and rec > 0 and level >= (tonumber(d.level) or 1) then
+                list[#list + 1] = { id = id, dn = dn, rec = rec, key = id .. "_" .. dn }
             end
         end
     end
-    return bd, bf
+    local now = os.clock()
+    local best, bestI = nil, 0
+    for i, t in ipairs(list) do
+        if power >= t.rec * need and (S.tierBad[t.key] or 0) <= now then best, bestI = t, i end
+    end
+    local why = ""
+    if best then
+        why = "Power " .. math.floor(power / best.rec * 100 + 0.5) .. "%"
+        -- earned a try on the next tier
+        local nextT = list[bestI + 1]
+        if nextT and (S.cleanStreak[best.key] or 0) >= 3 and (S.tierBad[nextT.key] or 0) <= now
+            and power >= nextT.rec * 0.9 then
+            best = nextT
+            why = "trying · Power " .. math.floor(power / nextT.rec * 100 + 0.5) .. "% · 3 clean wins"
+        end
+    end
+    -- blocked tiers (death/abandon) for the status line
+    local blocked = {}
+    for key, untilT in pairs(S.tierBad) do
+        if untilT > now then
+            blocked[#blocked + 1] = key:gsub("_", " ") .. " " .. math.ceil((untilT - now) / 60) .. "m"
+        end
+    end
+    if #blocked > 0 then why = why .. " · blocked: " .. table.concat(blocked, ", ") end
+    S.diffWhy = why
+    if not best then return nil end
+    return best.id, best.dn
 end
 
 RX.hubTick = function()
@@ -2060,6 +2149,12 @@ RX.trackResult = function()
     table.insert(S.runLog, 1, { res = tostring(res), tier = tier, room = S.roomIndex, of = S.roomCount })
     while #S.runLog > 10 do table.remove(S.runLog) end
     local r = tostring(res):lower()
+    if (r == "victory" or r == "cashout") and not S.runLowHp then
+        S.cleanStreak[tier] = (S.cleanStreak[tier] or 0) + 1
+    else
+        S.cleanStreak[tier] = 0
+    end
+    S.runLowHp = false
     if r == "death" or r == "dead" or r == "died" or r == "abandon" then
         local fails = 0
         for i = 1, math.min(5, #S.runLog) do
@@ -2149,7 +2244,8 @@ RX.runTick = function()
             S._applying = false
             RX.savePrefs()
         end
-        S.diffNote = bd and (tostring(bd) .. " " .. tostring(bf)) or "—"
+        S.diffNote = bd and (tostring(bd) .. " " .. tostring(bf)
+            .. (S.diffWhy ~= "" and (" (" .. S.diffWhy .. ")") or "")) or "—"
     end
     local leader = party.leader == P.UserId
     if not leader then
@@ -2879,6 +2975,58 @@ RX.spendStats = function()
 end
 
 --// ===================== ANTI AFK =====================
+-- The game has its own AFK timer (QoLClient): after 1110 s without real mouse/keyboard input
+-- the client sends QoL "afk" and the server moves the player to another server. Its limits
+-- live in a local table {warn = 960, move = 1020, hop = 1110}; with Anti AFK on they are
+-- pushed out of reach (restored when Anti AFK is turned off or the script unloads).
+RX.afkGuard = function()
+    local now = os.clock()
+    if S.antiAfk and S.alive and now - S.afkClickAt > 240 then
+        -- Roblox's own 20 min idle kick
+        S.afkClickAt = now
+        pcall(function()
+            local VU = game:GetService("VirtualUser")
+            VU:CaptureController()
+            VU:ClickButton2(Vector2.new(0, 0))
+        end)
+    end
+    local fgc = getgenv().filtergc
+    if type(fgc) ~= "function" then
+        S.afkNote = "only Roblox idle (no filtergc)"
+        return
+    end
+    -- there can be more than one copy (old client scripts after a rejoin): patch all of them
+    local ok, res = pcall(fgc, "table", { Keys = { "hop", "warn", "move" } }, false)
+    if not ok or type(res) ~= "table" then
+        S.afkNote = "game timer not found"
+        return
+    end
+    local orig = S.afkOrig or setmetatable({}, { __mode = "k" })
+    S.afkOrig = orig
+    local n = 0
+    for _, t in ipairs(res) do
+        local hop, warn, move = rawget(t, "hop"), rawget(t, "warn"), rawget(t, "move")
+        if type(hop) == "number" and type(warn) == "number" and type(move) == "number" and hop > 0 then
+            if S.antiAfk and S.alive then
+                if hop < 1e8 then
+                    orig[t] = { warn, move, hop } -- array: must not match the key filter itself
+                    t.warn, t.move, t.hop = 1e9, 1e9, 1e9
+                end
+                n = n + 1
+            elseif hop >= 1e8 then
+                local o = orig[t] or { 960, 1020, 1110 }
+                t.warn, t.move, t.hop = o[1], o[2], o[3]
+                orig[t] = nil
+            end
+        end
+    end
+    if S.antiAfk and S.alive then
+        S.afkNote = n > 0 and "server hop blocked" or "game timer not found"
+    else
+        S.afkNote = "off"
+    end
+end
+
 RX.antiAfkInit = function()
     pcall(function()
         local VU = game:GetService("VirtualUser")
@@ -3498,6 +3646,7 @@ ui.antiAfkToggle = PlayerBox:AddToggle("AntiAfk", {
     Callback = function(v)
         if S._applying then return end
         S.antiAfk = v == true
+        pcall(RX.afkGuard)
         RX.savePrefs()
     end,
 })
@@ -3530,6 +3679,7 @@ ui.statDropdown = PlayerBox:AddDropdown("Stat", {
 })
 local PlayerStatus = UI:StatusBox(PlayerTab, "Right", "Status", "activity")
 ui.pStat = UI.Row(PlayerStatus, { Label = "Stats", Value = "—" })
+ui.pAfk = UI.Row(PlayerStatus, { Label = "Anti AFK", Value = "—" })
 ui.pStatNote = UI.Row(PlayerStatus, { Label = "Note", Value = "—",
     Last = true })
 
@@ -3731,8 +3881,8 @@ RX.refreshLabels = function()
     if ui.fRuns then ui.fRuns:SetValue(tostring(S.runsDone)) end
     if ui.fLastRuns then
         local txt = RX.runLogText()
-        if S.arrowDodges > 0 or S.lowHpCount > 0 then
-            txt = txt .. " · dodged " .. S.arrowDodges .. " · low hp " .. S.lowHpCount
+        if S.arrowDodges > 0 or S.lowHpCount > 0 or S.lineDodges > 0 then
+            txt = txt .. " · dodged " .. (S.arrowDodges + S.lineDodges) .. " · low hp " .. S.lowHpCount
         end
         ui.fLastRuns:SetValue(txt)
     end
@@ -3765,6 +3915,7 @@ RX.refreshLabels = function()
             or 0))
     end
     if ui.pStatNote then ui.pStatNote:SetValue(tostring(S.statNote)) end
+    if ui.pAfk then ui.pAfk:SetValue(S.antiAfk and tostring(S.afkNote) or "off") end
 end
 
 --// ===================== HEADLESS CONTROL =====================
@@ -3783,6 +3934,7 @@ getgenv().__FrutuosoLootPixelControl = control
 local function unload()
     if not S.alive then return true end
     S.alive = false
+    pcall(RX.afkGuard) -- puts the game's AFK limits back
     pcall(RX.stopMove)
     pcall(function()
         for _, c in ipairs(S.conns or {}) do
@@ -4079,6 +4231,11 @@ task.spawn(function()
             S.shopAt = now
             local okS, errS = pcall(RX.shopTick)
             if not okS then S.loopErr = "shop: " .. tostring(errS) end
+        end
+        if now - S.afkAt > 20 then
+            S.afkAt = now
+            local okF, errF = pcall(RX.afkGuard)
+            if not okF then S.loopErr = "afk: " .. tostring(errF) end
         end
         if S.autoMidwinter and now - S.mwAt > 120 then
             S.mwAt = now
