@@ -158,6 +158,11 @@ local S = {
     hcAt = 0,
     hcNote = "—",
     kiteRange = 5,
+    lowHpPct = 35,        -- below this HP % the character backs away from the pack
+    arrows = {},          -- enemy projectiles in flight (Fx "arrow")
+    runLog = {},          -- last run results (victory / cashout / death / abandon)
+    tierBad = {},         -- "dungeon_diff" -> os.clock() until it is skipped by Auto Difficulty
+    lastResult = nil, arrowDodges = 0, lowHpCount = 0,
     dungeon = "desert",
     difficulty = "easy",
     -- Rewards
@@ -275,7 +280,7 @@ local S = {
 local PREF_KEYS = {
     "autoRun", "autoCombat", "autoSkills", "autoFinisher", "autoAdvance",
     "autoDodge", "autoLoot", "autoBoon", "autoTraps", "autoSell",
-    "sellRarities", "sellWhenFull", "hardcore", "hcChoice", "kiteRange",
+    "sellRarities", "sellWhenFull", "hardcore", "hcChoice", "kiteRange", "lowHpPct",
     "dungeon", "difficulty", "autoDaily", "autoEquip", "antiAfk", "autoStats",
     "autoVault", "autoCampfire", "autoStay", "autoBounty",
     "autoDiff", "autoForge", "autoMerchant", "keepGold",
@@ -1084,7 +1089,19 @@ RX.hookEvents = function()
                 local pid = tostring(data.id or "")
                 if S.drops[pid] then S.lootCount = S.lootCount + 1 end
                 S.drops[pid] = nil
-            elseif action == "warn" then
+            elseif action == "arrow" then
+                local aid = tostring(data.id or "")
+                if aid ~= "" then
+                    S.arrows[aid] = {
+                        x = tonumber(data.x) or 0, z = tonumber(data.z) or 0,
+                        dx = tonumber(data.dx) or 0, dz = tonumber(data.dz) or 0,
+                        speed = tonumber(data.speed) or 10, range = tonumber(data.range) or 12,
+                        st = tonumber(data.st) or RX.serverNow(), at = os.clock(),
+                    }
+                end
+            elseif action == "arrowEnd" then
+                S.arrows[tostring(data.id or "")] = nil
+            elseif action == "warn" or action == "cavein" then
                 S.warns[#S.warns + 1] = {
                     x = tonumber(data.x) or 0, z = tonumber(data.z) or 0,
                     r = tonumber(data.r) or 3, t = tonumber(data.t) or 1,
@@ -1186,6 +1203,33 @@ RX.danger = function(x, z, list, now)
         local d = math.sqrt(wx * wx + wz * wz)
         if d < 0.05 then return S.dodgeX, S.dodgeZ, true end
         return wx / d, wz / d, true
+    end
+    -- enemy arrows/bolts: step sideways when one will pass within reach in the next 0.7 s
+    if next(S.arrows) then
+        local srv = RX.serverNow()
+        for id, a in pairs(S.arrows) do
+            local t = srv - a.st
+            if t > a.range / math.max(a.speed, 1) + 0.3 or now - a.at > 6 then
+                S.arrows[id] = nil
+            else
+                local ax = a.x + a.dx * a.speed * t
+                local az = a.z + a.dz * a.speed * t
+                local rx, rz = x - ax, z - az
+                local along = rx * a.dx + rz * a.dz -- distance ahead of the arrow
+                local side = rx * a.dz - rz * a.dx  -- signed distance from its line
+                local left = a.range - a.speed * t
+                if along > -0.3 and along < math.min(left, a.speed * 0.7) + 0.6
+                    and math.abs(side) < 1.1 then
+                    local sgn = side >= 0 and 1 or -1
+                    local mx, mz = a.dz * sgn, -a.dx * sgn
+                    if RX.probeFree(x, z, mx * 1.2, mz * 1.2) < 0.5 then mx, mz = -mx, -mz end
+                    S.arrows[id] = nil
+                    S.arrowDodges = S.arrowDodges + 1
+                    S.dodgeEnd = now + 0.3
+                    return mx, mz, true
+                end
+            end
+        end
     end
     if now - (S.dodgeEnd or 0) < 0.22 then
         return nil, nil, false
@@ -1433,6 +1477,26 @@ RX.combatTick = function()
             if (tonumber(P:GetAttribute("DashCharges")) or 0) > 0 then
                 RX.dash()
             end
+            if bd <= range - 0.3 and now >= S.nextAttack then
+                S.nextAttack = now + cooldown * 1.06 + 0.03
+                RX.fire("Attack", (best.x - x) / math.max(bd, 0.001),
+                    (best.z - z) / math.max(bd, 0.001), x, z)
+            end
+            if S.autoSkills then RX.skillsCast(best, x, z, bd, now) end
+            return
+        end
+    end
+    -- low HP: back away from the pack (dash if possible) and keep shooting/casting
+    if S.autoCombat and S.maxHp > 0 and S.hp / S.maxHp * 100 < (tonumber(S.lowHpPct) or 0) then
+        local cx, cz, cn = 0, 0, 0
+        for _, e in ipairs(list) do
+            local d = math.sqrt((e.x - x) ^ 2 + (e.z - z) ^ 2)
+            if d < 7 then cx, cz, cn = cx + e.x, cz + e.z, cn + 1 end
+        end
+        if cn > 0 then
+            if S.phase ~= "low hp" then S.lowHpCount = S.lowHpCount + 1 end
+            S.phase = "low hp"
+            RX.moveAway(cx / cn, cz / cn, 0.16, true)
             if bd <= range - 0.3 and now >= S.nextAttack then
                 S.nextAttack = now + cooldown * 1.06 + 0.03
                 RX.fire("Attack", (best.x - x) / math.max(bd, 0.001),
@@ -1767,14 +1831,16 @@ RX.bestTier = function()
     if not (sh and sh.DUNGEONS and md and md.RECOMMENDED) then return nil end
     local level = tonumber(P:GetAttribute("Level")) or 1
     local power = tonumber(P:GetAttribute("Power")) or 0
-    local need = S.hardcore and 1.15 or 1
+    -- a little margin over the game's recommended Power (more in Hardcore)
+    local need = S.hardcore and 1.25 or 1.1
     local bd, bf
     for _, id in ipairs(sh.DUNGEON_ORDER or {}) do
         local def = sh.DUNGEONS[id]
         for _, dn in ipairs(sh.DIFFICULTY_ORDER or { "easy", "medium", "hard" }) do
             local d = def and def.difficulties and def.difficulties[dn]
             local rec = tonumber(md.RECOMMENDED[id .. "_" .. dn])
-            if d and rec and level >= (tonumber(d.level) or 1) and power >= rec * need then
+            local bad = (S.tierBad[id .. "_" .. dn] or 0) > os.clock()
+            if d and rec and level >= (tonumber(d.level) or 1) and power >= rec * need and not bad then
                 bd, bf = id, dn
             end
         end
@@ -1980,7 +2046,48 @@ RX.bountyTick = function()
 end
 
 --// ===================== AUTO RUN =====================
+-- LastRunResult: victory / cashout (Hardcore "take the loot") / death / abandon / recall.
+-- A death or abandon on a tier blocks it for Auto Difficulty for 30 min (one tier lower).
+RX.trackResult = function()
+    local res = P:GetAttribute("LastRunResult")
+    local rid = tostring(P:GetAttribute("LastRunGoldAt") or "") .. tostring(res)
+    if res == nil or rid == S.lastResult then return end
+    local first = S.lastResult == nil
+    S.lastResult = rid
+    if first then return end -- the result that was already there when the script loaded
+    local tier = tostring(P:GetAttribute("LastRunDungeon") or S.dungeon) .. "_"
+        .. tostring(P:GetAttribute("LastRunDifficulty") or S.difficulty)
+    table.insert(S.runLog, 1, { res = tostring(res), tier = tier, room = S.roomIndex, of = S.roomCount })
+    while #S.runLog > 10 do table.remove(S.runLog) end
+    local r = tostring(res):lower()
+    if r == "death" or r == "dead" or r == "died" or r == "abandon" then
+        local fails = 0
+        for i = 1, math.min(5, #S.runLog) do
+            local e = S.runLog[i]
+            local er = e.res:lower()
+            if e.tier == tier and er ~= "victory" and er ~= "cashout" and er ~= "recall" then
+                fails = fails + 1
+            end
+        end
+        if fails >= 1 and S.autoDiff then
+            S.tierBad[tier] = os.clock() + 1800
+        end
+    end
+end
+
+RX.runLogText = function()
+    local short = { victory = "V", cashout = "C", death = "D", dead = "D", died = "D",
+        abandon = "A", recall = "R" }
+    local parts = {}
+    for i = 1, math.min(8, #S.runLog) do
+        local r = S.runLog[i].res:lower()
+        parts[#parts + 1] = short[r] or r:sub(1, 3)
+    end
+    return #parts > 0 and table.concat(parts, " ") or "—"
+end
+
 RX.runTick = function()
+    pcall(RX.trackResult)
     if not S.autoRun then
         S.runNote = "off"
         return
@@ -3002,6 +3109,18 @@ ui.kiteSlider = CombatBox:AddSlider("KiteRange", {
         RX.savePrefs()
     end,
 })
+ui.lowHpSlider = CombatBox:AddSlider("LowHpRetreat", {
+    Text = "Back Away Below HP % (0 = off)",
+    Default = S.lowHpPct,
+    Min = 0,
+    Max = 80,
+    Rounding = 0,
+    Callback = function(v)
+        if S._applying then return end
+        S.lowHpPct = math.clamp(tonumber(v) or 0, 0, 80)
+        RX.savePrefs()
+    end,
+})
 ui.autoTrapsToggle = CombatBox:AddToggle("AutoTraps", {
     Text = "Avoid Traps",
     Default = S.autoTraps,
@@ -3029,6 +3148,7 @@ ui.fEnemies = UI.Row(FarmStatus, { Label = "Enemies", Value = "0" })
 ui.fTarget = UI.Row(FarmStatus, { Label = "Target", Value = "—" })
 ui.fRunNote = UI.Row(FarmStatus, { Label = "Run", Value = "off" })
 ui.fRuns = UI.Row(FarmStatus, { Label = "Runs", Value = "0" })
+ui.fLastRuns = UI.Row(FarmStatus, { Label = "Last runs", Value = "—" })
 ui.fRates = UI.Row(FarmStatus, { Label = "Per hour", Value = "—" })
 ui.fMessage = UI.Row(FarmStatus, { Label = "Message", Value = "—",
     Last = true })
@@ -3505,6 +3625,7 @@ RX.applyUI = function()
         if ui.sellFullToggle then
             ui.sellFullToggle:SetValue(S.sellWhenFull) end
         if ui.kiteSlider then ui.kiteSlider:SetValue(S.kiteRange) end
+        if ui.lowHpSlider then ui.lowHpSlider:SetValue(S.lowHpPct) end
         if ui.autoDailyToggle then ui.autoDailyToggle:SetValue(S.autoDaily) end
         if ui.autoVaultToggle then ui.autoVaultToggle:SetValue(S.autoVault) end
         if ui.autoCampfireToggle then ui.autoCampfireToggle:SetValue(S.autoCampfire) end
@@ -3608,6 +3729,13 @@ RX.refreshLabels = function()
     end
     if ui.rCodes then ui.rCodes:SetValue(tostring(S.codeNote)) end
     if ui.fRuns then ui.fRuns:SetValue(tostring(S.runsDone)) end
+    if ui.fLastRuns then
+        local txt = RX.runLogText()
+        if S.arrowDodges > 0 or S.lowHpCount > 0 then
+            txt = txt .. " · dodged " .. S.arrowDodges .. " · low hp " .. S.lowHpCount
+        end
+        ui.fLastRuns:SetValue(txt)
+    end
     if ui.fRates then
         local el = os.clock() - (S.sessionAt or os.clock())
         if el > 60 then
@@ -3750,6 +3878,9 @@ RX.statusTable = function()
         autoMidwinter = S.autoMidwinter,
         mwNote = S.mwNote,
         codeNote = S.codeNote,
+        runLog = S.runLog,
+        arrowDodges = S.arrowDodges,
+        lowHpCount = S.lowHpCount,
         smartLoot = S.smartLoot,
         smartNote = S.smartNote,
         autoTomes = S.autoTomes,
