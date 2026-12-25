@@ -177,7 +177,7 @@ local S = {
     -- Shop / events
     autoBoost = false,    -- activate boosts from the bag (bought or event rewards)
     buyBoost = false,     -- also buy boosts with gold (daily limit, above Keep Gold)
-    boostKeys = { gold = true, drop = true },
+    boostKeys = { gold = true, xp = true },
     autoBagRow = false,   -- buy bag rows with gold (above Keep Gold)
     autoMidwinter = true, -- open Midwinter calendar doors
     mwCatchup = true,     -- use catch-ups on missed doors
@@ -3131,7 +3131,7 @@ ui.buyBoostToggle = ui.shopBox:AddToggle("BuyBoost", {
 })
 ui.boostKeysDropdown = ui.shopBox:AddDropdown("BoostKeys", {
     Text = "Boosts",
-    Default = { "Gold", "Drop" },
+    Default = { "Gold", "XP" },
     Values = RX.BOOST_LABELS,
     Multi = true,
     Callback = function(v)
