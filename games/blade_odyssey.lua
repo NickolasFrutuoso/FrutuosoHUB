@@ -259,7 +259,7 @@ local S = {
     nextUI = 0,
     castSince = nil, invisSince = nil, visForce = false, respawnFixAt = 0,
     camWatch = { scriptSince = 0, subjectSince = 0, fixed = 0 },
-    castAnchored = nil, lastSafePos = nil,
+    castAnchored = nil, lastSafePos = nil, waterGuardAt = 0, waterSaves = 0, safeCheckAt = 0,
     -- bounties
     bounty = { auto = false, next = 0, data = nil, done = 0, set = {}, activeKey = nil,
         autoSet = false, prevSel = nil, prevTarget = nil, prevRunning = false, silent = false, lastMsg = "",
@@ -288,7 +288,9 @@ local S = {
     },
     -- traits
     trait = { auto = false, next = 0, target = "", keep = {}, data = nil, rolled = 0, message = "",
-        eqSig = "", silent = false, lastTp = 0 },
+        eqSig = "", silent = false, lastTp = 0,
+        routine = false, batch = 5, rerolling = false, routineMsg = "", routineNext = 0,
+        relicPaused = false, bountyWas = false },
     -- races
     race = { auto = false, next = 0, target = "", targets = {}, message = "", list = {} },
     -- fishing
@@ -303,6 +305,7 @@ local S = {
         mode = "", phase = "idle", message = "",
         opened = 0, bought = 0, progress = 0, required = 0, traces = 0,
         equippedByUs = nil, displaced = nil, snapshot = nil, silent = false,
+        tierById = {},
     },
     -- arena runs (Boss Rush / Dungeon Tower): the farm drives the fight inside the arena
     arena = { on = false, kind = "", snapshot = nil, lastRow = 0 },
@@ -1530,12 +1533,38 @@ local function farmStep()
 end
 
 local hbErr = { n = 0, last = 0, msg = "" }
+-- Water check: GROUND_RAY treats the water surface as ground, so a "Behind" spot next to the
+-- shore could put the character over the sea; when placement stopped (target dead / respawn
+-- wait) it dropped into the water and died. True when (x, z) is over Terrain water.
+RX["overWater"] = function(x, z, fromY, character)
+    local params = RX["waterRay"]
+    if not params then
+        params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = false
+        RX["waterRay"] = params
+    end
+    local exclude = {}
+    if character then exclude[#exclude + 1] = character end
+    for _, fn in ipairs({ "Mobs", "ClientMobs", "WorldBoss" }) do
+        local f = workspace:FindFirstChild(fn)
+        if f then exclude[#exclude + 1] = f end
+    end
+    params.FilterDescendantsInstances = exclude
+    local hit = workspace:Raycast(Vector3.new(x, fromY + 60, z), Vector3.new(0, -600, 0), params)
+    return hit ~= nil and hit.Material == Enum.Material.Water
+end
+
 local function heartbeatStep(dt)
     if not S.alive then return end
     -- Ground safety (arena modes): the farm keeps CanCollide=false in HumanoidStateType.Physics,
     -- so if placement stops (cast, dead target, knockback) the character falls through the
     -- 1-stud arena floor. Runs before castGuard and never touches the root during a cast.
-    if (S.arena.on or S.rush.auto or S.dungeon.auto) and RX["groundSafety"] then
+    -- Also in the normal farm: between kills (target dead, respawn wait, next target search)
+    -- placement stops while the character is still noclipped, it sank through the floor into
+    -- the sea under the island and died instantly (measured: 3 deaths in 75 s at Ancient Tree,
+    -- root Y 9.5 -> 4.1 -> dead).
+    if (S.arena.on or S.rush.auto or S.dungeon.auto or S.running) and RX["groundSafety"] then
         pcall(RX["groundSafety"])
     end
     -- While the game is casting a skill (e.g. Judgment Cut cutscene), never move the root or
@@ -1571,7 +1600,23 @@ local function heartbeatStep(dt)
     end
     if not S.running then return end
     local m, th, tr = S.targetModel, S.targetHum, S.targetRoot
-    if not (m and m.Parent and th and th.Parent and tr and tr.Parent) or isTargetDead(m, th) then return end
+    if not (m and m.Parent and th and th.Parent and tr and tr.Parent) or isTargetDead(m, th) then
+        -- no target to stand on (dead / respawning): if the character ended up swimming, put it
+        -- back on the last safe spot of this island instead of letting it drown
+        local now = os.clock()
+        if not S.arena.on and now - (S.waterGuardAt or 0) > 0.5 then
+            S.waterGuardAt = now
+            local _, hW, rW = body()
+            local safe = S.lastSafePos
+            if hW and rW and safe and hW:GetState() == Enum.HumanoidStateType.Swimming
+                and (rW.Position - safe).Magnitude < 400 then
+                releaseMotion()
+                simpleTeleport(safe + Vector3.new(0, 2, 0), safe)
+                S.waterSaves = (S.waterSaves or 0) + 1
+            end
+        end
+        return
+    end
     local ch, h, root = body()
     if not h or not root then return end
     ensureMotion(root)
@@ -1656,6 +1701,23 @@ local function heartbeatStep(dt)
         lookFlat = anchorPos
     end
 
+    -- 1b) never stand over water: try the other sides of the target, else stand on its own spot
+    local ow = RX and RX["overWater"]
+    if not inArena and ow and ow(flatPos.X, flatPos.Z, anchorPos.Y, ch) then
+        local found = false
+        for k = 1, 7 do
+            local ang = k * math.pi / 4
+            local p = base:PointToWorldSpace(Vector3.new(math.sin(ang) * dist, 0, math.cos(ang) * dist))
+            if not ow(p.X, p.Z, anchorPos.Y, ch) then
+                flatPos = p
+                found = true
+                break
+            end
+        end
+        if not found then flatPos = Vector3.new(anchorPos.X, anchorPos.Y, anchorPos.Z) end
+        lookFlat = anchorPos
+    end
+
     -- 2) Height: player chest (root) at the mob chest (root) height, with the real ground
     -- as minimum floor (bigger mobs no longer push the root under the terrain).
     -- On giant mobs the rise is limited to MAX_RISE above the floor.
@@ -1685,8 +1747,11 @@ local function heartbeatStep(dt)
 
     local dest = Vector3.new(flatPos.X, y, flatPos.Z)
     local look = Vector3.new(lookFlat.X, dest.Y, lookFlat.Z)
-    if ground and anchorPos.Y - ground <= 35 then
-        S.lastSafePos = Vector3.new(flatPos.X, ground + rootAboveGround + 0.5, flatPos.Z)
+    if ground and anchorPos.Y - ground <= 35 and os.clock() - (S.safeCheckAt or 0) > 0.5 then
+        S.safeCheckAt = os.clock()
+        if ow and not ow(flatPos.X, flatPos.Z, anchorPos.Y, ch) then
+            S.lastSafePos = Vector3.new(flatPos.X, ground + rootAboveGround + 0.5, flatPos.Z)
+        end
     end
     S.lastDest = { dest.X, dest.Y, dest.Z, S.height }
     S.lastGroundY = ground
@@ -2696,6 +2761,23 @@ ui.traitAutoToggle = TraitsBox:AddToggle("TraitAuto", {
     Default = false,
     Callback = function(v) S.trait.auto = v == true; S.trait.next = 0; S.trait.lastTp = 0 end,
 })
+ui.traitRoutineToggle = TraitsBox:AddToggle("TraitFarmRoutine", {
+    Text = "Trait Farm Routine",
+    Default = false,
+    Tooltip = "Relic Farm on the crystal relics with Bounties + World Boss, rerolls at the altar when enough crystals are saved",
+    Callback = function(v)
+        local f = RX and RX["setTraitRoutine"]
+        if f then f(v == true) end
+    end,
+})
+ui.traitBatchSlider = TraitsBox:AddSlider("TraitFarmBatch", {
+    Text = "Reroll at crystals",
+    Default = 5,
+    Min = 1,
+    Max = 30,
+    Rounding = 0,
+    Callback = function(v) S.trait.batch = math.max(1, math.floor(tonumber(v) or 5)) end,
+})
 TraitsBox:AddButton({
     Text = "Reroll Once",
     Func = function()
@@ -2768,6 +2850,7 @@ ui.traitsCaption = UI.Caption(ProgStatus, "Traits")
 ui.traitCrystalsRow = UI.Row(ProgStatus, { Label = "Crystals", Value = "0" })
 ui.traitGoldRow = UI.Row(ProgStatus, { Label = "Gold", Value = "0", Tone = "Gold" })
 ui.traitPityRow = UI.Row(ProgStatus, { Label = "Pity", Right = "Chips" })
+ui.traitRoutineRow = UI.Row(ProgStatus, { Label = "Trait Farm", Value = "off" })
 ui.raceCaption = UI.Caption(ProgStatus, "Race")
 ui.raceBadge = UI.Row(ProgStatus, { Label = "State", Right = "Badge", Value = "idle", Tone = "Neutral", Last = true })
 end
@@ -4618,6 +4701,128 @@ local function traitTick()
     end
 end
 
+-- ===================== TRAIT FARM ROUTINE =====================
+-- Trait Crystal sources (game data): World Boss = 1 per kill (every 3 h); Giant Statue, Colossal
+-- Titan, Berserker Armor and Leopard Lucci = 1% per kill; Void Dealer relics (crystal chance
+-- per opening): Gloom T3 15% (30 pts, in stock ~70% of rotations), Singularity T1 23.7%,
+-- Oblivion/Entropy T3 17.5%, Rift T3 11.7%. Relic charge measured: bounty mobs ~1 point/s
+-- (a 150-point relic in ~2.5 min), the crystal bosses only ~1 point per 50 s (travel and
+-- respawns), so the routine runs the Relic Farm on those relics with Bounties (they also pay
+-- the reroll gold), keeps Auto World Boss on, and goes to the Trait Altar to reroll whenever
+-- enough crystals are saved.
+RX["TRAIT_RELICS"] = { "Gloom", "Rift", "Oblivion", "Entropy", "Singularity" }
+
+-- Pause/resume the Relic Farm WITHOUT setRelicFarm(false): that puts the old accessory back
+-- and the relic loses its charge (seen: 90/150 back to 0). The relic stays equipped while the
+-- character goes to the Trait Altar.
+RX["traitPauseRelic"] = function(pause)
+    if pause then
+        if S.trait.relicPaused or not S.relicFarm.auto then return end
+        S.trait.relicPaused = true
+        S.relicFarm.auto = false
+        S.trait.bountyWas = S.bounty.auto == true
+        if S.bounty.auto then setBountyAuto(false) end
+        if S.running then
+            setRunning(false)
+            pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+        end
+        releaseMotion()
+    else
+        if not S.trait.relicPaused then return end
+        S.trait.relicPaused = false
+        S.relicFarm.auto = true
+        S.relicFarm.next = 0
+        if S.trait.bountyWas then setBountyAuto(true) end
+        S.trait.bountyWas = false
+    end
+end
+
+RX["traitRoutineSetup"] = function()
+    local sel = {}
+    for _, id in ipairs(RX["TRAIT_RELICS"]) do
+        if RC and RC.byId[id] then sel[id] = true end
+    end
+    S.relicFarm.selected = sel
+    pcall(function() if ui.relicSelect then ui.relicSelect:SetValue(sel) end end)
+    S.relicFarm.selected = sel
+    S.relicFarm.tierById = { Singularity = 1 }
+    S.relicFarm.upgradeTier = 3
+    S.relicFarm.upgrade = true
+    pcall(function() if ui.relicUpgradeDropdown then ui.relicUpgradeDropdown:SetValue("III") end end)
+    S.relicFarm.useBounties = true
+    S.relicFarm.target = ""
+    S.relicFarm.targets = {}
+    pcall(function() if ui.relicBountiesToggle then ui.relicBountiesToggle:SetValue(true) end end)
+    pcall(function() if ui.relicTargetDropdown then ui.relicTargetDropdown:SetValue({}) end end)
+    if not S.worldboss.auto then
+        pcall(function() RX["setWorldBossAuto"](true) end)
+        pcall(function() if ui.worldBossToggle then ui.worldBossToggle:SetValue(true) end end)
+    end
+    RX["traitRelicOn"](true)
+end
+
+RX["setTraitRoutine"] = function(v)
+    v = v == true
+    if S.trait.routine == v then return end
+    S.trait.routine = v
+    S.trait.rerolling = false
+    S.trait.routineNext = 0
+    if v then
+        RX["traitRoutineSetup"]()
+        S.trait.routineMsg = "farming crystals"
+    else
+        S.relicFarm.tierById = {}
+        if S.trait.auto then
+            S.trait.auto = false
+            pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(false) end end)
+        end
+        RX["traitPauseRelic"](false)
+        RX["traitRelicOn"](false)
+        S.trait.routineMsg = "off"
+    end
+end
+
+RX["traitRoutineTick"] = function()
+    if not S.trait.routine or os.clock() < (S.trait.routineNext or 0) then return end
+    S.trait.routineNext = os.clock() + 2
+    local crystals = invCount("Trait Crystal")
+    local keepAny = next(S.trait.keep or {}) ~= nil
+    if S.trait.rerolling then
+        if S.trait.auto then
+            S.trait.routineMsg = "rerolling at the altar (" .. tostring(crystals) .. " crystals)"
+            return
+        end
+        -- Auto Reroll stopped (out of crystals, or a kept trait landed): back to farming
+        S.trait.rerolling = false
+        RX["traitPauseRelic"](false)
+        S.trait.routineMsg = "farming crystals · " .. tostring(S.trait.message or "")
+        return
+    end
+    local item = S.trait.target
+    if (item == "" or item == "—") and S.trait.data then item = traitEquippedList(S.trait.data)[1] end
+    local cur = S.trait.data and item and traitCurrent(S.trait.data, item) or nil
+    local done = cur ~= nil and S.trait.keep[cur] == true
+    if not keepAny then
+        S.trait.routineMsg = "farming crystals (" .. tostring(crystals) .. ") · pick Keep Traits to reroll"
+    elseif done then
+        S.trait.routineMsg = "kept " .. tostring(cur) .. " · saving crystals (" .. tostring(crystals) .. ")"
+    elseif crystals >= math.max(1, tonumber(S.trait.batch) or 5) then
+        S.trait.rerolling = true
+        RX["traitPauseRelic"](true)
+        S.trait.auto = true
+        S.trait.next = 0
+        S.trait.lastTp = 0
+        pcall(function() if ui.traitAutoToggle then ui.traitAutoToggle:SetValue(true) end end)
+        S.trait.routineMsg = "going to reroll " .. tostring(crystals) .. " crystals"
+        return
+    else
+        S.trait.routineMsg = "farming crystals " .. tostring(crystals) .. "/" .. tostring(S.trait.batch)
+    end
+    if not S.relicFarm.auto and not S.trait.relicPaused and not S.worldboss.active and not S.voidp.active then
+        RX["traitRelicOn"](true)
+    end
+end
+
 local function raceHasTargets()
     for _ in pairs(S.race.targets or {}) do return true end
     return false
@@ -5063,6 +5268,15 @@ function setRelicFarm(v)
     end
 end
 
+-- Trait Farm Routine helper (defined after setRelicFarm so the global is known here)
+RX["traitRelicOn"] = function(v)
+    if not setRelicFarm then return end
+    S.relicFarm.silent = true
+    pcall(setRelicFarm, v == true)
+    pcall(function() if ui.relicToggle then ui.relicToggle:SetValue(S.relicFarm.auto) end end)
+    S.relicFarm.silent = false
+end
+
 local function relicApplyTarget()
     local mode = S.relicFarm.mode
     local tgt = S.relicFarm.target or ""
@@ -5256,6 +5470,10 @@ local function relicTick()
     local def = RC.byId[id]
     local item, tier = bestOwnedRelic(id)
     local targetTier = math.min(tonumber(S.relicFarm.upgradeTier) or 3, RC.MAX_TIER or 3)
+    -- per-relic tier (Trait Farm: Singularity has the most crystals at tier I)
+    local tierOvr = S.relicFarm.tierById and S.relicFarm.tierById[id]
+    local tierNum = tonumber(tierOvr)
+    if tierNum and tierNum < targetTier then targetTier = tierNum end
 
     -- 1) ready copy -> open it
     if item and relicIsReady(id) then
@@ -6311,6 +6529,9 @@ local function refreshInfo()
         local pLegend = td.Pity and (td.Pity.Legendary or 0) or 0
         local pMyth = td.Pity and (td.Pity.Mythic or 0) or 0
         if ui.traitCrystalsRow then ui.traitCrystalsRow:SetValue(fmtNum(td.Crystals or 0)) end
+        if ui.traitRoutineRow then
+            ui.traitRoutineRow:SetValue(S.trait.routine and tostring(S.trait.routineMsg) or "off")
+        end
         if ui.traitGoldRow then ui.traitGoldRow:SetValue(fmtNum(td.Gold or 0)) end
         if ui.traitPityRow then
             ui.traitPityRow:SetChips({
@@ -9856,6 +10077,7 @@ task.spawn(function()
         if not (S.worldboss.active or S.voidp.active) then step("fishTick", fishTick) end
         step("questsTick", questsTick)
         if not (S.worldboss.active or S.voidp.active) then step("traitTick", traitTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("traitRoutineTick", RX["traitRoutineTick"]) end
         step("raceTick", raceTick)
         if not (S.worldboss.active or S.voidp.active) then step("relicTick", relicTick) end
         step("rushTick", RX.rushTick)
