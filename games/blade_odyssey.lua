@@ -342,7 +342,7 @@ local S = {
     -- tracker (gold/h: conta apenas o ouro GANHO, ignorando gastos)
     tracker = { goldPrev = nil, t0 = os.clock(), earned = 0, goldPerHour = 0 },
     -- weapons & skills
-    weapon = { list = {}, current = "", skills = {}, selected = {}, auto = false, next = 0, idx = 0, delay = 0.6, castCount = 0, message = "", nearAt = 0 },
+    weapon = { list = {}, current = "", skills = {}, selected = {}, auto = false, next = 0, idx = 0, delay = 0.6, castCount = 0, message = "", nearAt = 0, pick = {}, sysSet = false },
     -- misc
     antiAfk = true,
     autoEquip = true,
@@ -1900,8 +1900,22 @@ local function refreshSkills()
         end
         if not found then S.weapon.selected[nm] = nil end
     end
+    -- Skills the player picked by hand for this weapon survive death, respawn, re-equip and Auto Quest.
+    local pick = S.weapon.pick[S.weapon.current]
+    if #names > 0 and pick and next(pick) then
+        S.weapon.selected = {}
+        for _, v in ipairs(names) do
+            if pick[v] then S.weapon.selected[v] = true end
+        end
+    end
+    local hasSkills = #names > 0
     if #names == 0 then names = { "—" } end
-    if ui.skillsDropdown then pcall(function() ui.skillsDropdown:SetValues(names) end) end
+    if ui.skillsDropdown then
+        S.weapon.sysSet = true
+        pcall(function() ui.skillsDropdown:SetValues(names) end)
+        if hasSkills then pcall(function() ui.skillsDropdown:SetValue(S.weapon.selected) end) end
+        S.weapon.sysSet = false
+    end
     if ui.weaponInfoRow then
         ui.weaponInfoRow:SetValue(S.weapon.current ~= "" and S.weapon.current or "—")
     end
@@ -2608,6 +2622,13 @@ ui.skillsDropdown = WeaponBox:AddDropdown("SkillSelect", {
             for nm in pairs(v) do S.weapon.selected[tostring(nm)] = true end
         end
         S.weapon.next = 0
+        if not S.weapon.sysSet and S.weapon.current ~= "" then
+            local copy = {}
+            for nm in pairs(S.weapon.selected) do
+                if nm ~= "—" then copy[nm] = true end
+            end
+            S.weapon.pick[S.weapon.current] = copy
+        end
     end,
 })
 ui.weaponAutoSkills = WeaponBox:AddToggle("AutoSkills", {
@@ -8098,7 +8119,12 @@ RX["questsStopFish"] = function()
 end
 RX["questsStartFish"] = function(now)
     local Q = S.quests
-    if RX.castBusy() then return false end
+    if RX.castBusy() then
+        -- keep the task and retry next tick (a long skill cast used to drop the quest forever)
+        RX.questsCombatOff()
+        Q.message = "waiting cast"
+        return true
+    end
     RX["questsStopBounty"]()
     RX.questsCombatOff()
     Q.collectKey = nil
@@ -8134,7 +8160,12 @@ RX["questsStopBounty"] = function()
 end
 RX["questsStartBounty"] = function(now)
     local Q = S.quests
-    if RX.castBusy() then return false end
+    if RX.castBusy() then
+        -- keep the Gold/Level task and retry next tick; stop new casts so the current one ends
+        RX.questsCombatOff()
+        Q.message = "waiting cast"
+        return true
+    end
     RX["questsStopFish"]()
     Q.collectKey = nil
     S.collect.pending = nil
@@ -8254,8 +8285,10 @@ RX["questsPathTasks"] = function()
                         cat = "RollRace"
                     elseif obj.Type == "StatGain" and obj.Stat == "Gold" then
                         cat = "Gold" -- earned gold: bounties pay it (mob kills barely do)
-                    elseif obj.Type == "StatReach" and obj.Stat == "Level" then
-                        cat = "Level" -- reach a level: bounties give the most XP too
+                    elseif (obj.Type == "StatReach" or obj.Type == "StatGain") and tostring(obj.Stat or ""):lower():find("level") then
+                        cat = "Level" -- reach/gain levels: bounties give the most XP too
+                    elseif obj.Type == "Event" and tostring(ev or ""):lower():find("level") then
+                        cat = "Level" -- "level up N times" (Hero Path)
                     elseif obj.Type == "PlayTime" then
                         cat = "PlayTime"
                     end
@@ -8425,8 +8458,13 @@ function RX.questsEnsureCombat()
     -- Fast skills only: skip the Judgment Cut cutscene (it hides the character and locks
     -- the cast for several seconds; teleports/movement during it can hang the VFX).
     local names, n, m, same = {}, 0, 0, true
+    local pick = S.weapon.pick[S.weapon.current]
     for _, sk in ipairs(S.weapon.skills or {}) do
-        if sk.name ~= "Judgment Cut" then names[sk.name] = true; n += 1 end
+        if pick and next(pick) then
+            if pick[sk.name] then names[sk.name] = true; n += 1 end
+        elseif sk.name ~= "Judgment Cut" then
+            names[sk.name] = true; n += 1
+        end
     end
     if n == 0 then
         for _, sk in ipairs(S.weapon.skills or {}) do names[sk.name] = true; n += 1 end
@@ -8435,7 +8473,9 @@ function RX.questsEnsureCombat()
     for k in pairs(S.weapon.selected or {}) do m += 1; if not names[k] then same = false end end
     if not same or n ~= m then
         S.weapon.selected = names
+        S.weapon.sysSet = true
         pcall(function() if ui.skillsDropdown then ui.skillsDropdown:SetValue(names) end end)
+        S.weapon.sysSet = false
     end
     S.weapon.next = 0
 end
@@ -8464,7 +8504,9 @@ function RX.questsRestoreCombat()
     local sel = {}
     for k in pairs(snap.weaponSelected or {}) do sel[k] = true end
     S.weapon.selected = sel
+    S.weapon.sysSet = true
     pcall(function() if ui.skillsDropdown then ui.skillsDropdown:SetValue(sel) end end)
+    S.weapon.sysSet = false
     S.weapon.next = 0
 end
 
