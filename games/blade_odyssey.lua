@@ -791,8 +791,16 @@ end
 
 local function pickPortal(targetName)
     local list = portalList()
-    local hint = S.islandOf[targetName] or RX["guessIsland"](targetName) or HINTS[targetName]
-    if S.badHint and S.badHint[targetName] and hint == HINTS[targetName] then hint = nil end
+    -- the known island (HINTS / learned) comes first: an unstreamed boss model reports a junk
+    -- pivot, so guessIsland sent Bero to Red Valley and the farm then tried every portal
+    local known = S.islandOf[targetName] or HINTS[targetName]
+    if S.badHint and S.badHint[targetName] and known == HINTS[targetName] then known = S.islandOf[targetName] end
+    if known then
+        for _, p in ipairs(list) do
+            if p.name == known then return p end
+        end
+    end
+    local hint = known or RX["guessIsland"](targetName)
     local ordered = {}
     if hint then
         for _, p in ipairs(list) do
@@ -834,6 +842,14 @@ local function travelTick(targetName, root)
     end
     if os.clock() - S.lastTravel < 2 then return end
     local nextPortal = pickPortal(targetName)
+    local known = S.islandOf[targetName] or HINTS[targetName]
+    if nextPortal and known and nextPortal.name == known and nextPortal.part
+        and (root.Position - nextPortal.part.Position).Magnitude < 1200 then
+        -- on its island already: the boss is dead or respawning, wait here
+        S.status = "Waiting for spawn"
+        S.reason = tostring(targetName) .. " (" .. known .. ")"
+        return
+    end
     if not nextPortal then
         S.status = "Target not found"
         S.reason = "No unlocked island has this target"
@@ -1465,7 +1481,7 @@ local function farmStep()
             -- every selected target is dead: wait for the respawn on the island of the first one
             -- instead of cycling through every island looking for it
             local gi = RX and RX["guessIsland"]
-            local home = S.islandOf[first] or (gi and gi(first)) or HINTS[first]
+            local home = S.islandOf[first] or HINTS[first] or (gi and gi(first))
             -- a wrong island hint used to mean waiting here forever (Magma Demon was listed on
             -- "Rush Altar"): if its model is alive somewhere else, this island is wrong; drop
             -- the hint and travel through the other islands
