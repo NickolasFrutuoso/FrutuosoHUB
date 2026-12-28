@@ -306,6 +306,8 @@ local S = {
         opened = 0, bought = 0, progress = 0, required = 0, traces = 0,
         equippedByUs = nil, displaced = nil, snapshot = nil, silent = false,
         tierById = {},
+        -- batch cycle: buy every selected relic -> upgrade all -> farm/open each -> buy again
+        plan = "", cycleDone = {}, cycles = 0, waitId = "", waitSince = 0,
     },
     -- arena runs (Boss Rush / Dungeon Tower): the farm drives the fight inside the arena
     arena = { on = false, kind = "", snapshot = nil, lastRow = 0 },
@@ -5290,6 +5292,8 @@ function setRelicFarm(v)
         S.relicFarm.activeItem = nil
         S.relicFarm.opened = 0
         S.relicFarm.bought = 0
+        S.relicFarm.plan = ""
+        S.relicFarm.cycleDone = {}
         S.relicFarm.progress = 0
         S.relicFarm.required = 0
         S.relicFarm.message = "starting"
@@ -5424,40 +5428,96 @@ local function relicEquip(item)
     return false
 end
 
+-- Batch cycle with several relics selected: 1) buy every selected relic of this cycle that
+-- is not owned, 2) upgrade every owned copy to its tier, 3) farm/open them one by one,
+-- 4) once all of them were opened (or are not in stock) start the cycle again.
+-- Before this the cheapest relic (Dust) won every round: it was the only one the traces could
+-- pay for right away, so the others never got bought.
+-- S.relicFarm.plan tells relicTick what the pick is for ("buy" / "upgrade" / "farm").
 local function relicPickActive(d, traces)
     local list = selectedRelicList()
     if #list == 0 then return nil, "Select a relic", nil, "need" end
+    local rf = S.relicFarm
+    if type(rf.cycleDone) ~= "table" then rf.cycleDone = {} end
+    local done = rf.cycleDone
+    local function tierFor(id)
+        local t = math.min(tonumber(rf.upgradeTier) or 3, RC.MAX_TIER or 3)
+        local o = tonumber(rf.tierById and rf.tierById[id])
+        if o and o < t then t = o end
+        return t
+    end
+    -- 1) buy
+    local shortBuy, missing = nil, 0
+    for idx, id in ipairs(list) do
+        if not done[id] and not bestOwnedRelic(id) then
+            local offer = relicStockOffer(d, id)
+            if offer then
+                local price = tonumber(offer.Price) or math.huge
+                if price <= traces then
+                    rf.plan = "buy"
+                    return id, nil, idx
+                end
+                if not shortBuy then shortBuy = { id = id, idx = idx, price = price } end
+            else
+                missing += 1
+            end
+        end
+    end
+    -- 2) upgrade (only once nothing is left to buy, so the traces go to the purchases first)
+    if not shortBuy then
+        for idx, id in ipairs(list) do
+            local item, tier = bestOwnedRelic(id)
+            if item and tier and tier < tierFor(id) and RC.byId[id] then
+                local okC, cost = pcall(function() return RC.upgradeCost(RC.byId[id], tier + 1) end)
+                cost = okC and tonumber(cost) or math.huge
+                if cost <= traces then
+                    rf.plan = "upgrade"
+                    return id, nil, idx
+                end
+            end
+        end
+    end
+    -- 3) farm the owned copies in turn (those at their tier first; a lower one only when the
+    -- traces are short, so the cycle never stalls)
     local n = #list
-    local start = ((S.relicFarm.cursor or 0) % n) + 1
-    local buyable, waiting
+    local start = ((rf.cursor or 0) % n) + 1
+    local lower
     for step = 0, n - 1 do
         local idx = ((start - 1 + step) % n) + 1
         local id = list[idx]
-        if bestOwnedRelic(id) then
-            return id, nil, idx
-        end
-        local offer = relicStockOffer(d, id)
-        if offer then
-            local price = tonumber(offer.Price) or math.huge
-            if price <= traces then
-                if not buyable then buyable = { id = id, idx = idx, offer = offer } end
-            elseif not waiting then
-                waiting = { id = id, idx = idx, offer = offer, short = true }
+        local item, tier = bestOwnedRelic(id)
+        if item then
+            if (tier or 1) >= tierFor(id) then
+                rf.plan = "farm"
+                return id, nil, idx
             end
-        elseif not waiting then
-            waiting = { id = id, idx = idx }
+            if not lower then lower = { id = id, idx = idx } end
         end
     end
-    if buyable then return buyable.id, nil, buyable.idx end
-    if waiting then
-        local msg
-        if waiting.short then
-            msg = "Not enough traces for " .. waiting.id .. " (need " .. tostring(waiting.offer.Price) .. ", have " .. tostring(traces) .. ")"
-        else
-            msg = "Waiting for " .. waiting.id .. " in shop"
-        end
-        return nil, msg, waiting.idx, "wait"
+    if lower then
+        rf.plan = "farm"
+        return lower.id, nil, lower.idx
     end
+    -- 4) nothing owned
+    rf.plan = ""
+    if shortBuy then
+        -- a relic the traces never reach would hold the whole cycle: skip it after 10 min
+        local now = os.clock()
+        if rf.waitId ~= shortBuy.id then
+            rf.waitId, rf.waitSince = shortBuy.id, now
+        elseif now - (tonumber(rf.waitSince) or now) > 600 then
+            done[shortBuy.id] = true
+            rf.waitId = ""
+            return nil, "skipped " .. shortBuy.id .. " this cycle (not enough traces for 10 min)", nil, "wait"
+        end
+        return nil, "Not enough traces for " .. shortBuy.id .. " (need " .. tostring(shortBuy.price) .. ", have " .. tostring(traces) .. ")", shortBuy.idx, "wait"
+    end
+    if next(done) ~= nil then
+        table.clear(done)
+        rf.cycles = (tonumber(rf.cycles) or 0) + 1
+        return nil, "cycle " .. tostring(rf.cycles) .. " done, buying again", nil, "wait"
+    end
+    if missing > 0 then return nil, "Waiting for the selected relics in shop", nil, "wait" end
     return nil, "Waiting for shop", nil, "wait"
 end
 
@@ -5485,7 +5545,7 @@ local function relicTick()
     S.relicFarm.traces = traces
 
     local id = S.relicFarm.activeId
-    if not id or not S.relicFarm.selected[id] then
+    if not id or not S.relicFarm.selected[id] or S.relicFarm.plan ~= "farm" then
         local picked, msg, idx, why = relicPickActive(d, traces)
         if not picked then
             S.relicFarm.activeId = nil
@@ -5529,6 +5589,7 @@ local function relicTick()
         if opened then
             local drops = inventoryDrops(snap, relicInventorySnapshot())
             S.relicFarm.opened += 1
+            if type(S.relicFarm.cycleDone) == "table" then S.relicFarm.cycleDone[id] = true end
             S.relicFarm.lastResult = "opened " .. item .. (#drops > 0 and (" — " .. table.concat(drops, ", ")) or "")
             S.relicFarm.message = S.relicFarm.lastResult
             S.relicFarm.activeId = nil
@@ -5588,7 +5649,7 @@ local function relicTick()
     end
 
     -- 3) owned below the chosen tier -> upgrade one tier
-    if tier and tier < targetTier and def then
+    if tier and tier < targetTier and def and S.relicFarm.plan ~= "farm" then
         local nextTier = tier + 1
         local okC, cost = pcall(function() return RC.upgradeCost(def, nextTier) end)
         cost = tonumber(cost) or 0
