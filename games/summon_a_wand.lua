@@ -298,6 +298,21 @@ local Rem = {}
 local MOD = {}
 local CODES = { "RELEASE" }
 
+-- UI thread (Delta, see RX.wrapUiComponent): spawned HERE, before the script runs any game
+-- ModuleScript code, because a task.spawn thread inherits the capabilities of its parent.
+-- It only applies queued UIKit setter calls and never runs game code itself.
+RX.uiQueue = {}
+task.spawn(function()
+    while S.alive do
+        local q = RX.uiQueue
+        if #q > 0 then
+            RX.uiQueue = {}
+            for _, op in ipairs(q) do pcall(op.f, table.unpack(op.args, 1, op.args.n)) end
+        end
+        task.wait()
+    end
+end)
+
 local function safeWait(parent, name)
     local ok, obj = pcall(function() return parent:WaitForChild(name, 5) end)
     if ok and obj then return obj end
@@ -3308,7 +3323,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.5")
+Window:SetVersion("v0.10.6")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
@@ -4362,6 +4377,30 @@ if S.autoFish then
     RX.setAutoFish(true)
 end
 if ui.autoFishToggle then pcall(function() ui.autoFishToggle:SetValue(S.autoFish) end) end
+
+-- Delta: the label / paint loops read game modules and then call the UIKit setters
+-- in the same thread; on Delta that thread loses the Plugin capability after the first game
+-- call and every setter fails silently (all status rows stay "-"). The display-only UIKit
+-- components (Row, Tiles, ProgressCard, ValueList, Chips) are wrapped so their setters only
+-- queue the call; the UI thread started at the top of the script (still clean, never running
+-- game code) applies them. Library controls (Toggle/Dropdown/...) are not wrapped:
+-- their SetValue fires callbacks that may run game code.
+RX.UI_METHODS = { "SetValue", "Set", "SetItems", "SetChips", "SetBadge", "SetLabel", "SetVisible" }
+RX.wrapUiComponent = function(obj)
+    if type(obj) ~= "table" or obj.Type ~= nil or rawget(obj, "__queued") then return end
+    rawset(obj, "__queued", true)
+    for _, m in ipairs(RX.UI_METHODS) do
+        local f = obj[m]
+        if type(f) == "function" then
+            obj[m] = function(...)
+                local q = RX.uiQueue
+                q[#q + 1] = { f = f, args = table.pack(...) }
+                if #q > 4000 then table.remove(q, 1) end
+            end
+        end
+    end
+end
+for _, obj in pairs(ui) do pcall(RX.wrapUiComponent, obj) end
 
 getgenv().__frutuosoSummonAWandDebug = { RX = RX, S = S, ui = ui, Rem = Rem, MOD = MOD }
 pcall(function() if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end end)
