@@ -522,6 +522,23 @@ end
 
 -- The game's timers (boost expiry, restocks, dig recharge) are server epoch seconds. The PC clock
 -- can drift (one player's was 31 s ahead), so compare them with the server clock, not RX.serverNow().
+-- Mobile executors (Delta) can leave a thread without the Plugin capability after it ran
+-- game ModuleScript code (Inventory / Tiers / SummonConfig ...); a Library constructor or
+-- setter in that thread then fails with "cannot access 'Instance' (lacking capability Plugin)".
+-- Data from game modules that feeds the UI is gathered here, in a throwaway thread, so the
+-- thread that builds / updates the UI never runs game code itself.
+RX.offThread = function(fn, ...)
+    local args = table.pack(...)
+    local res
+    task.spawn(function()
+        res = table.pack(pcall(fn, table.unpack(args, 1, args.n)))
+    end)
+    local t0 = os.clock()
+    while res == nil and os.clock() - t0 < 5 do task.wait() end
+    if res and res[1] then return table.unpack(res, 2, res.n) end
+    return nil
+end
+
 RX.serverNow = function()
     local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
     return math.floor(ok and t or os.time())
@@ -1869,7 +1886,7 @@ RX.enchantWandList = function()
 end
 
 RX.refreshEnchantWands = function()
-    local list = RX.enchantWandList()
+    local list = RX.offThread(RX.enchantWandList) or {}
     local vals = {}
     table.clear(RX.enchWandMap)
     local current
@@ -3214,7 +3231,7 @@ RX.refreshSellWandList = function()
     local vals, picked = {}, {}
     local chosen = RX.setOf(S.sellWandKeys)
     RX.sellWandMap = {}
-    for _, item in ipairs(RX.summonPool(S.summonArea)) do
+    for _, item in ipairs(RX.offThread(RX.summonPool, S.summonArea) or {}) do
         local label = RX.sellWandLabel(item)
         vals[#vals + 1] = label
         RX.sellWandMap[label] = item.id
@@ -3291,7 +3308,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.4")
+Window:SetVersion("v0.10.5")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
@@ -3814,7 +3831,8 @@ RX.huntBaseValues = function()
     return vals, current
 end
 do
-    local vals, current = RX.huntBaseValues()
+    local vals, current = RX.offThread(RX.huntBaseValues)
+    vals = vals or {}
     ui.huntBaseDropdown = HuntBox:AddDropdown("HuntBase", {
         Text = "Base Wand",
         Values = vals,
@@ -4313,8 +4331,8 @@ end
 -- Auto Hunt / presets: the UI is built before the prefs are read, so show the saved values
 do
     if ui.huntBaseDropdown then
-        local vals, current = RX.huntBaseValues()
-        pcall(function() ui.huntBaseDropdown:SetValues(vals) end)
+        local vals, current = RX.offThread(RX.huntBaseValues)
+        if vals then pcall(function() ui.huntBaseDropdown:SetValues(vals) end) end
         if current then pcall(function() ui.huntBaseDropdown:SetValue(current) end) end
     end
     for _, spec in ipairs({
