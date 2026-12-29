@@ -255,6 +255,7 @@ local S = {
     huntFarmOwned = false,
     huntFocus = "",
     nextHunt = 0,
+    nextHuntPotion = 0,
     autoClaims = false,
     autoSellDupes = false,
     lastClaims = 0,
@@ -540,6 +541,8 @@ end
 -- central circle, so standing next to one always keeps the hero outside the circle. Paths go
 -- through PathfindingService (railings/walls); a target that cannot be reached is skipped.
 RX.farmZone = function()
+    -- Auto Hunt farming Gems: always the best unlocked area (where the potions pay off most)
+    if S.autoHunt and S.huntFarming then return RX.areaUnlocked() end
     local zone = tonumber(S.farmArea) or 0
     if zone < 1 then
         -- "Current" = the area the farm was started in (not wherever a station job left us)
@@ -985,8 +988,8 @@ end
 -- is renewed the moment its timer ends, with the best potion owned at that moment (highest
 -- tier first, then the next one down). Auto Buy keeps the stock topped up, so a better potion
 -- bought meanwhile is the one used next. Returns the seconds until the next boost ends.
-RX.usePotions = function()
-    local types = RX.setOf(S.potionUseTypes)
+RX.usePotions = function(override)
+    local types = type(override) == "table" and override or RX.setOf(S.potionUseTypes)
     if next(types) == nil then return 6 end
     local snap = RX.potionSnapshot()
     if not snap then return 4 end
@@ -1086,6 +1089,13 @@ RX.potionTick = function()
         local okU, left = pcall(RX.usePotions)
         -- wake up right when the next boost runs out (re-checked at least every 20 s)
         if okU and tonumber(left) then S.nextUsePotion = now + math.clamp(left + 0.4, 0.4, 20) end
+    end
+    -- Auto Hunt farming Gems: keep the best Essence / Gem / Damage potions running until the
+    -- Resume At goal is reached (huntStopFarm), then stop renewing them
+    if S.autoHunt and S.huntFarming and now >= (S.nextHuntPotion or 0) and Rem.Potions then
+        S.nextHuntPotion = now + 6
+        local okU, left = pcall(RX.usePotions, { essence = true, gem = true, damage = true })
+        if okU and tonumber(left) then S.nextHuntPotion = now + math.clamp(left + 0.4, 0.4, 20) end
     end
 end
 
@@ -2483,6 +2493,7 @@ end
 
 RX.huntStartFarm = function()
     S.huntFarming = true
+    S.nextHuntPotion = 0
     RX.releaseStation("enchant")
     local msg = ""
     if S.farmPreset ~= "None" and S.presets[S.farmPreset] then
@@ -3248,7 +3259,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.1")
+Window:SetVersion("v0.10.3")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
