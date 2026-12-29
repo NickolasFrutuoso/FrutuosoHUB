@@ -1172,11 +1172,18 @@ RX.fuseScan = function()
     local WL, E = MOD.WandLevels, MOD.Enchants
     local okI, inv = false, nil
     if WL then okI, inv = pcall(WL.inventoryCopies, P) end
+    -- locked copies (Inventory.locked: by uid, or a whole key) are never picked or counted
+    local locked = {}
+    if MOD.Inventory and type(MOD.Inventory.locked) == "function" then
+        local okL, l = pcall(MOD.Inventory.locked, P)
+        if okL and type(l) == "table" then locked = l end
+    end
     if okI and type(inv) == "table" then
         for _, c in pairs(inv) do
             local d = data[c.key]
-            if not d then d = { plain = 0, valuable = false }; data[c.key] = d end
+            if not d then d = { plain = 0, valuable = false, uids = {} }; data[c.key] = d end
             local special = (tonumber(c.lv) or 1) > 1 or (tonumber(c.xp) or 0) > 0
+                or (c.uid and locked[c.uid]) or locked[c.key]
             if not special and c.uid and E then
                 local okE, yes = false, nil
                 if type(E.enchanted) == "function" then okE, yes = pcall(E.enchanted, P, c.uid) end
@@ -1188,7 +1195,12 @@ RX.fuseScan = function()
                     special = rec ~= nil and ((rec[1] or "") ~= "" or (rec[2] or "") ~= "")
                 end
             end
-            if special then d.valuable = true else d.plain = d.plain + (tonumber(c.n) or 1) end
+            if special then
+                d.valuable = true
+            else
+                d.plain = d.plain + (tonumber(c.n) or 1)
+                if c.uid and (tonumber(c.n) or 1) == 1 then d.uids[#d.uids + 1] = c.uid end
+            end
         end
         cache.data, cache.at = data, os.clock()
     end
@@ -1197,9 +1209,14 @@ end
 
 RX.fusePlain = function(key)
     local d = RX.fuseScan()[key]
-    if not d then return 0, false end
-    return d.plain, d.valuable
+    if not d then return 0, false, {} end
+    return d.plain, d.valuable, d.uids
 end
+
+-- A key that also has enchanted / levelled copies is fused with an explicit list of plain
+-- copies (GoldenCraft 5th argument = uids, like picking copies in the machine UI), so the server
+-- cannot choose a valuable one. If the server refuses the list the key is left alone (10 min).
+RX.fuseRefused = {}
 
 RX.eligibleWands = function(variant)
     local out = {}
@@ -1216,8 +1233,13 @@ RX.eligibleWands = function(variant)
                 if okK and D.ById[nextKey] then
                     local okS, free = pcall(Inv.sellable, P, k)
                     free = okS and tonumber(free) or 0
-                    local plain, valuable = RX.fusePlain(k)
-                    if valuable then free = 0 else free = math.min(free, plain) end
+                    local plain, valuable, uids = RX.fusePlain(k)
+                    if valuable then
+                        local refusedAt = RX.fuseRefused[k]
+                        free = (refusedAt and os.clock() - refusedAt < 600) and 0 or #uids
+                    else
+                        free = math.min(free, plain)
+                    end
                     if free > 0 then out[#out + 1] = { id = k, n = free } end
                 end
             end
@@ -1275,8 +1297,19 @@ RX.craft = function(silent)
         if not silent then RX.say(why) end
         return false, why
     end
+    local _, valuable, uids = RX.fusePlain(key)
+    local picks = {}
+    if valuable then
+        for i = 1, count do
+            if not uids[i] then
+                S.lastCraft = key .. ": not enough plain copies to pick"
+                return false, S.lastCraft
+            end
+            picks[i] = uids[i]
+        end
+    end
     local function call()
-        local ok, res = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
+        local ok, res = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, picks) end)
         RX.fuseCache.at = 0
         return ok, res
     end
@@ -1299,6 +1332,10 @@ RX.craft = function(silent)
         return true, res
     end
     local reason = ok and type(res) == "table" and tostring(res.reason or res.message or "rejected") or tostring(res)
+    if valuable and not reason:lower():find("stand at") then
+        RX.fuseRefused[key] = os.clock()
+        reason = key .. " (picked copies) refused: " .. reason
+    end
     S.lastCraft = reason
     if not silent then RX.say(reason) end
     return false, reason
@@ -3342,7 +3379,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.7")
+Window:SetVersion("v0.10.8")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
@@ -4442,10 +4479,18 @@ task.spawn(function()
         pcall(RX.fishTick)
         pcall(RX.potionTick)
         pcall(RX.enchantTick)
-        pcall(RX.huntTick)
         pcall(RX.claimTick)
         pcall(RX.sellWandsTick)
         task.wait(0.35)
+    end
+end)
+-- Auto Hunt has its own loop: in the shared loop every roll waited for summon / machines /
+-- index / fish / potions / claims / sell, which on phones (Delta) added tens of seconds.
+-- huntTick paces itself with S.nextHunt and shares the station through RX.holdStation.
+task.spawn(function()
+    while S.alive do
+        pcall(RX.huntTick)
+        task.wait(0.1)
     end
 end)
 task.spawn(function()
