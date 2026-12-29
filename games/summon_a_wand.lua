@@ -1161,28 +1161,44 @@ end
 -- has been taking enchanted / levelled copies too (77 enchant records lost their wand, incl.
 -- the hunt keepers). So a key is only fused while every bag copy of it is plain (Lv1, 0 xp,
 -- no enchant, not locked, not graded); otherwise it is skipped completely.
-RX.fusePlain = function(key)
+-- One pass over the bag for every key (cached 2 s): the machine, summon and index ticks ask
+-- for many keys per loop, and a pass per key (~110 keys x ~1000 copies) made each loop take
+-- seconds on phones, which slowed everything sharing the loop (Auto Hunt: 1 roll / 30 s).
+RX.fuseCache = { data = nil, at = 0 }
+RX.fuseScan = function()
+    local cache = RX.fuseCache
+    if cache.data and os.clock() - cache.at < 2 then return cache.data end
+    local data = {}
     local WL, E = MOD.WandLevels, MOD.Enchants
-    if not WL then return 0, true end
-    local okI, inv = pcall(WL.inventoryCopies, P)
-    if not (okI and type(inv) == "table") then return 0, true end
-    local plain, valuable = 0, false
-    for _, c in pairs(inv) do
-        if c.key == key then
-            local rec = c.uid and E and RX.enchantRec(c.uid)
-            local enchanted = rec and ((rec[1] or "") ~= "" or (rec[2] or "") ~= "")
-            if enchanted or (tonumber(c.lv) or 1) > 1 or (tonumber(c.xp) or 0) > 0 then
-                valuable = true
-            else
-                plain = plain + (tonumber(c.n) or 1)
+    local okI, inv = false, nil
+    if WL then okI, inv = pcall(WL.inventoryCopies, P) end
+    if okI and type(inv) == "table" then
+        for _, c in pairs(inv) do
+            local d = data[c.key]
+            if not d then d = { plain = 0, valuable = false }; data[c.key] = d end
+            local special = (tonumber(c.lv) or 1) > 1 or (tonumber(c.xp) or 0) > 0
+            if not special and c.uid and E then
+                local okE, yes = false, nil
+                if type(E.enchanted) == "function" then okE, yes = pcall(E.enchanted, P, c.uid) end
+                if okE then
+                    special = yes == true
+                else
+                    -- no Enchants.enchanted (or it failed): fall back to the enchant record
+                    local rec = RX.enchantRec(c.uid)
+                    special = rec ~= nil and ((rec[1] or "") ~= "" or (rec[2] or "") ~= "")
+                end
             end
+            if special then d.valuable = true else d.plain = d.plain + (tonumber(c.n) or 1) end
         end
+        cache.data, cache.at = data, os.clock()
     end
-    if E and type(E.copies) == "function" then
-        local okC, cps = pcall(E.copies, P, key)
-        if okC and type(cps) == "table" and #cps > 0 then valuable = true end
-    end
-    return plain, valuable
+    return data
+end
+
+RX.fusePlain = function(key)
+    local d = RX.fuseScan()[key]
+    if not d then return 0, false end
+    return d.plain, d.valuable
 end
 
 RX.eligibleWands = function(variant)
@@ -1261,6 +1277,7 @@ RX.craft = function(silent)
     end
     local function call()
         local ok, res = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
+        RX.fuseCache.at = 0
         return ok, res
     end
     local ok, res = call()
@@ -2924,7 +2941,9 @@ RX.indexCraft = function(key, variant, count, m)
     S.indexCraftAt = os.clock()
     task.spawn(function()
         local function call()
-            return pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
+            local okC, resC = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
+            RX.fuseCache.at = 0
+            return okC, resC
         end
         RX.releaseStation("enchant")
         RX.holdStation("index", 8)
@@ -3323,7 +3342,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.6")
+Window:SetVersion("v0.10.7")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
