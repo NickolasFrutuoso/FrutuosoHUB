@@ -123,6 +123,13 @@ local S = {
     autoBreath = false,
     autoTaser = false,
     autoHide = false,
+    antiAfk = true,
+    autoReconnect = true,
+    resetNoAmmo = false,
+    antiAfkCount = 0,
+    reconnecting = false,
+    ammoResets = 0,
+    lastAmmoReset = 0,
     phase = "idle",
     message = "",
     visited = {},
@@ -157,7 +164,7 @@ local S = {
     lastRoundReset = 0,
 }
 
-local PREF_KEYS = { "auto", "autoPlayAgain", "autoSearch", "autoShoot", "autoQueue", "autoBreath", "autoTaser", "autoHide" }
+local PREF_KEYS = { "auto", "autoPlayAgain", "autoSearch", "autoShoot", "autoQueue", "autoBreath", "autoTaser", "autoHide", "antiAfk", "autoReconnect", "resetNoAmmo" }
 local DRAWER_PARTS = { "Barrel", "Slide", "Grip", "Trigger" }
 local ALL_PARTS = { "Barrel", "Slide", "Grip", "Trigger", "Bullets" }
 local HIDE_ACTIONS = { "Bathtub", "Under Bed", "Wardrobe" }
@@ -411,8 +418,8 @@ RX.anyAuto = function()
     return S.auto or S.autoPlayAgain or S.autoQueue
 end
 
-RX.ensureReloadQueue = function()
-    if not RX.anyAuto() then
+RX.ensureReloadQueue = function(force)
+    if not force and not RX.anyAuto() then
         if S.reloadQueued then
             pcall(function()
                 if type(clear_teleport_queue) == "function" then clear_teleport_queue() end
@@ -804,6 +811,75 @@ RX.checkRoundReset = function()
     end
 end
 
+--// ===================== ANTI AFK / AUTO RECONNECT / OUT OF AMMO =====================
+-- Roblox kicks after 20 min without input. Players.LocalPlayer.Idled fires after ~2 min idle:
+-- a VirtualUser click there resets the idle timer.
+RX.hookAntiAfk = function()
+    local okVU, VU = pcall(function() return game:GetService("VirtualUser") end)
+    S.connections[#S.connections + 1] = P.Idled:Connect(function()
+        if not S.antiAfk or not S.alive then return end
+        if okVU and VU then
+            pcall(function()
+                VU:CaptureController()
+                VU:ClickButton2(Vector2.new())
+            end)
+        end
+        S.antiAfkCount = S.antiAfkCount + 1
+    end)
+end
+
+-- Disconnected / kicked (the "Disconnected" error prompt): teleport back to the lobby with the
+-- HUB queued to load again (queue_on_teleport), retrying every 8 s.
+RX.rejoin = function(reason)
+    if S.reconnecting or not S.autoReconnect or not S.alive then return end
+    S.reconnecting = true
+    S.message = "disconnected: " .. tostring(reason):sub(1, 80) .. " - reconnecting"
+    pcall(RX.ensureReloadQueue, true)
+    task.spawn(function()
+        local TS = game:GetService("TeleportService")
+        for _ = 1, 15 do
+            pcall(function() TS:Teleport(LOBBY_PLACE, P) end)
+            task.wait(8)
+        end
+        S.reconnecting = false
+    end)
+end
+
+RX.hookReconnect = function()
+    local GS = game:GetService("GuiService")
+    S.connections[#S.connections + 1] = GS.ErrorMessageChanged:Connect(function()
+        local msg = ""
+        pcall(function() msg = GS:GetErrorMessage() end)
+        if msg ~= "" then RX.rejoin(msg) end
+    end)
+    pcall(function()
+        local overlay = game:GetService("CoreGui"):FindFirstChild("RobloxPromptGui")
+        overlay = overlay and overlay:FindFirstChild("promptOverlay")
+        if overlay then
+            S.connections[#S.connections + 1] = overlay.ChildAdded:Connect(function(child)
+                if child.Name == "ErrorPrompt" then RX.rejoin("error prompt") end
+            end)
+        end
+    end)
+end
+
+-- Out of ammo with Gofan still up: reset the character so the gun drops as parts, then the
+-- pipeline picks them up and crafts a full gun again. Only with 2+ lives left (never makes you
+-- a spectator) and at most once every 8 s.
+RX.resetForAmmo = function(info)
+    if not S.resetNoAmmo then return false end
+    if (info.lives or 0) < 2 or info.gofanDefeated or info.gofanState == "Dead" then return false end
+    if os.clock() - S.lastAmmoReset < 8 then return true end
+    local _, _, hum = RX.char()
+    if not hum then return false end
+    S.lastAmmoReset = os.clock()
+    S.ammoResets = S.ammoResets + 1
+    RX.notify("out of ammo - resetting")
+    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Dead) end)
+    pcall(function() hum.Health = 0 end)
+    return true
+end
+
 --// ===================== MAIN MATCH PIPELINE =====================
 RX.autoTaserStep = function()
     if not S.autoTaser then return end
@@ -899,6 +975,11 @@ RX.matchTick = function()
 
     -- 2) Gun in hand: shoot Gofan
     local gun = RX.gunTool()
+    if gun and S.autoShoot and info.ammo <= 0 and info.gofanState ~= "Dead" then
+        S.phase = "no ammo"
+        if not RX.resetForAmmo(info) then RX.notify("out of ammo") end
+        return
+    end
     if gun and S.autoShoot then
         S.phase = "shoot"
         if os.clock() >= S.nextShot and info.gofanState ~= "Dead" then
@@ -1229,7 +1310,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.1")
+Window:SetVersion("v0.2")
 
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -1294,6 +1375,12 @@ if S.isMatch then
         Text = "Auto Shoot",
         Default = S.autoShoot,
         Callback = function(v) S.autoShoot = v == true; RX.savePrefs() end,
+    })
+    ui.resetNoAmmoToggle = AutoBox:AddToggle("ResetNoAmmo", {
+        Text = "Reset When Out of Ammo",
+        Tooltip = "Gofan still up and no ammo: reset to drop the gun parts and craft a full gun again (only with 2+ lives)",
+        Default = S.resetNoAmmo,
+        Callback = function(v) S.resetNoAmmo = v == true; RX.savePrefs() end,
     })
     AutoBox:AddButton({
         Text = "Reset Search",
@@ -1580,6 +1667,17 @@ MenuBox:AddLabel("Toggle UI"):AddKeyPicker("MenuKeybind", {
     Text = "Toggle UI",
     Mode = "Toggle",
 })
+ui.antiAfkToggle = MenuBox:AddToggle("AntiAfk", {
+    Text = "Anti AFK",
+    Default = S.antiAfk,
+    Callback = function(v) S.antiAfk = v == true; RX.savePrefs() end,
+})
+ui.autoReconnectToggle = MenuBox:AddToggle("AutoReconnect", {
+    Text = "Auto Reconnect",
+    Tooltip = "If you get disconnected or kicked, rejoins the lobby and loads the HUB again",
+    Default = S.autoReconnect,
+    Callback = function(v) S.autoReconnect = v == true; RX.savePrefs() end,
+})
 MenuBox:AddToggle("AlwaysOnTop", {
     Text = "Always on top",
     Default = false,
@@ -1849,6 +1947,11 @@ RX.statusTable = function()
         autoBreath = S.autoBreath,
         autoTaser = S.autoTaser,
         autoHide = S.autoHide,
+        antiAfk = S.antiAfk,
+        antiAfkCount = S.antiAfkCount,
+        autoReconnect = S.autoReconnect,
+        resetNoAmmo = S.resetNoAmmo,
+        ammoResets = S.ammoResets,
         phase = S.phase,
         message = S.message,
         rounds = S.rounds,
@@ -1908,6 +2011,9 @@ control.OnInvoke = function(cmd, arg)
                     elseif k == "autoBreath" then setToggle("autoBreath", "autoBreathToggle", v)
                     elseif k == "autoTaser" then setToggle("autoTaser", "autoTaserToggle", v)
                     elseif k == "autoHide" then setToggle("autoHide", "autoHideToggle", v)
+                    elseif k == "antiAfk" then setToggle("antiAfk", "antiAfkToggle", v)
+                    elseif k == "autoReconnect" then setToggle("autoReconnect", "autoReconnectToggle", v)
+                    elseif k == "resetNoAmmo" then setToggle("resetNoAmmo", "resetNoAmmoToggle", v)
                     elseif k == "esp" and type(v) == "table" then
                         for kk, vv in pairs(v) do
                             if S.esp[kk] ~= nil then S.esp[kk] = vv end
@@ -1973,6 +2079,9 @@ do
     end
 end
 
+pcall(RX.hookAntiAfk)
+pcall(RX.hookReconnect)
+
 --// ===================== BOOT =====================
 RX.loadPrefs()
 RX.ensureReloadQueue()
@@ -1989,6 +2098,9 @@ do
     if ui.autoBreathToggle then pcall(function() ui.autoBreathToggle:SetValue(S.autoBreath) end) end
     if ui.autoTaserToggle then pcall(function() ui.autoTaserToggle:SetValue(S.autoTaser) end) end
     if ui.autoHideToggle then pcall(function() ui.autoHideToggle:SetValue(S.autoHide) end) end
+    if ui.antiAfkToggle then pcall(function() ui.antiAfkToggle:SetValue(S.antiAfk) end) end
+    if ui.autoReconnectToggle then pcall(function() ui.autoReconnectToggle:SetValue(S.autoReconnect) end) end
+    if ui.resetNoAmmoToggle then pcall(function() ui.resetNoAmmoToggle:SetValue(S.resetNoAmmo) end) end
 end
 
 getgenv().__frutuosoGoofDebug = { RX = RX, S = S, ui = ui }
