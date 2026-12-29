@@ -3172,7 +3172,7 @@ RX.indexSell = function(area, missing)
         S.indexLast = RX.wandName(spare.key) .. ": protected wand (vault), not sold"
         return false
     end
-    local ok, res = pcall(function() return Rem.SellBatch:InvokeServer({ { n = spare.n, id = spare.key, spec = spare.spec } }, true) end)
+    local ok, res = pcall(function() return Rem.SellBatch:InvokeServer({ { n = spare.n, id = spare.key, spec = spare.spec } }, false) end)
     local sold = ok and type(res) == "table" and tonumber(res.sold) or 0
     if sold > 0 then
         S.indexSold = S.indexSold + sold
@@ -3580,7 +3580,9 @@ RX.sellWandsTick = function()
         if u and vu[u] then table.remove(items, i) end
     end
     if #items == 0 then return end
-    local ok, res = pcall(function() return Rem.SellBatch:InvokeServer(items, true) end)
+    -- same call as the bag's own Sell button (second arg false): sells from anywhere and pays
+    -- the same Essence; true is the Sell stand mode and is refused away from the stand
+    local ok, res = pcall(function() return Rem.SellBatch:InvokeServer(items, false) end)
     if ok and type(res) == "table" and (tonumber(res.sold) or 0) > 0 then
         S.sellWandSold = S.sellWandSold + res.sold
         S.sellWandEssence = S.sellWandEssence + (tonumber(res.essence) or 0)
@@ -3616,7 +3618,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.18")
+Window:SetVersion("v0.10.19")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
@@ -4359,7 +4361,9 @@ SaveManager:SetLibrary(Library)
 SaveManager:IgnoreThemeSettings()
 -- HuntGoal lives in the script prefs only: an old autoload config must not put it back to the
 -- full-team plan a few seconds after every load
-SaveManager:SetIgnoreIndexes({ "MenuKeybind", "HuntGoal" })
+-- SellWands: picks live in prefs (sellWandKeys) and the list is rebuilt per area; a config saved
+-- with an empty list wiped the picks on every load (Auto Sell then sold nothing)
+SaveManager:SetIgnoreIndexes({ "MenuKeybind", "HuntGoal", "SellWands" })
 ThemeManager:SetFolder("FrutuosoHUB")
 SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
 SaveManager:BuildConfigSection(ConfigTab)
