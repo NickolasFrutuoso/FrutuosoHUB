@@ -1157,66 +1157,8 @@ RX.craftChance = function(count)
 end
 
 -- eligible wands for a machine: { {id, n} } with n = free copies, most copies first
--- GoldenCraft(key, count, variant, nil, {}) lets the server pick WHICH copies go in, and it
--- has been taking enchanted / levelled copies too (77 enchant records lost their wand, incl.
--- the hunt keepers). So a key is only fused while every bag copy of it is plain (Lv1, 0 xp,
--- no enchant, not locked, not graded); otherwise it is skipped completely.
--- One pass over the bag for every key (cached 2 s): the machine, summon and index ticks ask
--- for many keys per loop, and a pass per key (~110 keys x ~1000 copies) made each loop take
--- seconds on phones, which slowed everything sharing the loop (Auto Hunt: 1 roll / 30 s).
-RX.fuseCache = { data = nil, at = 0 }
-RX.fuseScan = function()
-    local cache = RX.fuseCache
-    if cache.data and os.clock() - cache.at < 2 then return cache.data end
-    local data = {}
-    local WL, E = MOD.WandLevels, MOD.Enchants
-    local okI, inv = false, nil
-    if WL then okI, inv = pcall(WL.inventoryCopies, P) end
-    -- locked copies (Inventory.locked: by uid, or a whole key) are never picked or counted
-    local locked = {}
-    if MOD.Inventory and type(MOD.Inventory.locked) == "function" then
-        local okL, l = pcall(MOD.Inventory.locked, P)
-        if okL and type(l) == "table" then locked = l end
-    end
-    if okI and type(inv) == "table" then
-        for _, c in pairs(inv) do
-            local d = data[c.key]
-            if not d then d = { plain = 0, valuable = false, uids = {} }; data[c.key] = d end
-            local special = (tonumber(c.lv) or 1) > 1 or (tonumber(c.xp) or 0) > 0
-                or (c.uid and locked[c.uid]) or locked[c.key]
-            if not special and c.uid and E then
-                local okE, yes = false, nil
-                if type(E.enchanted) == "function" then okE, yes = pcall(E.enchanted, P, c.uid) end
-                if okE then
-                    special = yes == true
-                else
-                    -- no Enchants.enchanted (or it failed): fall back to the enchant record
-                    local rec = RX.enchantRec(c.uid)
-                    special = rec ~= nil and ((rec[1] or "") ~= "" or (rec[2] or "") ~= "")
-                end
-            end
-            if special then
-                d.valuable = true
-            else
-                d.plain = d.plain + (tonumber(c.n) or 1)
-                if c.uid and (tonumber(c.n) or 1) == 1 then d.uids[#d.uids + 1] = c.uid end
-            end
-        end
-        cache.data, cache.at = data, os.clock()
-    end
-    return data
-end
-
-RX.fusePlain = function(key)
-    local d = RX.fuseScan()[key]
-    if not d then return 0, false, {} end
-    return d.plain, d.valuable, d.uids
-end
-
--- A key that also has enchanted / levelled copies is fused with an explicit list of plain
--- copies (GoldenCraft 5th argument = uids, like picking copies in the machine UI), so the server
--- cannot choose a valuable one. If the server refuses the list the key is left alone (10 min).
-RX.fuseRefused = {}
+-- keys skipped for the rest of the current machine visit (filled by RX.runMachineBatch)
+RX.batchSkip = {}
 
 RX.eligibleWands = function(variant)
     local out = {}
@@ -1231,15 +1173,11 @@ RX.eligibleWands = function(variant)
             if okP and tier == from and not (S.autoHunt and tostring(base) == S.huntBase) then
                 local okK, nextKey = pcall(T.key, base, from + 1)
                 if okK and D.ById[nextKey] then
+                    -- Inventory.sellable = owned - equipped - locked (the game's own count); only
+                    -- equipped and padlocked copies stay out of the machines
                     local okS, free = pcall(Inv.sellable, P, k)
                     free = okS and tonumber(free) or 0
-                    local plain, valuable, uids = RX.fusePlain(k)
-                    if valuable then
-                        local refusedAt = RX.fuseRefused[k]
-                        free = (refusedAt and os.clock() - refusedAt < 600) and 0 or #uids
-                    else
-                        free = math.min(free, plain)
-                    end
+                    if RX.batchSkip[k] then free = 0 end
                     if free > 0 then out[#out + 1] = { id = k, n = free } end
                 end
             end
@@ -1297,20 +1235,8 @@ RX.craft = function(silent)
         if not silent then RX.say(why) end
         return false, why
     end
-    local _, valuable, uids = RX.fusePlain(key)
-    local picks = {}
-    if valuable then
-        for i = 1, count do
-            if not uids[i] then
-                S.lastCraft = key .. ": not enough plain copies to pick"
-                return false, S.lastCraft
-            end
-            picks[i] = uids[i]
-        end
-    end
     local function call()
-        local ok, res = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, picks) end)
-        RX.fuseCache.at = 0
+        local ok, res = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
         return ok, res
     end
     local ok, res = call()
@@ -1332,13 +1258,9 @@ RX.craft = function(silent)
         return true, res
     end
     local reason = ok and type(res) == "table" and tostring(res.reason or res.message or "rejected") or tostring(res)
-    if valuable and not reason:lower():find("stand at") then
-        RX.fuseRefused[key] = os.clock()
-        reason = key .. " (picked copies) refused: " .. reason
-    end
-    S.lastCraft = reason
-    if not silent then RX.say(reason) end
-    return false, reason
+    S.lastCraft = key .. ": " .. reason
+    if not silent then RX.say(S.lastCraft) end
+    return false, reason, key
 end
 
 -- one visit: craft everything that is ready (Gold -> Diamond -> Rainbow), then hand the character
@@ -1350,22 +1272,38 @@ RX.runMachineBatch = function(allowWhenOff)
     if not key then return false end
     S.machineBusy = true
     task.spawn(function()
-        local n, fails = 0, 0
-        while S.alive and (S.autoMachine or allowWhenOff) and n < 300 do
+        -- a visit only ends when no wand has enough free copies left: a wand that fails twice
+        -- is skipped for the rest of this visit instead of ending the whole visit
+        local n, fails, waits, keyFails = 0, 0, 0, {}
+        table.clear(RX.batchSkip)
+        while S.alive and (S.autoMachine or allowWhenOff) and n < 2000 do
             local _, k = RX.craftPick()
             if not k then break end
             RX.holdStation("machine", 6)
-            local fired = RX.craft(true)
+            local fired, reason, failedKey = RX.craft(true)
             if fired then
                 n = n + 1
-                fails = 0
+                fails, waits = 0, 0
             else
-                fails = fails + 1
-                if fails >= 3 then break end
+                local low = tostring(reason):lower()
+                if low:find("slow") or low:find("wait") or low:find("busy") then
+                    -- the server asked to wait: not a failure of the wand, retry after a pause
+                    -- (at most 30 waits in a row so a stuck server cannot hold the visit forever)
+                    waits = waits + 1
+                    if waits >= 30 then break end
+                else
+                    fails = fails + 1
+                    if failedKey then
+                        keyFails[failedKey] = (keyFails[failedKey] or 0) + 1
+                        if keyFails[failedKey] >= 2 then RX.batchSkip[failedKey] = true end
+                    end
+                    if fails >= 12 then break end
+                end
                 task.wait(1)
             end
             task.wait(0.45)
         end
+        table.clear(RX.batchSkip)
         if n > 0 then S.lastCraft = S.lastCraft .. " | " .. n .. " this visit" end
         RX.releaseStation("machine")
         S.nextMachine = os.clock() + 5
@@ -2840,9 +2778,7 @@ end
 RX.indexFree = function(key)
     local Inv = MOD.Inventory
     local ok, n = pcall(Inv.sellable, P, key)
-    local plain, valuable = RX.fusePlain(key)
-    if valuable then return 0 end
-    return math.min(ok and tonumber(n) or 0, plain)
+    return ok and tonumber(n) or 0
 end
 
 -- {area, wand, tier, key, rank, pulls (expected summoned wands, nil = odds unknown)}
@@ -2978,9 +2914,7 @@ RX.indexCraft = function(key, variant, count, m)
     S.indexCraftAt = os.clock()
     task.spawn(function()
         local function call()
-            local okC, resC = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
-            RX.fuseCache.at = 0
-            return okC, resC
+            return pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
         end
         RX.releaseStation("enchant")
         RX.holdStation("index", 8)
@@ -3379,7 +3313,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.8")
+Window:SetVersion("v0.10.9")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
