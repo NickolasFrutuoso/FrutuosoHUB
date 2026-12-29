@@ -196,6 +196,7 @@ local S = {
     lastPotion = "",
     autoEnchant = false,
     enchantWand = "slot:1",
+    enchantAllowTeam = false,
     enchantPlan = "Slot 1",
     enchantUnlock = false,
     enchantTargets1 = {},
@@ -218,6 +219,7 @@ local S = {
     lastEnchant = "",
     autoHunt = false,
     huntBase = "SoulOfCreation",
+    huntGoal = "Full Team (12)",
     huntMaxCost = 20e6,
     huntLowGems = 5e9,
     huntResumeGems = 40e9,
@@ -290,7 +292,7 @@ local S = {
     prefsFile = "FrutuosoSummonAWand/prefs.json",
     connections = {},
 }
-local PREF_KEYS = { "keepAutoAttack", "calmSummon", "fuseWhenFull", "autoFarm", "farmArea", "farmMutations", "autoSummon", "summonArea", "sellWandKeys", "autoSellWands", "sellWandVariants", "summonCount", "summonReserve", "autoBubbles", "autoAuras", "autoUpgrades", "upgradeReserve", "autoMachine", "machineVariant", "machineKey", "machineCount", "machineSet", "machineKeep", "autoFish", "autoDig", "antiAfk", "autoBuyPotions", "potionBuyTypes", "potionBuyRarities", "potionUseTypes", "potionReserve", "autoUsePotions", "autoEnchant", "enchantWand", "enchantPlan", "enchantUnlock", "enchantTargets1", "enchantTargets2", "enchantProtect", "enchantReserve", "enchantMaxCost", "enchantMaxRolls", "autoClaims", "autoSellDupes", "autoHunt", "huntBase", "huntMaxCost", "huntLowGems", "huntResumeGems", "huntTeamPreset", "autoIndex", "indexBudget", "indexSell", "indexChances", "huntKeep", "presets", "farmPreset", "huntFocus", "presetSel", "presetSavedAt" }
+local PREF_KEYS = { "keepAutoAttack", "calmSummon", "fuseWhenFull", "autoFarm", "farmArea", "farmMutations", "autoSummon", "summonArea", "sellWandKeys", "autoSellWands", "sellWandVariants", "summonCount", "summonReserve", "autoBubbles", "autoAuras", "autoUpgrades", "upgradeReserve", "autoMachine", "machineVariant", "machineKey", "machineCount", "machineSet", "machineKeep", "autoFish", "autoDig", "antiAfk", "autoBuyPotions", "potionBuyTypes", "potionBuyRarities", "potionUseTypes", "potionReserve", "autoUsePotions", "autoEnchant", "enchantWand", "enchantAllowTeam", "enchantPlan", "enchantUnlock", "enchantTargets1", "enchantTargets2", "enchantProtect", "enchantReserve", "enchantMaxCost", "enchantMaxRolls", "autoClaims", "autoSellDupes", "autoHunt", "huntBase", "huntGoal", "huntMaxCost", "huntLowGems", "huntResumeGems", "huntTeamPreset", "autoIndex", "indexBudget", "indexSell", "indexChances", "huntKeep", "presets", "farmPreset", "huntFocus", "presetSel", "presetSavedAt" }
 local RX = {}
 local ui = {}
 local Window
@@ -446,6 +448,7 @@ RX.loadPrefs = function()
     S.huntLowGems = math.max(0, tonumber(S.huntLowGems) or 5e9)
     S.huntResumeGems = math.max(0, tonumber(S.huntResumeGems) or 40e9)
     if type(S.huntTeamPreset) ~= "string" then S.huntTeamPreset = "Preset 4" end
+    if not table.find(RX.HUNT_GOALS, S.huntGoal) then S.huntGoal = RX.HUNT_GOALS[1] end
     for _, k in ipairs({ "enchantTargets1", "enchantTargets2", "enchantProtect" }) do
         if type(S[k]) ~= "table" then S[k] = {} end
     end
@@ -1160,6 +1163,111 @@ end
 -- keys skipped for the rest of the current machine visit (filled by RX.runMachineBatch)
 RX.batchSkip = {}
 
+-- Keys with a padlocked copy never go into a machine: GoldenCraft(key, count, variant, nil, {})
+-- lets the server pick which copies are used, and it took padlocked (and enchanted) copies too
+-- (the Auto Hunt pairs vanished while Soul of Creation was fused). WandStacks lists every bag
+-- copy as "key|lv|xp|n|uid"; Inventory.locked holds locked uids (and whole keys). Cached 2 s.
+RX.lockedKeysCache = { at = 0, set = {} }
+RX.lockedKeys = function()
+    local c = RX.lockedKeysCache
+    if os.clock() - c.at < 2 then return c.set end
+    local set = {}
+    local Inv = MOD.Inventory
+    local okL, locked = false, nil
+    if Inv and type(Inv.locked) == "function" then okL, locked = pcall(Inv.locked, P) end
+    if okL and type(locked) == "table" and next(locked) ~= nil then
+        for entry in string.gmatch(tostring(P:GetAttribute("WandStacks") or ""), "[^,]+") do
+            local parts = string.split(entry, "|")
+            local key, uid = parts[1], parts[5]
+            if key and (locked[key] or (uid and uid ~= "" and locked[uid])) then set[key] = true end
+        end
+    end
+    c.at, c.set = os.clock(), set
+    return set
+end
+
+--// ===================== VAULT (wands that must never be used) =====================
+-- RX.vaultUids(): every copy that nothing in this script may sell, fuse or roll by accident:
+--   1) equipped wands  2) every copy saved in ANY team preset  3) the Auto Hunt pairs (huntKeep)
+--   4) padlocked copies  5) any copy with slot 2 OPEN holding a secret enchant (slot 2 still
+--   closed: not kept, its slot 1 keeps being rolled to open slot 2).
+-- RX.vaultKeys(): wands (keys) that have a vault copy in the bag; such a key never goes into a
+-- machine at all (the machine lets the server pick the copies). Cached 2 s; force = fresh read.
+RX.vaultCache = { at = 0, uids = {}, keys = {}, why = {} }
+RX.vaultRead = function(force)
+    local c = RX.vaultCache
+    if not force and os.clock() - c.at < 2 then return c end
+    local uids, keys, why = {}, {}, {}
+    local function add(uid, reason) if uid and uid ~= "" and not uids[uid] then uids[uid] = true; why[uid] = reason end end
+    local WL, E, Inv = MOD.WandLevels, MOD.Enchants, MOD.Inventory
+    if WL then
+        local okE, eq = pcall(WL.equipped, P)
+        if okE and type(eq) == "table" then for _, v in pairs(eq) do if type(v) == "table" then add(v.uid, "equipped") end end end
+    end
+    for name, list in pairs(type(S.presets) == "table" and S.presets or {}) do
+        if type(list) == "table" then for _, t in ipairs(list) do if type(t) == "table" then add(t.uid, "preset " .. tostring(name)) end end end
+    end
+    for _, u in ipairs(type(S.huntKeep) == "table" and S.huntKeep or {}) do add(u, "Auto Hunt pair") end
+    local locked = {}
+    if Inv and type(Inv.locked) == "function" then
+        local okL, l = pcall(Inv.locked, P)
+        if okL and type(l) == "table" then locked = l end
+    end
+    local rec = E and type(E.read) == "function" and select(2, pcall(E.read, P)) or {}
+    if type(rec) ~= "table" then rec = {} end
+    for entry in string.gmatch(tostring(P:GetAttribute("WandStacks") or ""), "[^,]+") do
+        local parts = string.split(entry, "|")
+        local key, uid = parts[1], parts[5]
+        if key and key ~= "" then
+            if locked[key] then keys[key] = true end
+            if uid and uid ~= "" then
+                if locked[uid] then add(uid, "padlocked") end
+                local r = rec[uid]
+                if type(r) == "table" and (tonumber(r[3]) or 1) >= 2 then
+                    for i = 1, 2 do
+                        local def = RX.enchantDef(r[i])
+                        if def and def.kind == "secret" then add(uid, "has " .. tostring(def.name)) end
+                    end
+                end
+                if uids[uid] then keys[key] = true end
+            end
+        end
+    end
+    c.at, c.uids, c.keys, c.why = os.clock(), uids, keys, why
+    return c
+end
+RX.vaultUids = function(force) return RX.vaultRead(force).uids end
+RX.vaultKeys = function(force) return RX.vaultRead(force).keys end
+-- the copies the Auto Hunt must never roll: equipped, any preset, finished hunt pairs
+RX.teamUids = function()
+    local set = {}
+    for u, reason in pairs(RX.vaultRead().why) do
+        if reason == "equipped" or reason == "Auto Hunt pair" or tostring(reason):find("^preset ") then set[u] = true end
+    end
+    return set
+end
+
+-- padlock every vault copy still in the bag, so the game's own sell / Sell Duplicates rules
+-- protect it too (one try per copy every 30 s). Hunt "secret hold" copies are left alone when
+-- the server refuses rolls on padlocked wands (RX.holdNoLock).
+RX.vaultLockTry = {}
+RX.vaultLockTick = function()
+    if not (Rem.SetLocked and MOD.Inventory) then return end
+    local v = RX.vaultRead()
+    for entry in string.gmatch(tostring(P:GetAttribute("WandStacks") or ""), "[^,]+") do
+        local parts = string.split(entry, "|")
+        local key, uid = parts[1], parts[5]
+        if uid and v.uids[uid] and not (RX.holdNoLock and tostring(v.why[uid]):find("^has ")) and os.clock() > (RX.vaultLockTry[uid] or 0) then
+            local okL, isL = pcall(MOD.Inventory.isLocked, P, key, uid)
+            if not (okL and isL == true) then
+                RX.vaultLockTry[uid] = os.clock() + 30
+                pcall(function() Rem.SetLocked:InvokeServer(key, true, uid) end)
+                RX.vaultCache.at = 0
+            end
+        end
+    end
+end
+
 RX.eligibleWands = function(variant)
     local out = {}
     local Inv, T, D = MOD.Inventory, MOD.Tiers, MOD.WandDefs
@@ -1177,7 +1285,7 @@ RX.eligibleWands = function(variant)
                     -- equipped and padlocked copies stay out of the machines
                     local okS, free = pcall(Inv.sellable, P, k)
                     free = okS and tonumber(free) or 0
-                    if RX.batchSkip[k] then free = 0 end
+                    if RX.batchSkip[k] or RX.lockedKeys()[k] or RX.vaultKeys()[k] then free = 0 end
                     if free > 0 then out[#out + 1] = { id = k, n = free } end
                 end
             end
@@ -1235,6 +1343,11 @@ RX.craft = function(silent)
         if not silent then RX.say(why) end
         return false, why
     end
+    -- last guard right before the server call: fresh vault read
+    if RX.vaultKeys(true)[key] then
+        S.lastCraft = key .. ": protected wand (vault), skipped"
+        return false, S.lastCraft, key
+    end
     local function call()
         local ok, res = pcall(function() return Rem.GoldenCraft:InvokeServer(key, count, variant, nil, {}) end)
         return ok, res
@@ -1276,6 +1389,7 @@ RX.runMachineBatch = function(allowWhenOff)
         -- is skipped for the rest of this visit instead of ending the whole visit
         local n, fails, waits, keyFails = 0, 0, 0, {}
         table.clear(RX.batchSkip)
+        RX.vaultRead(true)
         while S.alive and (S.autoMachine or allowWhenOff) and n < 2000 do
             local _, k = RX.craftPick()
             if not k then break end
@@ -2051,6 +2165,11 @@ RX.enchantTick = function()
     if RX.stationBusy("enchant") then return end
     local w = RX.enchantResolve()
     if not w then S.enchantPhase = "select a wand"; S.nextEnchant = now + 3; return end
+    if w.uid and RX.teamUids()[w.uid] and not S.enchantAllowTeam then
+        S.enchantPhase = "protected: this wand is in a preset / equipped (turn on Allow Preset Wands)"
+        S.nextEnchant = now + 5
+        return
+    end
     local okS, st = pcall(function() return Rem.Enchant:InvokeServer("state", w.target) end)
     if not okS or type(st) ~= "table" or not st.ok then
         local reason = okS and type(st) == "table" and tostring(st.reason or "") or tostring(st)
@@ -2121,12 +2240,22 @@ RX.HUNT_PLAN = {
     { id = "FourLeaf", n = 1 },
     { id = "PrismaticSurge", n = 1 },
 }
+-- "Bond Wand" goal: just ONE copy of the base wand with Secret Hunter + Lucky III in the bag,
+-- to replace an off-base wand in the team (Celestial Bond counts only same-base wands). Equipped
+-- copies and other wands are not counted for it, and the team preset is left alone.
+RX.HUNT_GOALS = { "Full Team (12)", "Bond Wand: Secret Hunter + Lucky III" }
+RX.HUNT_PLAN_BOND = {
+    { id = "SecretHunter", n = 1 },
+    { id = "Lucky", lvl = 3, n = 1 },
+}
+RX.huntBondGoal = function() return S.huntGoal == RX.HUNT_GOALS[2] end
+RX.huntPlan = function() return RX.huntBondGoal() and RX.HUNT_PLAN_BOND or RX.HUNT_PLAN end
 RX.PRESET_NAMES = { "Preset 1", "Preset 2", "Preset 3", "Preset 4", "Preset 5" }
 
 RX.huntPlanKey = function(text)
     local def, lvl = RX.enchantDef(text)
     if not def then return nil end
-    for _, p in ipairs(RX.HUNT_PLAN) do
+    for _, p in ipairs(RX.huntPlan()) do
         if p.id == def.id and (lvl or 1) >= (p.lvl or 1) then return p.id end
     end
     return nil
@@ -2236,13 +2365,52 @@ RX.huntPairOk = function(need, a, b)
     return RX.huntFeasible(t, RX.huntWandsLeft(need) - 1)
 end
 
+-- Finished pairs on OTHER wands also count (never rolled): the equipped wands and the ones
+-- saved in the Hunt Team preset, e.g. a Diamond Infinite Ascension with Secret Hunter + Lucky III.
+-- A preset entry only counts while that copy still exists (its uid is in WandStacks).
+RX.huntExtras = function()
+    local out, seen = {}, {}
+    local base = tostring(S.huntBase or "")
+    local function add(key, uid, equipped)
+        if not (key and uid) or seen[uid] or RX.huntBaseOf(key) == base then return end
+        seen[uid] = true
+        local rec = RX.enchantRec(uid) or {}
+        out[#out + 1] = { key = key, uid = uid, rec = rec, slots = tonumber(rec[3]) or 1, rolls = tonumber(rec[4]) or 0,
+            cost = math.huge, equipped = equipped, extra = true }
+    end
+    local WL = MOD.WandLevels
+    if WL then
+        local okE, eq = pcall(WL.equipped, P)
+        local keys = string.split(tostring(P:GetAttribute("WandDrones") or ""), ",")
+        if okE and type(eq) == "table" then
+            for i, v in ipairs(eq) do if type(v) == "table" then add(keys[i], v.uid, true) end end
+        end
+    end
+    local team = S.presets and S.presets[S.huntTeamPreset]
+    local stacks = tostring(P:GetAttribute("WandStacks") or "")
+    if type(team) == "table" then
+        for _, t in ipairs(team) do
+            if t.uid and stacks:find(tostring(t.uid), 1, true) then add(t.key, t.uid, false) end
+        end
+    end
+    return out
+end
+
 -- finished pairs (c.counted = {id = slot}) and what the plan still needs
 RX.huntTally = function(copies)
     local need = {}
-    for _, p in ipairs(RX.HUNT_PLAN) do need[p.id] = p.n end
+    for _, p in ipairs(RX.huntPlan()) do need[p.id] = p.n end
     local kept = RX.setOf(S.huntKeep)
     local cands = {}
+    local all = {}
+    local bond = RX.huntBondGoal()
     for _, c in ipairs(copies) do
+        if not (bond and c.equipped) then all[#all + 1] = c end
+    end
+    if not bond then
+        for _, x in ipairs(RX.huntExtras()) do all[#all + 1] = x end
+    end
+    for _, c in ipairs(all) do
         c.counted, c.nCounted = nil, 0
         if c.slots >= 2 then
             local a, b = RX.huntPlanKey(c.rec[1]), RX.huntPlanKey(c.rec[2])
@@ -2253,7 +2421,8 @@ RX.huntTally = function(copies)
         end
     end
     table.sort(cands, function(x, y)
-        local kx, ky = kept[x.uid] and 1 or 0, kept[y.uid] and 1 or 0
+        local kx = (x.extra and 2) or (kept[x.uid] and 1) or 0
+        local ky = (y.extra and 2) or (kept[y.uid] and 1) or 0
         if kx ~= ky then return kx > ky end
         return tostring(x.uid) < tostring(y.uid)
     end)
@@ -2269,12 +2438,47 @@ RX.huntTally = function(copies)
     return keepers, need
 end
 
+-- A copy with slot 2 OPEN holding a SECRET the plan still needs is never dropped: no Next Copy
+-- At limit for it (Gems are spent until its pair is found) and it is padlocked so nothing can
+-- sell or fuse it. With slot 2 still closed a secret in slot 1 is worthless: slot 1 keeps being
+-- rolled until slot 2 opens (2% per roll), like any other copy.
+RX.holdNoLock = false
+RX.huntSecretHold = function(c, need)
+    if c.extra or c.equipped or c.slots < 2 then return false end
+    for i = 1, 2 do
+        local d = RX.enchantDef(c.rec[i])
+        local id = RX.huntPlanKey(c.rec[i])
+        if d and d.kind == "secret" and id and (need[id] or 0) > 0 then return true, i end
+    end
+    return false
+end
+
 -- what to roll on copy c: slot, why  (nil = c cannot be used)
+-- Hard rule on top of the plan logic: once slot 2 is open, a slot holding a secret is never rolled.
 RX.huntPlanFor = function(c, need)
+    local slot, why = RX.huntPlanForRaw(c, need)
+    if slot and c.slots >= 2 then
+        local d = RX.enchantDef(c.rec[slot])
+        if d and d.kind == "secret" then return nil end
+    end
+    return slot, why
+end
+RX.huntPlanForRaw = function(c, need)
     if c.equipped then return nil end
+    if RX.teamUids()[c.uid] then return nil end
     if c.slots < 2 then
-        if RX.huntProtected(c.rec[1], need) then return nil end
+        local d1 = RX.enchantDef(c.rec[1])
+        local id1 = RX.huntPlanKey(c.rec[1])
+        -- a needed secret in slot 1 does not stop the slot 2 opening
+        if not (d1 and d1.kind == "secret" and id1 and (need[id1] or 0) > 0) and RX.huntProtected(c.rec[1], need) then return nil end
         return 1, "opening slot 2 (2%/roll)"
+    end
+    local hold, hs = RX.huntSecretHold(c, need)
+    if hold then
+        -- only the other slot is ever rolled: the needed secret stays
+        local other = hs == 1 and 2 or 1
+        if RX.huntProtected(c.rec[other], need) then return nil end
+        return other, "slot " .. other .. " (keeping " .. RX.enchantTitle(c.rec[hs]) .. ")"
     end
     local a, b = RX.huntPlanKey(c.rec[1]), RX.huntPlanKey(c.rec[2])
     local okA, okB = RX.huntFirstOk(need, a), RX.huntFirstOk(need, b)
@@ -2290,7 +2494,10 @@ end
 -- slot 2 already open, then the cheapest fresh copy.
 RX.huntPick = function(copies, keepers, need)
     local cap = RX.huntCap()
-    local function cheap(c) return (cap <= 0 or c.cost < cap) and not S.huntSkip[c.uid] end
+    local function cheap(c)
+        if RX.huntSecretHold(c, need) then return true end
+        return (cap <= 0 or c.cost < cap) and not S.huntSkip[c.uid]
+    end
     local isKeeper = {}
     for _, k in ipairs(keepers) do isKeeper[k.uid] = true end
     if S.huntFocus and S.huntFocus ~= "" then
@@ -2312,6 +2519,7 @@ RX.huntPick = function(copies, keepers, need)
             if slot then
                 local half = c.slots >= 2 and (RX.huntFirstOk(need, RX.huntPlanKey(c.rec[1])) or RX.huntFirstOk(need, RX.huntPlanKey(c.rec[2])))
                 local rank = half and 0 or (c.slots >= 2 and 1 or 2)
+                if RX.huntSecretHold(c, need) then rank = -1 end
                 if not best or rank < bestRank or (rank == bestRank and c.cost < best.c.cost) then
                     best, bestRank = { c = c, slot = slot, why = why }, rank
                 end
@@ -2349,8 +2557,41 @@ RX.huntLockFinished = function(keepers, need)
     end
 end
 
+-- padlock the copies that hold a needed secret (RX.huntSecretHold) as soon as they appear
+RX.huntLockHolds = function(copies, need)
+    if not Rem.SetLocked then return end
+    local Inv = MOD.Inventory
+    local kept = RX.setOf(S.huntKeep)
+    for _, c in ipairs(copies) do
+        local d1 = RX.enchantDef(c.rec[1])
+        if c.slots < 2 and not c.equipped and not kept[c.uid] and d1 and d1.kind == "secret" and RX.huntPlanKey(c.rec[1])
+            and os.clock() > (S.huntLockTry[c.uid] or 0) then
+            local okL, isL = pcall(function() return Inv.isLocked(P, c.key, c.uid) end)
+            if okL and isL == true then
+                S.huntLockTry[c.uid] = os.clock() + 15
+                pcall(function() Rem.SetLocked:InvokeServer(c.key, false, c.uid) end)
+            end
+        end
+    end
+    for _, c in ipairs(copies) do
+        if RX.huntSecretHold(c, need) and not RX.holdNoLock then
+            S.huntSkip[c.uid] = nil
+            local okL, isL = pcall(function() return Inv.isLocked(P, c.key, c.uid) end)
+            if not (okL and isL == true) and os.clock() > (S.huntLockTry[c.uid] or 0) then
+                S.huntLockTry[c.uid] = os.clock() + 15
+                local ok, res = pcall(function() return Rem.SetLocked:InvokeServer(c.key, true, c.uid) end)
+                if ok and type(res) == "table" and res.locked ~= false and res.ok ~= false then
+                    local _, slot = RX.huntSecretHold(c, need)
+                    RX.huntLog("Locked (secret kept)", RX.wandName(c.key) .. ": " .. RX.enchantTitle(c.rec[slot or 1]), "Gold")
+                end
+            end
+        end
+    end
+end
+
 -- the finished pairs, as they come, are kept in the Hunt Team preset (Preset 4 by default)
 RX.huntSaveTeam = function(keepers)
+    if RX.huntBondGoal() then return end
     local name = S.huntTeamPreset
     if not name or name == "None" or not table.find(RX.PRESET_NAMES, name) then return end
     local list = {}
@@ -2592,6 +2833,7 @@ RX.setAutoHunt = function(v)
     RX.savePrefs()
 end
 
+RX.huntState = { uid = nil, cost = 0, spins = 0, at = 0 }
 RX.huntTick = function()
     if not S.autoHunt or not S.alive or not Rem.Enchant then return end
     local now = os.clock()
@@ -2605,6 +2847,7 @@ RX.huntTick = function()
     local keepers, need = RX.huntTally(copies)
     S.huntKeepers, S.huntNeedNow, S.huntCopyCount = keepers, need, #copies
     RX.huntLockFinished(keepers, need)
+    RX.huntLockHolds(copies, need)
     RX.huntSaveTeam(keepers)
     if RX.huntNeedLeft(need) == 0 then
         S.huntPhase = "done: every plan enchant found"
@@ -2642,7 +2885,15 @@ RX.huntTick = function()
     end
     if RX.stationBusy("enchant") then return end
     local target = { key = c.key, spec = tostring(c.lv or 1) .. ":" .. math.floor(tonumber(c.xp) or 0) .. "~" .. c.uid }
-    local okS, st = pcall(function() return Rem.Enchant:InvokeServer("state", target) end)
+    -- "state" (one server round trip, ~370 ms) only when the copy changes: every "roll" reply
+    -- already carries the next cost and the free spins for that copy
+    local okS, st
+    local hs = RX.huntState
+    if hs.uid == c.uid and os.clock() - hs.at < 30 then
+        okS, st = true, { ok = true, cost = hs.cost, spins = hs.spins }
+    else
+        okS, st = pcall(function() return Rem.Enchant:InvokeServer("state", target) end)
+    end
     if not okS or type(st) ~= "table" or not st.ok then
         local reason = okS and type(st) == "table" and tostring(st.reason or "") or tostring(st)
         if reason:lower():find("station") or reason:lower():find("stand") then
@@ -2660,7 +2911,7 @@ RX.huntTick = function()
     end
     local cost, spins = tonumber(st.cost) or c.cost, tonumber(st.spins) or 0
     local cap = RX.huntCap()
-    if spins <= 0 and cap > 0 and cost >= cap then
+    if spins <= 0 and cap > 0 and cost >= cap and not RX.huntSecretHold(c, need) then
         S.huntSkip[c.uid] = true
         S.nextHunt = now + 0.2
         return
@@ -2675,13 +2926,31 @@ RX.huntTick = function()
     local okR, res = pcall(function() return Rem.Enchant:InvokeServer("roll", target, slot) end)
     S.huntBusy = false
     if not (okR and type(res) == "table" and res.ok) then
+        RX.huntState.uid = nil
         S.huntPhase = okR and type(res) == "table" and tostring(res.reason or res.message or "rejected") or tostring(res)
+        if S.huntPhase:lower():find("lock") and Rem.SetLocked then
+            -- the server will not enchant a padlocked wand: unlock it and stop padlocking holds
+            RX.holdNoLock = true
+            pcall(function() Rem.SetLocked:InvokeServer(c.key, false, c.uid) end)
+            S.nextHunt = os.clock() + 1
+            return
+        end
+        if S.huntPhase:lower():find("slow") then
+            -- the server takes one roll at a time: just retry a moment later
+            S.nextHunt = os.clock() + 0.3
+            return
+        end
         S.huntFails = (S.huntFails or 0) + 1
         if S.huntFails >= 3 then S.huntSkip[c.uid] = true; S.huntFails = 0 end
         S.nextHunt = now + 3
         return
     end
     S.huntFails = 0
+    if tonumber(res.cost) then
+        RX.huntState = { uid = c.uid, cost = tonumber(res.cost), spins = tonumber(res.spins) or 0, at = os.clock() }
+    else
+        RX.huntState.uid = nil
+    end
     S.huntRolls = S.huntRolls + 1
     S.huntSession = S.huntSession + 1
     if spins <= 0 then S.huntSpent = S.huntSpent + cost end
@@ -2694,7 +2963,7 @@ RX.huntTick = function()
     elseif res.unlocked then
         RX.huntLog("Slot 2 opened", RX.wandName(c.key) .. " #" .. S.huntRolls, "Success")
     end
-    S.nextHunt = os.clock() + 0.35
+    S.nextHunt = os.clock()
 end
 
 RX.huntPaint = function()
@@ -2707,7 +2976,7 @@ RX.huntPaint = function()
         S.huntKeepers, S.huntCopyCount, S.huntNeedIdle, S.huntIdleAt = keepers, #copies, need, os.clock()
     end
     local items, have, total = {}, 0, 0
-    for _, p in ipairs(RX.HUNT_PLAN) do
+    for _, p in ipairs(RX.huntPlan()) do
         local got = p.n - math.max(0, need[p.id] or p.n)
         have, total = have + got, total + p.n
         items[#items + 1] = { Name = RX.huntPlanName(p), Value = got .. " / " .. p.n, Tone = got >= p.n and "Success" or (got > 0 and "Warning" or "Muted") }
@@ -2777,6 +3046,7 @@ end
 
 RX.indexFree = function(key)
     local Inv = MOD.Inventory
+    if RX.lockedKeys()[key] or RX.vaultKeys()[key] then return 0 end
     local ok, n = pcall(Inv.sellable, P, key)
     return ok and tonumber(n) or 0
 end
@@ -2897,6 +3167,11 @@ RX.indexSell = function(area, missing)
     if not (S.indexSell and Rem.SellBatch) then return false end
     local spare = RX.indexSpare(area, missing)
     if not spare then return false end
+    local spareUid = tostring(spare.spec or ""):match("~(.+)$")
+    if (spareUid and RX.vaultUids(true)[spareUid]) or RX.vaultKeys(true)[spare.key] then
+        S.indexLast = RX.wandName(spare.key) .. ": protected wand (vault), not sold"
+        return false
+    end
     local ok, res = pcall(function() return Rem.SellBatch:InvokeServer({ { n = spare.n, id = spare.key, spec = spare.spec } }, true) end)
     local sold = ok and type(res) == "table" and tonumber(res.sold) or 0
     if sold > 0 then
@@ -2910,6 +3185,10 @@ RX.indexSell = function(area, missing)
 end
 
 RX.indexCraft = function(key, variant, count, m)
+    if RX.vaultKeys(true)[key] then
+        S.indexLast = RX.wandName(key) .. ": protected wand (vault), not fused"
+        return false
+    end
     S.indexBusy = true
     S.indexCraftAt = os.clock()
     task.spawn(function()
@@ -3202,6 +3481,23 @@ RX.sellDupes = function()
         S.lastSellMsg = "held: Auto Hunt is on (it would sell the plain " .. RX.wandName(S.huntBase) .. " copies)"
         return false, S.lastSellMsg
     end
+    -- Sell Duplicates only keeps locked / equipped / levelled wands: refuse while a vault copy
+    -- in the bag is still without padlock (RX.vaultLockTick padlocks them)
+    do
+        local v = RX.vaultRead(true)
+        for entry in string.gmatch(tostring(P:GetAttribute("WandStacks") or ""), "[^,]+") do
+            local parts = string.split(entry, "|")
+            local uid = parts[5]
+            if uid and v.uids[uid] then
+                local okL, isL = pcall(MOD.Inventory.isLocked, P, parts[1], uid)
+                if not (okL and isL == true) then
+                    pcall(RX.vaultLockTick)
+                    S.lastSellMsg = "held: protected " .. RX.wandName(parts[1]) .. " is not padlocked yet"
+                    return false, S.lastSellMsg
+                end
+            end
+        end
+    end
     local ok, res = pcall(function() return Rem.SellDuplicates:InvokeServer() end)
     if ok and type(res) == "table" and res.ok then
         S.lastSellMsg = "sold " .. tostring(res.sold or res.count or "?")
@@ -3269,12 +3565,19 @@ RX.sellWandsTick = function()
             local rec = c.uid and RX.enchantRec(c.uid)
             local enchanted = rec and ((rec[1] or "") ~= "" or (rec[2] or "") ~= "")
             local n = math.min(tonumber(c.n) or 1, left[key])
+            if c.uid and RX.vaultUids()[c.uid] then n = 0 end
             if n > 0 and not enchanted then
                 left[key] = left[key] - n
                 items[#items + 1] = { n = n, id = key, spec = MOD.WandLevels.spec(c) }
                 if #items >= 150 then break end
             end
         end
+    end
+    if #items == 0 then return end
+    local vu = RX.vaultUids(true)
+    for i = #items, 1, -1 do
+        local u = tostring(items[i].spec or ""):match("~(.+)$")
+        if u and vu[u] then table.remove(items, i) end
     end
     if #items == 0 then return end
     local ok, res = pcall(function() return Rem.SellBatch:InvokeServer(items, true) end)
@@ -3313,7 +3616,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.9")
+Window:SetVersion("v0.10.18")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
@@ -3589,7 +3892,8 @@ ui.machineInfo = UI.Row(MachineStatus, { Label = "Machines", Value = "Gold" })
 ui.machineResult = UI.Row(MachineStatus, { Label = "Last", Value = "—" })
 ui.machineCrafts = UI.Row(MachineStatus, { Label = "Crafts", Value = "0" })
 ui.machineChance = UI.Row(MachineStatus, { Label = "Chance", Value = "—" })
-ui.machineHint = UI.Row(MachineStatus, { Label = "Ready to fuse", Value = "—", Last = true })
+ui.machineHint = UI.Row(MachineStatus, { Label = "Ready to fuse", Value = "—" })
+ui.machineVault = UI.Row(MachineStatus, { Label = "Protected", Value = "—", Last = true })
 
 --// ===================== FISH & DIG TAB =====================
 local FishTab = Window:AddTab("Fish & Dig", "fish")
@@ -3789,6 +4093,12 @@ ui.enchantMaxRollsSlider = EnchantBox:AddSlider("EnchantMaxRolls", {
     Rounding = 0,
     Callback = function(v) S.enchantMaxRolls = math.max(math.floor(tonumber(v) or 0), 0); RX.savePrefs() end,
 })
+ui.enchantAllowTeamToggle = EnchantBox:AddToggle("EnchantAllowTeam", {
+    Text = "Allow Preset Wands",
+    Tooltip = "Off: Auto Enchant never rolls a wand that is equipped, saved in a preset or an Auto Hunt pair",
+    Default = S.enchantAllowTeam,
+    Callback = function(v) S.enchantAllowTeam = v == true; S.nextEnchant = 0; RX.savePrefs() end,
+})
 ui.autoEnchantToggle = EnchantBox:AddToggle("AutoEnchant", {
     Text = "Auto Enchant",
     Default = S.autoEnchant,
@@ -3835,6 +4145,19 @@ RX.huntBaseValues = function()
     end
     return vals, current
 end
+ui.huntGoalDropdown = HuntBox:AddDropdown("HuntGoal", {
+    Text = "Hunt Goal",
+    Values = RX.HUNT_GOALS,
+    Default = S.huntGoal,
+    Callback = function(v)
+        if table.find(RX.HUNT_GOALS, v) and v ~= S.huntGoal then
+            S.huntGoal = v
+            S.huntSkip, S.huntNeedNow, S.huntNeedIdle, S.huntWork, S.huntFocus = {}, nil, nil, nil, ""
+            RX.savePrefs()
+            task.defer(function() pcall(RX.saveUiConfig) end)
+        end
+    end,
+})
 do
     local vals, current = RX.offThread(RX.huntBaseValues)
     vals = vals or {}
@@ -4034,7 +4357,9 @@ local SaveManager = Library.SaveManager
 ThemeManager:SetLibrary(Library)
 SaveManager:SetLibrary(Library)
 SaveManager:IgnoreThemeSettings()
-SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+-- HuntGoal lives in the script prefs only: an old autoload config must not put it back to the
+-- full-team plan a few seconds after every load
+SaveManager:SetIgnoreIndexes({ "MenuKeybind", "HuntGoal" })
 ThemeManager:SetFolder("FrutuosoHUB")
 SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
 SaveManager:BuildConfigSection(ConfigTab)
@@ -4095,6 +4420,13 @@ RX.refreshLabels = function()
             parts[#parts + 1] = v .. " " .. n
         end
         ui.machineHint:SetValue(#parts > 0 and table.concat(parts, " | ") or "—")
+        if ui.machineVault then
+            local v = RX.vaultRead()
+            local nu, nk = 0, {}
+            for _ in pairs(v.uids) do nu = nu + 1 end
+            for k in pairs(v.keys) do nk[#nk + 1] = RX.wandName(k) end
+            ui.machineVault:SetValue(nu .. " wands" .. (#nk > 0 and ("  ·  never fused: " .. table.concat(nk, ", ")) or ""))
+        end
     end
     if ui.fishCasts then ui.fishCasts:SetValue(tostring(S.fishCasts)) end
     if ui.fishAuras then ui.fishAuras:SetValue(tostring(S.fishAuras)) end
@@ -4211,7 +4543,7 @@ end
 
 local TOGGLE_KEYS = {
     keepAutoAttack = "autoAttackToggle", farmMutations = "farmMutToggle", calmSummon = "calmSummonToggle", fuseWhenFull = "fuseWhenFullToggle", autoSummon = "autoSummonToggle", autoMachine = "autoMachineToggle",
-    autoBuyPotions = "autoBuyPotionsToggle", autoUsePotions = "autoUsePotionsToggle", autoEnchant = "autoEnchantToggle", autoSellWands = "autoSellWandsToggle", sellWandVariants = "sellWandVariantsToggle", enchantUnlock = "enchantUnlockToggle",
+    autoBuyPotions = "autoBuyPotionsToggle", autoUsePotions = "autoUsePotionsToggle", autoEnchant = "autoEnchantToggle", enchantAllowTeam = "enchantAllowTeamToggle", autoSellWands = "autoSellWandsToggle", sellWandVariants = "sellWandVariantsToggle", enchantUnlock = "enchantUnlockToggle",
     autoClaims = "autoClaimsToggle", autoSellDupes = "autoSellDupesToggle", autoHunt = "autoHuntToggle", autoIndex = "autoIndexToggle", indexSell = "indexSellToggle",
     autoDig = "autoDigToggle", autoBubbles = "autoBubblesToggle", autoAuras = "autoAurasToggle", autoUpgrades = "autoUpgradesToggle", antiAfk = "antiAfkToggle",
 }
@@ -4341,7 +4673,7 @@ do
         if current then pcall(function() ui.huntBaseDropdown:SetValue(current) end) end
     end
     for _, spec in ipairs({
-        { "farmPresetDropdown", S.farmPreset }, { "huntTeamPresetDropdown", S.huntTeamPreset }, { "presetDropdown", S.presetSel },
+        { "farmPresetDropdown", S.farmPreset }, { "huntTeamPresetDropdown", S.huntTeamPreset }, { "huntGoalDropdown", S.huntGoal }, { "presetDropdown", S.presetSel },
         { "huntMaxCostInput", RX.fmt(S.huntMaxCost) }, { "indexBudgetInput", RX.fmt(S.indexBudget) }, { "huntLowInput", RX.fmt(S.huntLowGems) }, { "huntResumeInput", RX.fmt(S.huntResumeGems) },
     }) do
         if ui[spec[1]] and spec[2] ~= nil then pcall(function() ui[spec[1]]:SetValue(spec[2]) end) end
@@ -4414,6 +4746,7 @@ task.spawn(function()
         pcall(RX.potionTick)
         pcall(RX.enchantTick)
         pcall(RX.claimTick)
+        pcall(RX.vaultLockTick)
         pcall(RX.sellWandsTick)
         task.wait(0.35)
     end
@@ -4424,7 +4757,7 @@ end)
 task.spawn(function()
     while S.alive do
         pcall(RX.huntTick)
-        task.wait(0.1)
+        task.wait()
     end
 end)
 task.spawn(function()
