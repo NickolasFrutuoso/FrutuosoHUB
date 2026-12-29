@@ -855,8 +855,17 @@ local function travelTick(targetName, root)
     if not nextPortal then
         S.status = "Target not found"
         S.reason = "No unlocked island has this target"
+        -- every island was tried (the boss can be dead/respawning or not streamed in yet when
+        -- the farm arrives): start over after a short pause instead of giving up for good
+        if not RX["triedResetAt"] then
+            RX["triedResetAt"] = os.clock() + 8
+        elseif os.clock() >= RX["triedResetAt"] then
+            RX["triedResetAt"] = nil
+            S.tried = {}
+        end
         return
     end
+    RX["triedResetAt"] = nil
     S.tried[nextPortal.name] = true
     S.lastTravel = os.clock()
     S.travel = { name = nextPortal.name, started = os.clock() }
@@ -910,6 +919,8 @@ updateLabels = function()
         if W.active then v, tone = "fighting " .. tostring(W.name), "Success"
         elseif W.present then v, tone = "present", "Warning"
         elseif W.auto then v, tone = "watching", "Neutral" end
+        local nb = RX["wbNextInfo"] and RX["wbNextInfo"]()
+        if nb and not W.active then v = v .. "  ·  next " .. nb end
         ui["worldBossRow"]:SetValue(v, tone)
     end
     if ui["voidRow"] then
@@ -8309,6 +8320,41 @@ end
 -- { Ids, Index, Progress, Total }; RequestClaim<Id>(questId) claims and moves to the next one.
 -- Each line is one fixed task in the list (sys "path", id ghoul/gambler) so the selection sticks
 -- while the quest advances. Objectives the engine cannot do yet are marked "Manual".
+-- Start a locked quest line: the NPC with JourneyNpc = <Path> (e.g. Charlotte on the Sky Island
+-- tower) opens it on the first talk. Teleport next to it, fire its DialoguePrompt, close the
+-- dialogue (Dialogue "Close" with the token). One try per line every 60 s.
+RX["questsUnlockPath"] = function(mod)
+    local Q = S.quests
+    Q.unlockTry = Q.unlockTry or {}
+    if os.clock() < (Q.unlockTry[mod] or 0) then return false end
+    Q.unlockTry[mod] = os.clock() + 60
+    local holder = workspace:FindFirstChild("Interactables")
+    local npc
+    for _, m in ipairs(holder and holder:GetChildren() or {}) do
+        if m:GetAttribute("JourneyNpc") == mod then npc = m; break end
+    end
+    local hrp = npc and npc:FindFirstChild("HumanoidRootPart")
+    local prompt = hrp and hrp:FindFirstChild("DialoguePrompt")
+    if not (prompt and fireproximityprompt) then return false end
+    local _, _, root = body()
+    if not root then return false end
+    releaseMotion()
+    local dest = (hrp.CFrame * CFrame.new(0, 0, -6)).Position
+    root.CFrame = CFrame.lookAt(dest, hrp.Position)
+    task.wait(1.2)
+    local dlg = Remotes:FindFirstChild("Dialogue")
+    local token
+    local conn = dlg and dlg.OnClientEvent:Connect(function(kind, tk) if kind == "Open" then token = tk end end)
+    pcall(function() fireproximityprompt(prompt) end)
+    local t0 = os.clock()
+    while not token and os.clock() - t0 < 5 do task.wait(0.1) end
+    if conn then conn:Disconnect() end
+    if token and dlg then pcall(function() dlg:FireServer("Close", token) end) end
+    Q.message = "talked to " .. tostring(npc.Name) .. " to start " .. tostring(mod)
+    Q.pathNext = 0
+    return true
+end
+
 RX["questsPathTasks"] = function()
     local Q = S.quests
     if Q.pathTasks and os.clock() < (Q.pathNext or 0) then return Q.pathTasks end
@@ -8318,9 +8364,17 @@ RX["questsPathTasks"] = function()
         { id = "hero", mod = "HeroPath", label = "Hero Path", short = "Hr" },
         { id = "ghoul", mod = "GhoulPath", label = "Ghoul Path", short = "Gh" },
         { id = "gambler", mod = "GamblerPath", label = "Gambler Path", short = "Gb" },
+        -- v6.5 King of Beasts update: Charlotte's Tea Party (50 quests, ends with the Soul Fruit)
+        { id = "charlotte", mod = "CharlottePath", label = "Charlotte Path", short = "Ch" },
     }) do
         local req = Remotes:FindFirstChild("Request" .. p.mod)
         local ms = lines and lines:FindFirstChild(p.mod)
+        -- locked line (Journeys.<Path> = false): talk to its NPC once to start it
+        local jv = P:FindFirstChild("Journeys") and P.Journeys:FindFirstChild(p.mod)
+        if jv and jv:IsA("BoolValue") and jv.Value ~= true then
+            if S.quests.auto then pcall(RX["questsUnlockPath"], p.mod) end
+            req = nil
+        end
         if req and ms then
             local okM, mod = pcall(require, ms)
             local ok, d = inv(req)
@@ -8338,7 +8392,42 @@ RX["questsPathTasks"] = function()
                     local cat, target = "Manual", nil
                     local ev, tg = obj.Event, obj.Target
                     local targets = nil
-                    if obj.Type == "Event" and (ev == "DefeatEnemy" or ev == "DefeatBoss") then
+                    if obj.Type == "Event" and ev == "DefeatEnemy" and type(tg) == "table" then
+                        -- several possible enemies (Charlotte Path): farm the ones the farm knows
+                        local list = {}
+                        for _, name in pairs(tg) do
+                            if ROWS[tostring(name)] then list[#list + 1] = tostring(name) end
+                        end
+                        if #list > 0 then cat, target, targets = "MobKilled", list[1], list end
+                    elseif obj.Type == "Event" and ev == "DefeatWorldBoss" then
+                        -- killed by Auto World Boss when the boss (Abyss Dragon / King of Beasts)
+                        -- is up; the quest only waits for it
+                        cat = "WorldBoss"
+                        if not S.worldboss.auto then
+                            pcall(function() RX["setWorldBossAuto"](true) end)
+                            pcall(function() if ui.worldBossToggle then ui.worldBossToggle:SetValue(true) end end)
+                        end
+                    elseif obj.Type == "Event" and ev == "DungeonFloor" then
+                        -- "Clear floor N of the Dungeon Tower": Auto Dungeon runs until the quest
+                        -- is claimed, then the run is left
+                        cat, target = "Arena", "dungeon"
+                    elseif obj.Type == "Event" and (ev == "BossRushWave" or ev == "BossRushClear") then
+                        -- Boss Rush wave/clear; Target = allowed difficulties (nil = any)
+                        cat, target = "Arena", "rush"
+                        if type(tg) == "table" then
+                            targets = {}
+                            for i = 1, 8 do if tg[i] then targets[#targets + 1] = tostring(tg[i]) end end
+                        end
+                    elseif obj.Type == "Event" and ev == "DefeatVoided" then
+                        -- voided enemies only spawn during a Void Portal: Auto Void Portal waits for it
+                        cat = "Void"
+                        if not S.voidp.auto then
+                            pcall(function() RX["setVoidAuto"](true) end)
+                            S.quests.voidByQuest = true
+                        end
+                    elseif obj.Type == "Event" and ev == "CompleteGoldenQuest" then
+                        cat = "Golden" -- done by the Golden quests in this same list
+                    elseif obj.Type == "Event" and (ev == "DefeatEnemy" or ev == "DefeatBoss") then
                         if tg == nil and ev == "DefeatBoss" then
                             -- "Defeat any boss": a normal mob does not count (it farmed Desert
                             -- Statues for this before)
@@ -8681,11 +8770,123 @@ function RX.questsStartCollect(t, now)
     return true
 end
 
+-- Quest needs a Dungeon Tower floor / Boss Rush wave or clear: turn the arena automation on
+-- (difficulty the quest allows) and keep it until the quest is claimed; then leave the run.
+RX["questsStartArena"] = function(t, now)
+    local Q = S.quests
+    RX["questsStopFish"]()
+    RX["questsStopBounty"]()
+    if S.running and not S.arena.on then
+        setRunning(false)
+        pcall(function() if ui.farmToggle then ui.farmToggle:SetValue(false) end end)
+    end
+    Q.collectKey = nil
+    S.collect.pending = nil
+    Q.farmTarget = nil
+    if t.target == "rush" then
+        local want = tostring(S.rush.difficulty or "Easy")
+        if type(t.targets) == "table" and #t.targets > 0 and not table.find(t.targets, want) then
+            want = t.targets[1]
+        end
+        if Q.arenaKind ~= "rush" then
+            RX["questsStopArena"]()
+            Q.arenaDiffHome = S.rush.difficulty
+        end
+        if S.rush.difficulty ~= want and not S.rush.active then
+            S.rush.difficulty = want
+            pcall(function() if ui.rushDiffDropdown then ui.rushDiffDropdown:SetValue(want) end end)
+        end
+        if not S.rush.auto then
+            setRushAuto(true)
+            pcall(function() if ui.rushToggle then ui.rushToggle:SetValue(true) end end)
+        end
+        Q.arenaKind = "rush"
+        Q.message = "boss rush " .. want .. ": " .. tostring(S.rush.message or "")
+    else
+        if Q.arenaKind ~= "dungeon" then RX["questsStopArena"]() end
+        if not S.dungeon.auto then
+            setDungeonAuto(true)
+            pcall(function() if ui.dungeonToggle then ui.dungeonToggle:SetValue(true) end end)
+        end
+        Q.arenaKind = "dungeon"
+        Q.message = "dungeon: " .. tostring(S.dungeon.message or "")
+    end
+    Q.mode = "arena"
+    return true
+end
+
+RX["questsStopArena"] = function()
+    local Q = S.quests
+    local k = Q.arenaKind
+    if not k then return end
+    Q.arenaKind = nil
+    if Q.mode == "arena" then Q.mode = "idle" end
+    if k == "rush" then
+        if S.rush.auto then
+            setRushAuto(false)
+            pcall(function() if ui.rushToggle then ui.rushToggle:SetValue(false) end end)
+        end
+        if Q.arenaDiffHome then
+            S.rush.difficulty = Q.arenaDiffHome
+            pcall(function() if ui.rushDiffDropdown then ui.rushDiffDropdown:SetValue(Q.arenaDiffHome) end end)
+            Q.arenaDiffHome = nil
+        end
+    elseif S.dungeon.auto then
+        setDungeonAuto(false)
+        pcall(function() if ui.dungeonToggle then ui.dungeonToggle:SetValue(false) end end)
+    end
+end
+
+-- While the World Boss / a Void Portal holds the farm the quest tick is paused: keep fetching
+-- and claim finished quests anyway (the Voided kills quest sat at 50/50 until the portal closed)
+RX["questsEventTick"] = function()
+    local Q = S.quests
+    if not Q.complete or Q.startPending or Q.stopPending then return end
+    local now = os.clock()
+    if not Q.fetching and now >= (Q.evNext or 0) then
+        Q.evNext = now + 3
+        Q.fetching = true
+        task.spawn(function()
+            pcall(RX.questsFetch)
+            Q.fetching = false
+            Q.evReady = true
+        end)
+    end
+    if not Q.evReady then return end
+    Q.evReady = false
+    for _, t in ipairs(Q.tasks or {}) do
+        local locked = t.sys == "bp" and t.track == "Premium" and not Q.bpPremium
+        if not locked and not t.claimed and (tonumber(t.progress) or 0) >= (tonumber(t.goal) or 1) then
+            if RX.questsClaim(t) then
+                Q.claimed = (tonumber(Q.claimed) or 0) + 1
+                Q.done = (tonumber(Q.done) or 0) + 1
+                Q.message = "claimed " .. tostring(t.target or t.desc or t.id)
+                Q.evNext = 0
+            end
+            break
+        end
+    end
+    RX["questsVoidRelease"]()
+    pcall(RX.questsUpdateStatus)
+end
+
+-- Auto Void Portal turned on for a Voided quest: turn it off again once no such quest is left
+RX["questsVoidRelease"] = function()
+    local Q = S.quests
+    if not Q.voidByQuest then return end
+    for _, t in ipairs(Q.tasks or {}) do
+        if t.cat == "Void" and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1) then return end
+    end
+    Q.voidByQuest = false
+    if S.voidp.auto then pcall(function() RX["setVoidAuto"](false) end) end
+end
+
 function RX.questsStopActions()
     local Q = S.quests
     if RX.castBusy() then return end
     RX["questsStopFish"]()
     RX["questsStopBounty"]()
+    RX["questsStopArena"]()
     RX.questsCombatOff()
     if S.running then
         setRunning(false)
@@ -8825,6 +9026,7 @@ function RX.questsDecide(now)
             end
         end
     end
+    RX["questsVoidRelease"]()
     -- 2) restart claimed Battle Pass quests (spend gold once per mission)
     if Q.restart then
         for _, t in ipairs(tasks) do
@@ -8891,6 +9093,8 @@ function RX.questsDecide(now)
             if Q.mode ~= "fish" or not S.fish.auto then RX["questsStartFish"](now) end
         elseif cur.cat == "Gold" or cur.cat == "Level" then
             if Q.mode ~= "bounty" or not S.bounty.auto then RX["questsStartBounty"](now) end
+        elseif cur.cat == "Arena" then
+            RX["questsStartArena"](cur, now)
         else
             Q.task = nil
             cur = nil
@@ -8913,7 +9117,17 @@ function RX.questsDecide(now)
     end
     -- 4) pick a new unfinished quest (CollectItem -> MobKilled -> Damage/SkillUsed)
     local pick
+    if Q.arenaKind then
+        -- inside a Dungeon / Boss Rush run for a quest: finish it before anything else
+        for _, t in ipairs(tasks) do
+            if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+                and t.cat == "Arena" then
+                pick = t; break
+            end
+        end
+    end
     for _, t in ipairs(tasks) do
+        if pick then break end
         if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
             and t.cat == "CollectItem" and RX.collectCfg.items[tostring(t.target or "")] then
             pick = t; break
@@ -8952,6 +9166,14 @@ function RX.questsDecide(now)
         end
     end
     if not pick then
+        for _, t in ipairs(tasks) do
+            if usable(t) and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+                and t.cat == "Arena" then
+                pick = t; break
+            end
+        end
+    end
+    if not pick then
         Q.task = nil
         Q.mode = "idle"
         Q.phase = "idle"
@@ -8971,8 +9193,22 @@ function RX.questsDecide(now)
                 if t.sys == "path" and t.cat == "Manual" and usable(t) then
                     Q.message = "do manually: " .. tostring(t.label) .. " · " .. tostring(t.desc)
                     break
+                elseif t.sys == "path" and usable(t) and (t.cat == "Void" or t.cat == "Golden" or t.cat == "WorldBoss") then
+                    Q.message = (t.cat == "Void" and "waiting Void Portal: " or (t.cat == "Golden"
+                        and "waiting Golden quests: " or "waiting World Boss: ")) .. tostring(t.desc)
+                    Q.waitBounty = Q.message
+                    break
                 end
             end
+        end
+        if Q.waitBounty then
+            -- waiting for the World Boss / a Void Portal: farm bounties meanwhile (Auto World
+            -- Boss / Auto Void Portal take over when it shows up, then this resumes)
+            RX["questsStopArena"]()
+            RX["questsStartBounty"](now)
+            Q.message = Q.waitBounty .. " · bounties meanwhile"
+            Q.waitBounty = nil
+            return
         end
         RX.questsStopActions()
         return
@@ -8980,7 +9216,10 @@ function RX.questsDecide(now)
     Q.task = pick
     Q.phase = "working"
     Q.taskSince = now
-    if pick.cat == "CollectItem" then
+    if pick.cat ~= "Arena" then RX["questsStopArena"]() end
+    if pick.cat == "Arena" then
+        RX["questsStartArena"](pick, now)
+    elseif pick.cat == "CollectItem" then
         if RX.questsStartCollect(pick, now) then
             Q.message = "collecting " .. tostring(pick.target)
         else
@@ -9191,6 +9430,7 @@ function RX.setQuestsAuto(v)
         Q.farmTarget = nil
         RX["questsStopFish"]()
         RX["questsStopBounty"]()
+        pcall(RX["questsStopArena"])
         pcall(RX["questsRestoreRace"])
         S.collect.pending = nil
         S.collect.phase = "idle"
@@ -9346,6 +9586,23 @@ function RX.findWorldBoss()
         end
     end
     return nil
+end
+
+-- Next spawn: WorldBoss remote attribute NextSpawnAt (server time) and the boss kind the game
+-- picks for that spawn (WorldBossConfig.kindForSpawn: Abyss Dragon or King of Beasts).
+RX["wbNextInfo"] = function()
+    local r = Remotes:FindFirstChild("WorldBoss")
+    local at = r and tonumber(r:GetAttribute("NextSpawnAt"))
+    if not at then return nil end
+    local left = math.max(0, math.floor(at - workspace:GetServerTimeNow()))
+    local kind = ""
+    pcall(function()
+        local cfg = require(Modules:WaitForChild("WorldBossConfig", 2))
+        local k = cfg.kindForSpawn and cfg.kindForSpawn(at)
+        local def = k and cfg.forKind and cfg.forKind(k)
+        kind = def and tostring(def.BossName or k) or tostring(k or "")
+    end)
+    return (kind ~= "" and (kind .. " in ") or "in ") .. string.format("%dh%02d", left // 3600, (left % 3600) // 60)
 end
 
 -- Server flag: true while the boss is up, even when its model is not streamed in yet.
@@ -10191,7 +10448,7 @@ task.spawn(function()
         step("statsTick", RX.statsTick)
         step("accTick", RX["accTick"])
         step("perfTick", RX["perfTick"])
-        if not (S.worldboss.active or S.voidp.active) then step("questsAutoTick", RX.questsAutoTick) end
+        if not (S.worldboss.active or S.voidp.active) then step("questsAutoTick", RX.questsAutoTick) else step("questsEventTick", RX["questsEventTick"]) end
         if not (S.worldboss.active or S.voidp.active) then step("collectTick", RX.collectTick) end
         if not (S.worldboss.active or S.voidp.active) then step("fishTick", fishTick) end
         step("questsTick", questsTick)
