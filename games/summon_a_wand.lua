@@ -18,8 +18,8 @@ local function unloadPrevious()
     local containers = { P:FindFirstChild("PlayerGui") }
     if gethui then pcall(function() table.insert(containers, gethui()) end) end
     for _, box in ipairs(containers) do
-        local state = box and box:FindFirstChild("FrutuosoSummonAWandState")
-        if state then
+        local okState, state = pcall(function() return box and box:FindFirstChild("FrutuosoSummonAWandState") end)
+        if okState and state then
             local c = state:FindFirstChild("FrutuosoSummonAWandControl")
             if c then pcall(function() c:Invoke("Unload") end) end
             if state.Parent then pcall(function() state:Destroy() end) end
@@ -1125,6 +1125,34 @@ RX.craftChance = function(count)
 end
 
 -- eligible wands for a machine: { {id, n} } with n = free copies, most copies first
+-- GoldenCraft(key, count, variant, nil, {}) lets the server pick WHICH copies go in, and it
+-- has been taking enchanted / levelled copies too (77 enchant records lost their wand, incl.
+-- the hunt keepers). So a key is only fused while every bag copy of it is plain (Lv1, 0 xp,
+-- no enchant, not locked, not graded); otherwise it is skipped completely.
+RX.fusePlain = function(key)
+    local WL, E = MOD.WandLevels, MOD.Enchants
+    if not WL then return 0, true end
+    local okI, inv = pcall(WL.inventoryCopies, P)
+    if not (okI and type(inv) == "table") then return 0, true end
+    local plain, valuable = 0, false
+    for _, c in pairs(inv) do
+        if c.key == key then
+            local rec = c.uid and E and RX.enchantRec(c.uid)
+            local enchanted = rec and ((rec[1] or "") ~= "" or (rec[2] or "") ~= "")
+            if enchanted or (tonumber(c.lv) or 1) > 1 or (tonumber(c.xp) or 0) > 0 then
+                valuable = true
+            else
+                plain = plain + (tonumber(c.n) or 1)
+            end
+        end
+    end
+    if E and type(E.copies) == "function" then
+        local okC, cps = pcall(E.copies, P, key)
+        if okC and type(cps) == "table" and #cps > 0 then valuable = true end
+    end
+    return plain, valuable
+end
+
 RX.eligibleWands = function(variant)
     local out = {}
     local Inv, T, D = MOD.Inventory, MOD.Tiers, MOD.WandDefs
@@ -1140,6 +1168,8 @@ RX.eligibleWands = function(variant)
                 if okK and D.ById[nextKey] then
                     local okS, free = pcall(Inv.sellable, P, k)
                     free = okS and tonumber(free) or 0
+                    local plain, valuable = RX.fusePlain(k)
+                    if valuable then free = 0 else free = math.min(free, plain) end
                     if free > 0 then out[#out + 1] = { id = k, n = free } end
                 end
             end
@@ -2724,7 +2754,9 @@ end
 RX.indexFree = function(key)
     local Inv = MOD.Inventory
     local ok, n = pcall(Inv.sellable, P, key)
-    return ok and tonumber(n) or 0
+    local plain, valuable = RX.fusePlain(key)
+    if valuable then return 0 end
+    return math.min(ok and tonumber(n) or 0, plain)
 end
 
 -- {area, wand, tier, key, rank, pulls (expected summoned wands, nil = odds unknown)}
@@ -3259,7 +3291,7 @@ Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.10.3")
+Window:SetVersion("v0.10.4")
 Window:AddHomeTab({
     Username = P.DisplayName,
     GameName = "Summon A Wand",
@@ -3458,7 +3490,8 @@ ui.indexBudgetInput = IndexBox:AddInput("IndexBudget", {
     Callback = function(v)
         local n = RX.parseAmount(v)
         if n then S.indexBudget = math.max(1, n); RX.savePrefs(); S.indexPaintAt = 0 end
-        pcall(function() ui.indexBudgetInput:SetValue(RX.fmt(S.indexBudget)) end)
+        local text = RX.fmt(S.indexBudget)
+        if tostring(v) ~= text then pcall(function() ui.indexBudgetInput:SetValue(text) end) end
     end,
 })
 ui.indexSellToggle = IndexBox:AddToggle("IndexSell", {
@@ -3986,6 +4019,7 @@ ThemeManager:ApplyToTab(ConfigTab)
 
 --// ===================== LABEL REFRESH =====================
 RX.refreshLabels = function()
+    local ok, err = pcall(function()
     local ess, gems = RX.ledger("Essence"), RX.ledger("Gems")
     local area = RX.areaUnlocked()
     local pos = P.Character and P.Character:FindFirstChild("HumanoidRootPart") and P.Character.HumanoidRootPart.Position
@@ -4096,6 +4130,8 @@ RX.refreshLabels = function()
     if ui.rSell then ui.rSell:SetValue(S.lastSellMsg ~= "" and tostring(S.lastSellMsg):sub(1, 80) or "—") end
     if ui.tpPos then ui.tpPos:SetValue(pos and string.format("%d,%d,%d", math.floor(pos.X), math.floor(pos.Y), math.floor(pos.Z)) or "—") end
     if ui.tpZone then ui.tpZone:SetValue(tostring(P:GetAttribute("_Zone") or "—")) end
+    end)
+    if not ok then S.labelErr = tostring(err) end
 end
 
 --// ===================== HEADLESS CONTROL =====================
@@ -4310,12 +4346,12 @@ end
 if ui.autoFishToggle then pcall(function() ui.autoFishToggle:SetValue(S.autoFish) end) end
 
 getgenv().__frutuosoSummonAWandDebug = { RX = RX, S = S, ui = ui, Rem = Rem, MOD = MOD }
-if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end
+pcall(function() if Library.Tabs.Home then Library.Tabs.Home:SetSelected(true) end end)
 Library.ToggleKeybind = Library.Options.MenuKeybind
-Library:SetAdaptiveSize(true)
-Library:SetToggleButtonVisible(true)
-Library:SetIslandEnabled(true)
-RX.refreshLabels()
+pcall(function() Library:SetAdaptiveSize(true) end)
+pcall(function() Library:SetToggleButtonVisible(true) end)
+pcall(function() Library:SetIslandEnabled(true) end)
+pcall(RX.refreshLabels)
 
 task.spawn(function()
     while S.alive do
