@@ -858,7 +858,7 @@ local function travelTick(targetName, root)
         -- every island was tried (the boss can be dead/respawning or not streamed in yet when
         -- the farm arrives): start over after a short pause instead of giving up for good
         if not RX["triedResetAt"] then
-            RX["triedResetAt"] = os.clock() + 8
+            RX["triedResetAt"] = os.clock() + 45 -- not sooner: each round is a string of teleports
         elseif os.clock() >= RX["triedResetAt"] then
             RX["triedResetAt"] = nil
             S.tried = {}
@@ -3457,6 +3457,12 @@ do
             for _, t in ipairs(Q.tasks or {}) do
                 local key = tostring(t.sys) .. ":" .. tostring(t.id)
                 sel[key] = picked[key] == true
+            end
+            -- config autoload (a config saved before the quest line existed) must not untick it
+            if os.clock() < (RX["pathGuardUntil"] or 0) then
+                for key, on in pairs(sel) do
+                    if not on and tostring(key):sub(1, 5) == "path:" then sel[key] = true end
+                end
             end
             Q.selected = sel
             if RX and RX.questsValueSig then Q.dropdownValueSig = RX.questsValueSig(sel) end
@@ -8145,10 +8151,33 @@ RX["questsPickAnyMob"] = function()
     return "Bandit"
 end
 
--- "Defeat any boss": the 3 weakest bosses this server has (BASE_BOSSES is ordered by level),
--- farmed together so the farm moves to the next one while the others respawn.
+-- "Defeat any boss": bosses that share ONE island, so the farm waits there for respawns instead
+-- of teleporting island to island after every kill (the 3 weakest were on 3 different islands:
+-- reported as "random teleports" on AFK). Only bosses at or under the player's level; the island
+-- with the most of them wins, ties go to the weaker bosses.
 RX["questsAnyBoss"] = function()
     local list = {}
+    local okL, lvl = pcall(statValue, "Level")
+    lvl = okL and tonumber(lvl) or 0
+    local byIsland, order = {}, {}
+    for _, b in ipairs(BASE_BOSSES) do
+        local nm, blvl = b[1], b[2]
+        local isl = HINTS[nm]
+        if ROWS[nm] and isl and (lvl <= 0 or blvl <= lvl) then
+            if not byIsland[isl] then byIsland[isl] = {}; order[#order + 1] = isl end
+            table.insert(byIsland[isl], nm)
+        end
+    end
+    local bestIsl
+    for _, isl in ipairs(order) do
+        if not bestIsl or #byIsland[isl] > #byIsland[bestIsl] then bestIsl = isl end
+    end
+    if bestIsl then
+        for _, nm in ipairs(byIsland[bestIsl]) do
+            if #list < 3 then list[#list + 1] = nm end
+        end
+        return list[1], list
+    end
     for _, b in ipairs(BASE_BOSSES) do
         local nm = b[1]
         if ROWS[nm] and #list < 3 then list[#list + 1] = nm end
@@ -8465,6 +8494,12 @@ RX["questsPathTasks"] = function()
                         goal = tonumber(def.Goal) or 1, progress = tonumber(d.Progress) or 0,
                         claimed = false, desc = tostring(def.Description or def.Name or qid),
                     }
+                end
+            elseif not ok then
+                -- the request failed (timeout / rate limit): keep the last known quest of this line,
+                -- dropping it made the decider switch tasks and leave a Dungeon/Boss Rush run
+                for _, old in ipairs(Q.pathTasks or {}) do
+                    if old.id == p.id then out[#out + 1] = old; break end
                 end
             end
         end
@@ -8784,9 +8819,15 @@ RX["questsStartArena"] = function(t, now)
     S.collect.pending = nil
     Q.farmTarget = nil
     if t.target == "rush" then
-        local want = tostring(S.rush.difficulty or "Easy")
-        if type(t.targets) == "table" and #t.targets > 0 and not table.find(t.targets, want) then
+        -- lowest difficulty the quest accepts (a run that fails restarts and never ends the line)
+        local want = "Easy"
+        if type(t.targets) == "table" and #t.targets > 0 then
+            -- by rank, not by list position
+            local rank = { Easy = 1, Medium = 2, Hard = 3, Extreme = 4 }
             want = t.targets[1]
+            for _, d in ipairs(t.targets) do
+                if (rank[d] or 99) < (rank[want] or 99) then want = d end
+            end
         end
         if Q.arenaKind ~= "rush" then
             RX["questsStopArena"]()
@@ -8873,7 +8914,7 @@ end
 -- Auto Void Portal turned on for a Voided quest: turn it off again once no such quest is left
 RX["questsVoidRelease"] = function()
     local Q = S.quests
-    if not Q.voidByQuest then return end
+    if not Q.voidByQuest or #(Q.tasks or {}) == 0 then return end
     for _, t in ipairs(Q.tasks or {}) do
         if t.cat == "Void" and not t.claimed and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1) then return end
     end
@@ -8886,7 +8927,6 @@ function RX.questsStopActions()
     if RX.castBusy() then return end
     RX["questsStopFish"]()
     RX["questsStopBounty"]()
-    RX["questsStopArena"]()
     RX.questsCombatOff()
     if S.running then
         setRunning(false)
@@ -8986,9 +9026,19 @@ function RX.questsDecide(now)
     local tasks = Q.tasks or {}
     local function usable(t)
         if t.sys == "bp" and t.track == "Premium" and not Q.bpPremium then return false end
+        -- a path quest asks for Golden quests: do them even when not selected
+        if t.sys == "golden" and Q.needGolden then return true end
         local key = tostring(t.sys) .. ":" .. tostring(t.id)
         if Q.selected ~= nil and Q.selected[key] == false then return false end
         return true
+    end
+    Q.needGolden = false
+    for _, t in ipairs(tasks) do
+        if t.sys == "path" and t.cat == "Golden" and not t.claimed
+            and (tonumber(t.progress) or 0) < (tonumber(t.goal) or 1)
+            and (Q.selected == nil or Q.selected["path:" .. tostring(t.id)] ~= false) then
+            Q.needGolden = true
+        end
     end
     if #tasks == 0 then
         Q.task = nil
@@ -9210,6 +9260,7 @@ function RX.questsDecide(now)
             Q.waitBounty = nil
             return
         end
+        RX["questsStopArena"]()
         RX.questsStopActions()
         return
     end
@@ -10148,6 +10199,9 @@ task.spawn(function()
     pcall(refreshWeapons)
     task.wait(1)
     if S.alive and Library.SaveManager then
+        -- quest lines (Charlotte Path...) stay selected: a config saved before the line existed
+        -- has no entry for it and the autoload unticked it (Auto Quests then idled)
+        RX["pathGuardUntil"] = os.clock() + 30
         pcall(function() Library.SaveManager:LoadAutoloadConfig() end)
     end
 end)
