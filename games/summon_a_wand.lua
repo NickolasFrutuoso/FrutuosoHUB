@@ -260,6 +260,7 @@ local S = {
     nextHuntPotion = 0,
     autoClaims = false,
     autoSellDupes = false,
+    drOwned = false,
     lastClaims = 0,
     lastClaimsAt = 0,
     lastClaimsMsg = "",
@@ -292,7 +293,7 @@ local S = {
     prefsFile = "FrutuosoSummonAWand/prefs.json",
     connections = {},
 }
-local PREF_KEYS = { "keepAutoAttack", "calmSummon", "fuseWhenFull", "autoFarm", "farmArea", "farmMutations", "autoSummon", "summonArea", "sellWandKeys", "autoSellWands", "sellWandVariants", "summonCount", "summonReserve", "autoBubbles", "autoAuras", "autoUpgrades", "upgradeReserve", "autoMachine", "machineVariant", "machineKey", "machineCount", "machineSet", "machineKeep", "autoFish", "autoDig", "antiAfk", "autoBuyPotions", "potionBuyTypes", "potionBuyRarities", "potionUseTypes", "potionReserve", "autoUsePotions", "autoEnchant", "enchantWand", "enchantAllowTeam", "enchantPlan", "enchantUnlock", "enchantTargets1", "enchantTargets2", "enchantProtect", "enchantReserve", "enchantMaxCost", "enchantMaxRolls", "autoClaims", "autoSellDupes", "autoHunt", "huntBase", "huntGoal", "huntMaxCost", "huntLowGems", "huntResumeGems", "huntTeamPreset", "autoIndex", "indexBudget", "indexSell", "indexChances", "huntKeep", "presets", "farmPreset", "huntFocus", "presetSel", "presetSavedAt" }
+local PREF_KEYS = { "keepAutoAttack", "calmSummon", "fuseWhenFull", "autoFarm", "farmArea", "farmMutations", "autoSummon", "summonArea", "sellWandKeys", "autoSellWands", "sellWandVariants", "drOwned", "summonCount", "summonReserve", "autoBubbles", "autoAuras", "autoUpgrades", "upgradeReserve", "autoMachine", "machineVariant", "machineKey", "machineCount", "machineSet", "machineKeep", "autoFish", "autoDig", "antiAfk", "autoBuyPotions", "potionBuyTypes", "potionBuyRarities", "potionUseTypes", "potionReserve", "autoUsePotions", "autoEnchant", "enchantWand", "enchantAllowTeam", "enchantPlan", "enchantUnlock", "enchantTargets1", "enchantTargets2", "enchantProtect", "enchantReserve", "enchantMaxCost", "enchantMaxRolls", "autoClaims", "autoSellDupes", "autoHunt", "huntBase", "huntGoal", "huntMaxCost", "huntLowGems", "huntResumeGems", "huntTeamPreset", "autoIndex", "indexBudget", "indexSell", "indexChances", "huntKeep", "presets", "farmPreset", "huntFocus", "presetSel", "presetSavedAt" }
 local RX = {}
 local ui = {}
 local Window
@@ -890,10 +891,12 @@ RX.summonTick = function()
     end
     local fired, res = RX.doSummon(count, area, true)
     if fired then
-        S.nextSummon = now + 2.7
+        -- measured: waiting 2.25 s after the reply gives ~2.4 s per summon with no refusals
+        -- (was a fixed 2.7 s from the request + up to 0.35 s of loop delay)
+        S.nextSummon = os.clock() + 2.25
     else
         local low = tostring(res):lower()
-        S.nextSummon = now + ((low:find("settl") or low:find("finish")) and 0.7 or 1.5)
+        S.nextSummon = os.clock() + ((low:find("settl") or low:find("finish")) and 0.1 or 1.5)
     end
 end
 
@@ -3544,12 +3547,70 @@ RX.refreshSellWandList = function()
     RX.sellWandSyncing = false
 end
 
+-- The game's own Auto Delete (Summon UI): per area, the rarities listed are sold by the server
+-- the moment they are summoned (Summon reply autoSold = Essence paid), so they never reach the
+-- bag. Auto Sell Selected Wands drives it: a rarity whose wands of this area are ALL picked goes
+-- to the rule (only with "Also Sell Gold/Diamond/Rainbow", since the rule is by rarity and would
+-- take the variants too); a partly picked rarity stays with SellBatch.
+-- wands to sell, minus the Auto Hunt base while Auto Hunt runs: the hunt needs fresh copies of it
+-- (selling them, or the game's Auto Delete taking their rarity, starved the hunt)
+RX.sellChosen = function()
+    local chosen = RX.setOf(S.sellWandKeys)
+    if S.autoHunt and S.huntBase and S.huntBase ~= "" then chosen[tostring(S.huntBase)] = nil end
+    return chosen
+end
+
+RX.drNext = 0
+RX.syncDeleteRules = function()
+    local now = os.clock()
+    if now < (RX.drNext or 0) then return end
+    RX.drNext = now + 5
+    local RS = game:GetService("ReplicatedStorage")
+    local remote = RS:FindFirstChild("Summon") and RS.Summon:FindFirstChild("Remotes")
+        and RS.Summon.Remotes:FindFirstChild("SaveDeleteRules")
+    local drModule = RS:FindFirstChild("Summon") and RS.Summon:FindFirstChild("DeleteRules")
+    local okM, DR = pcall(function() return require(drModule) end)
+    if not (remote and okM and type(DR) == "table") then return end
+    local area = math.clamp(tonumber(S.summonArea) or 1, 1, 10)
+    local want = {}
+    if S.autoSellWands and S.sellWandVariants then
+        local chosen, byRarity = RX.sellChosen(), {}
+        for _, item in ipairs(RX.summonPool(area)) do
+            local r = byRarity[item.rarity] or { all = true, any = false }
+            if chosen[item.id] then r.any = true else r.all = false end
+            byRarity[item.rarity] = r
+        end
+        for rarity, r in pairs(byRarity) do
+            if r.all and r.any then want[rarity] = true end
+        end
+    end
+    local on = next(want) ~= nil
+    if not on and not S.drOwned then return end -- never touch a rule the player set by hand
+    local cur = DR.read(P)
+    local have = type(cur[tostring(area)]) == "table" and cur[tostring(area)] or {}
+    local same = (cur.enabled == true) == on
+    if same and on then
+        for k in pairs(want) do if not have[k] then same = false end end
+        for k in pairs(have) do if not want[k] then same = false end end
+    end
+    if same then
+        if on and not S.drOwned then S.drOwned = true; RX.savePrefs() end
+        return
+    end
+    local ok, res = pcall(function() return remote:InvokeServer(area, on, on and want or have) end)
+    if ok and res then
+        S.drOwned = on
+        RX.savePrefs()
+    end
+end
+
 RX.sellWandsTick = function()
+    pcall(RX.syncDeleteRules)
     if not (S.autoSellWands and S.alive and Rem.SellBatch) then return end
     local now = os.clock()
     if now < S.nextSellWands or S.machineBusy then return end
     S.nextSellWands = now + 8
-    local chosen = RX.setOf(S.sellWandKeys)
+    local chosen = RX.sellChosen()
     if next(chosen) == nil or not (MOD.WandLevels and MOD.Inventory) then return end
     local okI, inv = pcall(MOD.WandLevels.inventoryCopies, P)
     if not (okI and type(inv) == "table") then return end
@@ -4736,10 +4797,17 @@ pcall(function() Library:SetToggleButtonVisible(true) end)
 pcall(function() Library:SetIslandEnabled(true) end)
 pcall(RX.refreshLabels)
 
+-- Auto Summon on its own short loop: the server takes a new summon ~2.27 s (SummonConfig.MIN_GAP)
+-- after the last accepted one, the shared 0.35 s loop (and its slower jobs) added up to ~0.5 s
+task.spawn(function()
+    while S.alive do
+        pcall(RX.summonTick)
+        task.wait(0.05)
+    end
+end)
 task.spawn(function()
     while S.alive do
         pcall(RX.autoAttackTick)
-        pcall(RX.summonTick)
         pcall(RX.indexTick)
         pcall(RX.machineTick)
         pcall(RX.digTick)
