@@ -140,8 +140,11 @@ local S = {
     autoPick = true,
     pickOrder = { "Speed", "Fortune", "TokenDetector", "Perks" },
     autoMineUp = false,
+    autoKeys = true,           -- opens Christmas/Ancient/Mythical keys once there are keyMin of a kind (your auto-delete filter applies)
+    keyMin = 50,
     autoBlackMarket = true,    -- buys every Black Market item in stock (Enchanted Golden Apple etc.) each rotation
     autoMerchant = true,       -- buys every Traveling Merchant boost while he is at spawn (up to LIMIT each)
+    autoMaster = true,         -- at Prestige 100 + rank Z: Master Prestige (with Auto Prestige on)
     useBank = true,            -- prestige: coins above its price go to /bank first (deposit only, never withdraws)
     autoPickPrestige = true,   -- pickaxe "Prestige All" whenever the pickaxe level allows it
     autoMineLetter = true,     -- always select the best unlocked Mine Letter (highest rank/prestige)
@@ -177,7 +180,7 @@ local S = {
 local PREF_KEYS = { "autoMine", "blocksPerSec", "reach", "followBlocks", "autoSell", "sellAt",
     "autoRank", "keepCoins", "autoPrestige", "autoPick", "pickOrder", "autoMineUp", "autoClaim", "autoPets",
     "keepTokens", "autoWear", "wearBy", "antiAfk", "mineWhere", "fleeHp", "autoKill", "onlyMine", "autoSword",
-    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoBlackMarket", "autoMineLetter", "autoPickPrestige", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
+    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoBlackMarket", "autoKeys", "keyMin", "autoMineLetter", "autoPickPrestige", "autoMaster", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
     "worldMode", "buySel", "dLeaveWave", "dLeaveHp", "dPillar", "dPillarInside", "buy_essence", "buy_void", "buy_souls", "buy_ember", "buy_dungeon", "reaperDiff", "bossArc" }
 local PREF_FILE = "FrutuosoPrisonPrestige/prefs_v1.json"
 
@@ -885,6 +888,13 @@ function RX.prestigeTick()
     local now = os.clock()
     if now < S.nextPrestige or RX.attr("RankIndex", 1) < 26 then return end
     S.nextPrestige = now + 5
+    -- Prestige 100 is the top of normal prestige: from there it is Master Prestige ("mastergo", rank Z),
+    -- which sends you back to Prestige 0 / $0 for a permanent sell bonus, a new mine and spawners
+    local maxP = tonumber(G.Prestige and G.Prestige.MAX) or 100
+    if RX.attr("Prestige", 0) >= maxP then
+        if S.autoMaster then RX.masterPrestige() end
+        return
+    end
     local need, price, mined = RX.prestigeInfo()
     if not (need and price and mined and mined >= need) then return end
     if RX.stat("Coins") < price then return end
@@ -897,6 +907,25 @@ function RX.prestigeTick()
     local p0 = RX.attr("Prestige", 0)
     pcall(function() G.Action:FireServer("Perk", "prestigego", "") end)
     RX.say("prestige " .. (p0 + 1))
+    RX.shutPrisonMenu(6)
+end
+
+-- Master Prestige (measured from PPPrison.MasterMenu): needs Prestige 100 + rank Z, no price; resets
+-- carried money, prestige and rank (bank, spawners, tokens, items stay). Coins go to the bank first
+function RX.masterPrestige()
+    local Pr = G.Prestige
+    local okM, master = pcall(Pr.master, P)
+    local okX, maxM = pcall(Pr.masterMax, P)
+    master, maxM = okM and tonumber(master) or 0, okX and tonumber(maxM) or 100
+    if master >= maxM then return end                      -- Master 100: next step is Ascension
+    local okO, wait = pcall(Pr.opensIn)
+    if okO and (tonumber(wait) or 0) > 0 then return end   -- master prestige not open yet
+    if S.useBank then
+        local spare = RX.stat("Coins") - 1000
+        if spare >= 1e6 then RX.bankMove("deposit", spare) end
+    end
+    pcall(function() G.Action:FireServer("Perk", "mastergo", "") end)
+    RX.say("master prestige " .. (master + 1))
     RX.shutPrisonMenu(6)
 end
 
@@ -2265,6 +2294,33 @@ function RX.blackMarketTick()
     end
 end
 
+-- Treasure keys (dropped while mining): Action "TreasureOpen", <name>, n (max 100 per call) opens them
+-- from anywhere (measured); the game's own auto-delete filter (CrateSkip, set in the key menu) is applied
+-- by the server, so nothing here touches it. The results window (Prestige menu chest) is closed after.
+-- Christmas keys can give "Server 2x Tokens (15 minutes)"
+RX.KEY_KINDS = { "Christmas", "Mythical", "Ancient" }
+function RX.keysTick()
+    if not S.autoKeys then return end
+    local now = os.clock()
+    if now < (S.nextKeys or 0) then return end
+    S.nextKeys = now + 1.6
+    local minKeys = math.max(1, math.floor(tonumber(S.keyMin) or 50))
+    for _, kind in ipairs(RX.KEY_KINDS) do
+        local have = RX.attr(kind .. "Keys", 0)
+        -- start at keyMin, then keep going until that kind is empty
+        if have >= minKeys or (S.keyOpening == kind and have > 0) then
+            S.keyOpening = kind
+            local n = math.min(100, have)
+            pcall(function() G.Action:FireServer("TreasureOpen", kind, n) end)
+            S.keysOpened = (S.keysOpened or 0) + n
+            RX.say(string.format("opened %d %s keys (%d left)", n, kind, have - n))
+            RX.shutPrisonMenu(3)
+            return
+        end
+    end
+    S.keyOpening = nil
+end
+
 --// ===================== REWARDS / PETS =====================
 -- each reward only when it is ready (attributes), so the game never answers "already claimed"
 function RX.claimAll()
@@ -3525,7 +3581,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.4.4")
+Window:SetVersion("v0.4.6")
 pcall(function() Library:SetToggleButtonVisible(true) end) -- the F circle that reopens the minimized window
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -3633,6 +3689,8 @@ RX.tryBox("Sell & Rank", function()
     ui.autoRank = toggle(RX.boxSell, "AutoRank", "Auto Rank Up", "autoRank")
     ui.autoPrestige = toggle(RX.boxSell, "AutoPrestige", "Auto Prestige", "autoPrestige",
         "At Rank Z with the blocks and coins needed. Resets your rank and coins.")
+    ui.autoMaster = toggle(RX.boxSell, "AutoMaster", "Auto Master Prestige", "autoMaster",
+        "With Auto Prestige on: at Prestige 100 and rank Z does the Master Prestige (back to Prestige 0 and $0; bank, spawners and tokens stay; permanent sell bonus, new mine, Master spawners). Coins go to the bank first.")
     ui.useBank = toggle(RX.boxSell, "UseBank", "Use Bank", "useBank",
         "Before a prestige the coins above its price go to /bank (bank money survives a prestige). Only deposits: it never takes money out of the bank.")
     ui.keepCoins = amountInput(RX.boxSell, "KeepCoins", "Keep Coins", "keepCoins", "ex: 1M")
@@ -3647,6 +3705,12 @@ RX.tryBox("Traveling Merchant", function()
     RX.boxMerchant = UI:ControlBox(RX.tabFarm, "Left", "Traveling Merchant", "shopping-cart")
     ui.autoMerchant = toggle(RX.boxMerchant, "AutoMerchant", "Auto Buy Merchant", "autoMerchant",
         "When the Traveling Merchant is at spawn, buys every boost (up to 3 of each, above Keep Coins/Keep Tokens). Boosts activate on purchase.")
+    ui.autoKeys = toggle(RX.boxMerchant, "AutoKeys", "Auto Open Keys", "autoKeys",
+        "Christmas, Mythical and Ancient keys: once you have Min Keys of a kind, opens them all from anywhere (100 per click). Your auto-delete filter in the key menu still applies. Christmas keys can give Server 2x Tokens.")
+    RX.boxMerchant:AddSlider("KeyMin", {
+        Text = "Min Keys", Default = S.keyMin, Min = 1, Max = 500, Rounding = 0,
+        Callback = function(v) S.keyMin = v; RX.savePrefs() end,
+    })
     ui.autoBlackMarket = toggle(RX.boxMerchant, "AutoBlackMarket", "Auto Buy Black Market", "autoBlackMarket",
         "Buys every item in the Black Market stock (Enchanted Golden Apple, crystals, keys, spawners, tags...) each 6 h rotation, from anywhere. Runs before everything else.")
     RX.boxMerchant:AddButton({ Text = "Buy Merchant Now", Func = function()
@@ -4130,6 +4194,7 @@ task.spawn(function()
     while S.alive and RX.isOwner() do
         pcall(RX.merchantTick)
         pcall(RX.blackMarketTick)
+        pcall(RX.keysTick)
         task.wait(0.3)
     end
 end)
