@@ -893,17 +893,25 @@ function RX.prestigeTick()
     local p0 = RX.attr("Prestige", 0)
     pcall(function() G.Action:FireServer("Perk", "prestigego", "") end)
     RX.say("prestige " .. (p0 + 1))
-    -- the game pops its Prestige menu (PPPrisonMenu chest) open after a prestige; closeScreen does not
-    -- touch it, ClientState.closePrisonMenu does (measured). Keep it shut for a few seconds
+    RX.shutPrisonMenu(6)
+end
+
+-- the game pops its Prestige menu (PPPrisonMenu chest) open by itself when you reach rank Z and after
+-- a prestige (measured); closeScreen does not touch it, ClientState.closePrisonMenu does.
+-- Keeps it shut for `secs` seconds
+function RX.shutPrisonMenu(secs)
+    S.menuShutUntil = math.max(S.menuShutUntil or 0, os.clock() + (secs or 6))
+    if S.menuShutting then return end
+    S.menuShutting = true
     task.spawn(function()
-        local t = os.clock()
-        while os.clock() - t < 6 do
+        while os.clock() < S.menuShutUntil and S.alive do
             pcall(function()
                 local CS = G.ClientState
                 if CS and type(CS.prisonMenuOpen) == "function" and CS.prisonMenuOpen() then CS.closePrisonMenu() end
             end)
             task.wait(0.1)
         end
+        S.menuShutting = false
     end)
 end
 
@@ -4056,6 +4064,10 @@ task.spawn(function()
         task.wait(60)
     end
 end)
+-- reaching rank Z makes the game open the Prestige menu: shut it while Auto Prestige runs
+RX.rankZConn = P:GetAttributeChangedSignal("RankIndex"):Connect(function()
+    if S.autoPrestige and (tonumber(P:GetAttribute("RankIndex")) or 0) >= 26 then RX.shutPrisonMenu(6) end
+end)
 RX.pickConn = P:GetAttributeChangedSignal("PickLevel"):Connect(function()
     S.nextPick = 0
 end)
@@ -4078,6 +4090,7 @@ function RX.unload()
     pcall(RX.savePrefs)
     pcall(function() RX.idleConn:Disconnect() end)
     pcall(function() RX.pickConn:Disconnect() end)
+    pcall(function() RX.rankZConn:Disconnect() end)
     pcall(function() RX.pickPrestigeConn:Disconnect() end)
     pcall(function() RX.floor:Destroy() end)
     pcall(function() RX.dConn:Disconnect() end)
