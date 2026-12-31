@@ -3425,7 +3425,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.4.1")
+Window:SetVersion("v0.4.2")
 pcall(function() Library:SetToggleButtonVisible(true) end) -- the F circle that reopens the minimized window
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -3984,13 +3984,38 @@ task.spawn(function()
         task.wait(1)
     end
 end)
-RX.idleConn = P.Idled:Connect(function()
+RX.idleFn = function()
     if not S.antiAfk then return end
     pcall(function()
         local vu = game:GetService("VirtualUser")
         vu:CaptureController()
         vu:ClickButton2(Vector2.new())
     end)
+    pcall(function()
+        local vu = game:GetService("VirtualUser")
+        local cam = workspace.CurrentCamera
+        vu:Button2Down(Vector2.new(0, 0), cam and cam.CFrame or CFrame.new())
+        task.wait(0.2)
+        vu:Button2Up(Vector2.new(0, 0), cam and cam.CFrame or CFrame.new())
+    end)
+end
+RX.idleConn = P.Idled:Connect(RX.idleFn)
+-- Roblox's 20-minute idle kick listens on Player.Idled: switch its listener off (executors with
+-- getconnections; VirtualUser alone does not register as input on some mobile executors). Re-checked
+-- every minute in case the listener is reconnected after a respawn
+task.spawn(function()
+    while S.alive and RX.isOwner() do
+        if S.antiAfk and typeof(getconnections) == "function" then
+            pcall(function()
+                for _, c in ipairs(getconnections(P.Idled)) do
+                    local mine = false
+                    pcall(function() mine = c.Function == RX.idleFn end)
+                    if not mine and c.Enabled ~= false and c.Disable then pcall(function() c:Disable() end) end
+                end
+            end)
+        end
+        task.wait(60)
+    end
 end)
 RX.pickConn = P:GetAttributeChangedSignal("PickLevel"):Connect(function()
     S.nextPick = 0
