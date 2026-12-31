@@ -330,22 +330,23 @@ local Library = {
     Notify = nil, Toggle = nil -- we love luau lsp
 }
 
-if RunService:IsStudio() then
-    if UserInputService.TouchEnabled and not UserInputService.MouseEnabled then
-        Library.IsMobile = true
-        Library.OriginalMinSize = Vector2.new(480, 240)
-    else
-        Library.IsMobile = false
-        Library.OriginalMinSize = Vector2.new(480, 360)
-    end
-else
+-- Mobile: nao confiar so no GetPlatform (em executor como o Delta ele pode falhar ou nao vir
+-- Android/IOS). Aceita tambem "so-touch" (TouchEnabled sem mouse/teclado) e touch + viewport
+-- pequeno (celular/tablet).
+if not RunService:IsStudio() then
     pcall(function()
         Library.DevicePlatform = UserInputService:GetPlatform()
     end)
-
-    Library.IsMobile = (Library.DevicePlatform == Enum.Platform.Android or Library.DevicePlatform == Enum.Platform.IOS)
-    Library.OriginalMinSize = Library.IsMobile and Vector2.new(480, 240) or Vector2.new(480, 360)
 end
+
+Library.IsMobile =
+    Library.DevicePlatform == Enum.Platform.Android
+    or Library.DevicePlatform == Enum.Platform.IOS
+    or (UserInputService.TouchEnabled and not UserInputService.MouseEnabled and not UserInputService.KeyboardEnabled)
+    or (UserInputService.TouchEnabled and workspace.CurrentCamera ~= nil
+        and workspace.CurrentCamera.ViewportSize.X > 0 and workspace.CurrentCamera.ViewportSize.Y > 0
+        and math.min(workspace.CurrentCamera.ViewportSize.X, workspace.CurrentCamera.ViewportSize.Y) <= 720)
+Library.OriginalMinSize = Library.IsMobile and Vector2.new(480, 240) or Vector2.new(480, 360)
 
 local Templates = {
     --// UI \\--
@@ -1811,6 +1812,13 @@ local function FillInstance(Table: { [string]: any }, Instance: GuiObject)
 end
 
 local function New(ClassName: string, Properties: { [string]: any }): any
+    -- UIScale sem Scale explicito nasce no DPIScale atual (mobile 50%: 0.5) para os elementos
+    -- criados depois do RefreshScale (circulo de toggle, menus arrastaveis, ...)
+    if ClassName == "UIScale" and Library.DPIScale ~= 1 and (not Properties or Properties.Scale == nil) then
+        Properties = Properties or {}
+        Properties.Scale = Library.DPIScale
+    end
+
     local Instance = Instance.new(ClassName)
 
     if Templates[ClassName] then
@@ -20965,8 +20973,39 @@ local function FrutuosoDecorateWindow(W)
                         task.wait(0.15)
                     end
                     if BrandImage.Parent and not BrandImage.IsLoaded then
-                        BrandImage:Destroy()
+                        -- slow asset fetch (big game still loading): show the monogram for now but
+                        -- keep the image and swap back as soon as it loads (before, it was destroyed
+                        -- and the "F" stayed for the whole session)
+                        BrandImage.Name = "BrandLogoPending"
+                        BrandImage.Visible = false
                         BuildMonogram()
+                        local Fetched = false
+                        task.spawn(function()
+                            pcall(function()
+                                game:GetService("ContentProvider"):PreloadAsync({ Url }, function(_, Status)
+                                    Fetched = Status == Enum.AssetFetchStatus.Success
+                                end)
+                            end)
+                        end)
+                        local t1 = os.clock()
+                        while os.clock() - t1 < 300 and BrandImage.Parent do
+                            if BrandImage.IsLoaded or Fetched then
+                                local Mono = TitleHolder:FindFirstChild("BrandLogo")
+                                if Mono then
+                                    Mono:Destroy()
+                                end
+                                BrandImage.Name = "BrandLogo"
+                                BrandImage.Visible = true
+                                if Info.LogoHideTitle ~= false and N.WindowTitle then
+                                    N.WindowTitle.Visible = false
+                                end
+                                return
+                            end
+                            task.wait(0.5)
+                        end
+                        if BrandImage.Parent then
+                            BrandImage:Destroy()
+                        end
                     end
                 end)
             end
@@ -20983,6 +21022,10 @@ function Library:CreateWindow(WindowInfo)
     if W then
         FrutuosoDecorateWindow(W)
         if Library.IsMobile then
+            -- Mobile: aplica o UserScale (50% por padrao) no DPIScale de verdade. Sem isto o
+            -- DPIScale fica 1 e o menu sai na escala de PC (zoom grande) em script que nao tem
+            -- slider UIScale/AdaptiveSize (ex.: Prison Prestige).
+            pcall(Library.RefreshScale, Library)
             task.defer(function()
                 pcall(Library.FitMobileWindow, Library)
             end)
@@ -22810,6 +22853,12 @@ function SaveManager:LoadJSON(Content: string)
         if not Option.type then continue end
         if IgnoreIndexes[Option.idx] then continue end
 
+        -- Mobile: um "UIScale" salvo no PC (100%) nao pode sobrescrever os 50% do celular
+        if Library.IsMobile and Option.type == "Slider" and Option.idx == "UIScale"
+            and tonumber(Option.value) == 100 then
+            continue
+        end
+
         local Parser = ElementParser[Option.type]
         if not Parser then continue end
 
@@ -23327,6 +23376,71 @@ SaveManager:BuildFolderTree()
 return SaveManager
 
 end)()
+
+-- Preset for any custom window a game script builds (popup, notice, overlay): a UIScale shrinks
+-- it until it fits the screen (minus the Roblox top bar) and keeps it fitted on rotation/resize,
+-- like the hub window, the Loader and the Dispatcher notice. Never scales above 1.
+--   local scale, stop = Library:FitToScreen(frame)               -- uses frame.Size offsets
+--   Library:FitToScreen(frame, { Width = 880, Height = 600, Margin = 12, Min = 0.4 })
+function Library:FitToScreen(Frame, Opts)
+    if typeof(Frame) ~= "Instance" or not Frame:IsA("GuiObject") then
+        return nil, function() end
+    end
+    Opts = typeof(Opts) == "table" and Opts or {}
+    local Scale = Frame:FindFirstChild("FrutuosoFit")
+    if not (Scale and Scale:IsA("UIScale")) then
+        Scale = Instance.new("UIScale")
+        Scale.Name = "FrutuosoFit"
+        Scale.Parent = Frame
+    end
+    local GuiService = game:GetService("GuiService")
+    local function Fit()
+        if not Frame.Parent then
+            return
+        end
+        local Cam = workspace.CurrentCamera
+        local Vp = Cam and Cam.ViewportSize or Vector2.new(1920, 1080)
+        if Vp.X < 10 or Vp.Y < 10 then
+            return
+        end
+        local Top = 0
+        pcall(function()
+            Top = GuiService:GetGuiInset().Y
+        end)
+        local W = tonumber(Opts.Width) or Frame.Size.X.Offset
+        local H = tonumber(Opts.Height) or Frame.Size.Y.Offset
+        if W <= 0 or H <= 0 then
+            return
+        end
+        local Margin = tonumber(Opts.Margin) or (Vp.X < 1000 and 12 or 24)
+        local S = math.min(1, (Vp.X - Margin * 2) / W, (Vp.Y - Top - Margin * 2) / H)
+        Scale.Scale = math.max(tonumber(Opts.Min) or 0.4, S)
+    end
+    local Conns = {}
+    local function BindCam()
+        local Cam = workspace.CurrentCamera
+        if Cam then
+            table.insert(Conns, Cam:GetPropertyChangedSignal("ViewportSize"):Connect(Fit))
+        end
+    end
+    BindCam()
+    table.insert(Conns, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+        BindCam()
+        Fit()
+    end))
+    table.insert(Conns, Frame:GetPropertyChangedSignal("Size"):Connect(Fit))
+    Fit()
+    local function Stop()
+        for _, C in Conns do
+            pcall(function()
+                C:Disconnect()
+            end)
+        end
+        table.clear(Conns)
+    end
+    Frame.Destroying:Once(Stop)
+    return Scale, Stop
+end
 
 getgenv().FrutuosoGetLibrary = function()
     return Library
