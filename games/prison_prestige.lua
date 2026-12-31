@@ -164,7 +164,7 @@ local S = {
     chestRate = 0, chestLastDone = 0, chestWatch = false, chestAbort = false, chestBlocked = false,
     useSellWand = false, wandSales = 0, wandChestPos = {}, wandRestocks = 0,
     floorHop = true, floorHopAt = 0, floorSpots = {}, floorHops = 0,
-    worldMode = "Off", worldBusy = false, buySel = {}, dLeaveWave = 0, dLeaveHp = 25, dPillar = true, dPillarInside = true, reaperDiff = 1, bossArc = 0.12,
+    worldMode = "Off", worldBusy = false, buySel = {}, dLeaveWave = 0, dLeaveHp = 50, dPillar = true, dPillarInside = true, reaperDiff = 1, bossArc = 0.12,
     buy_essence = false, buy_void = false, buy_souls = false, buy_ember = false, buy_dungeon = false,
     autoAdmin = false, adminOn = false, adminNext = 0, adminSpawnAt = 0, adminScanAt = 0, adminMined = 0,
     repairs = 0, nextRepair = 0, killPos = false, collecting = false, nextCollect = 0, collected = 0, mobHit = setmetatable({}, { __mode = "k" }),
@@ -758,8 +758,28 @@ function RX.visitStep(root, now)
     RX.mineHere(root, now)
 end
 
+-- safety net: mining with Auto Sell off and the bag full mines nothing (no warning). After 20 s full, sell
+-- once in your own mine (SellAll only works there) and say so
+function RX.fullBagTick()
+    if not S.autoMine or S.autoSell or S.adminOn or S.worldBusy or S.chestBusy then S.fullSince = nil; return end
+    if RX.freeSlots() > 0 then S.fullSince = nil; return end
+    local now = os.clock()
+    S.fullSince = S.fullSince or now
+    if now - S.fullSince < 20 or now < (S.fullSellAt or 0) then return end
+    S.fullSellAt = now + 30
+    local r = RX.root()
+    if r and RX.currentMineId(r) == "plot_" .. tostring(P.UserId) then
+        pcall(function() G.Action:FireServer("SellAll") end)
+        pcall(RX.sellDrops, "bag full")
+        RX.say("bag was full with Auto Sell off - sold once (turn Auto Sell on)")
+    else
+        RX.say("bag is full and Auto Sell is off - mining stopped")
+    end
+end
+
 function RX.mineTick()
     if not S.autoMine or (S.adminOn or S.worldBusy) then return end
+    if S.adminWaiting then return end   -- no PvP/MineHome teleports while you walk to the Admin portal
     local now = os.clock()
     if now < S.nextMine then return end
     S.nextMine = now + RX.gap()
@@ -1865,6 +1885,7 @@ function RX.emptyChests(why)
         for _, c in ipairs(muted) do pcall(function() c:Enable() end) end
         pcall(RX.unmuteHud)
         S.chestWatch = false
+        pcall(function() if RX.floor then RX.floor.CFrame = CFrame.new(0, -5000, 0) end end)
         pcall(function() if G.ClientState then G.ClientState.closeScreen() end end)
         -- synergy timing: from how fast the chests filled, wait until ~chestTarget items pile up again
         local window = os.clock() - (S.chestLastDone > 0 and S.chestLastDone or (os.clock() - S.chestEvery))
@@ -1949,18 +1970,22 @@ function RX.adminTick()
     if not active then
         if S.adminOn then S.adminOn = false; RX.say("admin event over - back to normal") end
         S.adminSpawnAt = 0
+        S.adminWaiting = false
         return
     end
     local root = RX.root()
     local hum = root and root.Parent:FindFirstChildOfClass("Humanoid")
     if not root or not hum then return end
     if not RX.insideAdmin(root.Position) then
-        -- no teleports: the player walks in through the golden portal; the farm stays paused so it does not pull you back home
-        S.adminOn = true
+        -- no teleports: the player walks in through the golden portal. The rest of the farm keeps running until the
+        -- player is really inside (it used to pause everything while waiting)
+        if S.adminOn then S.adminOn = false end
+        S.adminWaiting = true
         S.status = "admin event: walk into the golden portal at spawn"
         if S.adminSpawnAt == 0 then S.adminSpawnAt = 1; RX.say("Admin Mine open - walk into the golden portal at spawn and it mines for you") end
         return
     end
+    S.adminWaiting = false
     if S.adminSpawnAt ~= 2 then S.adminSpawnAt = 2; RX.say("inside the Admin Mine - mining at a normal pace") end
     S.adminOn = true
     local now = os.clock()
@@ -1984,6 +2009,7 @@ end
 
 function RX.chestTick()
     if (S.adminOn or S.worldBusy) then return end
+    if S.adminWaiting then return end   -- a chest round would teleport you home while you walk to the Admin portal
     -- watchdog: a full run (ore sale + 18 chests) can be slow; abort instead of letting it hang forever
     if S.chestBusy and os.clock() - (S.chestStarted or 0) > 180 then
         S.chestAbort = true
@@ -2311,6 +2337,8 @@ function RX.keysTick()
     local now = os.clock()
     if now < (S.nextKeys or 0) then return end
     S.nextKeys = now + 1.6
+    -- rewards that pass the auto-delete filter (pouches, wands, books) need bag space
+    if RX.freeSlots() < 4 then S.keyStatus = "keys: waiting for 4 free slots"; return end
     local minKeys = math.max(1, math.floor(tonumber(S.keyMin) or 50))
     for _, kind in ipairs(RX.KEY_KINDS) do
         local have = RX.attr(kind .. "Keys", 0)
@@ -2670,7 +2698,8 @@ function RX.shopItems(shKey)
         local D = RX.dungeonMod()
         local out = {}
         if not D then return out end
-        for _, sec in ipairs({ "UPGRADES", "REWARDS", "WEAPONS", "ARMOR", "SUPPLIES" }) do
+        -- SUPPLIES (apples, TNT, totems) are left out: nothing in the script uses them in a run
+        for _, sec in ipairs({ "UPGRADES", "REWARDS", "WEAPONS", "ARMOR" }) do
             for _, it in ipairs(D[sec] or {}) do
                 out[#out + 1] = { key = it.key, name = it.name, item = it, sec = sec }
             end
@@ -3181,7 +3210,8 @@ function RX.dungeonStep(root, now)
         end
     end
     local phase = type(run) == "table" and run.phase or nil
-    if not phase or phase == "over" or (S.dOverAt and now - S.dOverAt < 6 and phase ~= "lobby" and phase ~= "countdown") then
+    local livePhase = phase == "lobby" or phase == "countdown" or phase == "running"
+    if not phase or not livePhase or (S.dOverAt and now - S.dOverAt < 6 and phase ~= "lobby" and phase ~= "countdown") then
         S.dPin = nil
         if now < (S.dNextCreate or 0) then S.status = "dungeon: waiting for the next run"; return end
         S.dNextCreate = now + 8
@@ -3194,6 +3224,14 @@ function RX.dungeonStep(root, now)
                 S.status = "dungeon: leaving the " .. wm
                 return
             end
+        end
+        -- a run that ended on a terminal phase may leave the body in the arena: Spawn first, Create on the next pass
+        if run then
+            S.dRun = nil
+            pcall(function() G.Action:FireServer("Spawn") end)
+            S.dNextCreate = now + 3
+            S.status = "dungeon: run over - back to spawn"
+            return
         end
         S.dRun = nil
         -- one request at a time: a second FireServer in the same frame is dropped by the server
@@ -3217,12 +3255,14 @@ function RX.dungeonStep(root, now)
     local hpPct = hum and hum.MaxHealth > 0 and hum.Health / hum.MaxHealth * 100 or 100
     local wave = tonumber(run.wave) or 0
     if (S.dLeaveWave > 0 and wave >= S.dLeaveWave) or (S.dLeaveHp > 0 and hpPct <= S.dLeaveHp) then
-        if now >= (S.dNextLeave or 0) then
-            S.dNextLeave = now + 3
-            pcall(function() R:FireServer("Leave") end)
-            RX.say(string.format("dungeon: left at wave %d (%.0f%% hp)", wave, hpPct))
-        end
-        S.status = "dungeon: leaving"
+        -- measured: after Leave the server keeps phase "running" (wave 0, no mobs) and the body stays in the arena;
+        -- Spawn takes it out. Then the run is over for the script and a new one is created later
+        pcall(function() R:FireServer("Leave") end)
+        task.delay(0.3, function() pcall(function() G.Action:FireServer("Spawn") end) end)
+        RX.say(string.format("dungeon: left at wave %d (%.0f%% hp)", wave, hpPct))
+        S.dRun = nil; S.dPin = nil; S.dPinPillar = false
+        S.dOverAt = now; S.dNextCreate = now + 10
+        S.status = "dungeon: left"
         return
     end
     -- weapon in hand
@@ -3236,7 +3276,22 @@ function RX.dungeonStep(root, now)
                 local id = type(s) == "table" and tostring(s.id) or ""
                 if id:find("sword") or id:find("^dw_") or id:find("blade") or id:find("dagger") then
                     pcall(function() G.Select:FireServer(i) end)
+                    S.dWeaponOk = true; S.dWeaponMoves = 0
                     break
+                end
+                if i == (G.ItemConfig.HOTBAR or 9) then S.dWeaponOk = false end
+            end
+            -- weapon only in the bag: bring it to the hotbar (next pass selects it)
+            if S.dWeaponOk == false and (S.dWeaponMoves or 0) < 3 then
+                S.dWeaponMoves = (S.dWeaponMoves or 0) + 1
+                for i = (G.ItemConfig.HOTBAR or 9) + 1, (G.ItemConfig.SLOTS or 36) do
+                    local s = slots[i]
+                    local id = type(s) == "table" and tostring(s.id) or ""
+                    if id:find("sword") or id:find("^dw_") or id:find("blade") or id:find("dagger") then
+                        G.ClientState.moveSeq = (G.ClientState.moveSeq or 0) + 1
+                        pcall(function() G.Move:FireServer(i, 2, nil, G.ClientState.moveSeq) end)
+                        break
+                    end
                 end
             end
         end
@@ -3294,7 +3349,7 @@ function RX.dungeonStep(root, now)
             if not S.dPillarInside then RX.dungeonHold(root) end
             for _, m in ipairs(RX.dungeonMobs()) do
                 if (m:GetPivot().Position - root.Position).Magnitude <= RX.D_RANGE + 0.3 and now >= (S.mobHit[m] or 0) then
-                    S.mobHit[m] = now + 0.25
+                    S.mobHit[m] = now + 0.5
                     pcall(function() G.Mine:FireServer("attack", m) end)
                 end
             end
@@ -3321,7 +3376,7 @@ function RX.dungeonStep(root, now)
     RX.dungeonHold(root)
     for _, m in ipairs(RX.dungeonMobs()) do
         if (m:GetPivot().Position - root.Position).Magnitude <= RX.D_RANGE + 0.3 and now >= (S.mobHit[m] or 0) then
-            S.mobHit[m] = now + 0.25
+            S.mobHit[m] = now + 0.5
             pcall(function() G.Mine:FireServer("attack", m) end)
         end
     end
@@ -3361,7 +3416,7 @@ end
 function RX.bossHook(name)
     local b = RX.bossInfo(name)
     if not b then return end
-    if RX.bConn and RX.bConnName == name then return end
+    if RX.bConn and RX.bConnName == name and S.bs then return end
     if RX.bConn then pcall(function() RX.bConn:Disconnect() end) end
     local R = G.PP:FindFirstChild(b.remote)
     if not R then return end
@@ -3443,10 +3498,17 @@ function RX.bossHook(name)
                 if typeof(v) == "Vector3" then vecs[#vecs + 1] = v elseif type(v) == "number" then nums[#nums + 1] = v end
             end
             if #vecs >= 1 then
-                local dur = 2
-                for _, n in ipairs(nums) do if n > 0.05 and n < 10 then dur = n end end
-                local width = 6
-                for _, n in ipairs(nums) do if n >= 2 and n <= 30 then width = n; break end end
+                -- measured on the Reaper: Line(a, b, width, duration) - same order as Spin; the old guess took the
+                -- width as the duration (5.1 s instead of 0.94 s). Positional first, guess only as a fallback
+                local dur, width = 2, 6
+                local nv = #vecs
+                local w0, d0 = tonumber(a[nv + 1]), tonumber(a[nv + 2])
+                if #a == nv + 2 and w0 and d0 and w0 >= 1 and w0 <= 40 and d0 > 0 and d0 < 15 then
+                    width, dur = w0, d0
+                else
+                    for _, n in ipairs(nums) do if n > 0.05 and n < 10 then dur = n end end
+                    for _, n in ipairs(nums) do if n >= 2 and n <= 30 then width = n; break end end
+                end
                 local hz = { kind = kind, a = vecs[1], b = vecs[2], r = width, till = now + dur + 0.6 }
                 if kind == "Arc" and vecs[2] and vecs[2].Magnitude <= 1.5 then
                     hz.b = vecs[1] + vecs[2] * width -- slash: from p along the facing
@@ -3529,7 +3591,7 @@ function RX.bossMove(name, bs, root, now)
     end
     if RX.bossDanger(bs, root.Position) <= 0 then return end
     local best, bestScore
-    local arena = C and (name == "Void Dragon" and 48 * RX.B or 17 * RX.B) or 40
+    local arena = C and (name == "Void Dragon" and 48 * RX.B or 20 * RX.B) or 40 -- Reaper seen 62 studs from C
     for ring = 1, 4 do
         for i = 0, 11 do
             local ang = i * math.pi / 6 + ring * 0.3
@@ -3600,11 +3662,21 @@ function RX.bossShoot(bs, target, root, now)
     if not held:find("bow") then
         if now >= (bs.selAt or 0) then
             bs.selAt = now + 0.8
-            local hot = RX.findItem("^bow")
-            if hot then pcall(function() G.Select:FireServer(hot) end) end
+            local hot, any = RX.findItem("bow")
+            if not hot and any and (bs.bowMoves or 0) < 3 then
+                -- bow outside the hotbar: bring it to the last hotbar slot first (3 tries at most)
+                bs.bowMoves = (bs.bowMoves or 0) + 1
+                G.ClientState.moveSeq = (G.ClientState.moveSeq or 0) + 1
+                pcall(function() G.Move:FireServer(any, G.ItemConfig.HOTBAR or 9, nil, G.ClientState.moveSeq) end)
+                bs.selAt = now + 0.6
+            elseif hot then
+                pcall(function() G.Select:FireServer(hot) end)
+            end
+            bs.noBow = not hot and not any
         end
         return
     end
+    bs.noBow = false
     if not bs.drawAt then
         bs.drawAt = now
         pcall(function() combat:FireServer("draw", true) end)
@@ -3627,11 +3699,32 @@ function RX.bossStep(name, root, now)
     local bs = S.bs or { hazards = {} }
     local R = G.PP:FindFirstChild(b.remote)
     local state = bs.run and (bs.run.state or bs.run.phase)
-    if not bs.run or state == "won" then
+    -- end of the fight: a terminal state (only "won" was handled before) or endsAt passing. Unknown state names of the
+    -- Dragon/Hollow are not treated as the end, only the clearly terminal ones
+    local ENDS = { won = true, lost = true, over = true, ended = true, done = true, dead = true, fail = true, failed = true,
+        timeout = true, victory = true, defeat = true, finished = true }
+    local live = not ENDS[tostring(state)]
+    local endsAt = bs.run and tonumber(bs.run.endsAt)
+    if bs.run and (not live or (endsAt and workspace:GetServerTimeNow() > endsAt + 5)) then
+        if not bs.endedAt then
+            bs.endedAt = now
+            RX.say(string.format("%s: fight over (%s)", name, tostring(state)))
+            pcall(function() R:FireServer("Leave") end)
+            task.delay(0.3, function() pcall(function() G.Action:FireServer("Spawn") end) end)
+        end
+        if now - bs.endedAt > 3 then
+            bs.run = nil; bs.endedAt = nil; bs.hazards = {}
+            S.bossEnterAt = now + 12   -- the next entry waits its own 12 s from here
+        end
+        S.status = name .. ": fight over"
+        return
+    end
+    if bs.run then bs.endedAt = nil end
+    if not bs.run then
         S.dPin = nil
         if b.gate and G.PP:GetAttribute(b.gate) ~= true then S.status = name .. ": closed right now"; return end
         if name == "Void Dragon" then
-            local left = (tonumber(P:GetAttribute("EndFightAt")) or 0) + 1800 - os.time()
+            local left = math.floor((tonumber(P:GetAttribute("EndFightAt")) or 0) + 1800 - workspace:GetServerTimeNow())
             if left > 0 then S.status = string.format("%s: cooldown %d:%02d", name, left // 60, left % 60); return end
         end
         if now < (S.bossEnterAt or 0) then S.status = name .. ": waiting"; return end
@@ -3673,8 +3766,11 @@ function RX.bossStep(name, root, now)
     root.AssemblyLinearVelocity = Vector3.zero
     local target = RX.bossTarget(name, bs, now)
     if target then RX.bossShoot(bs, target, root, now) end
-    S.status = string.format("%s: %s%s  ·  %d shots  ·  %d dodges", name, tostring(state), target and " · shooting" or "",
-        S.bossShots or 0, S.bossDodges or 0)
+    local r = bs.run or {}
+    local hpTxt = tonumber(r.hp) and tonumber(r.maxHp) and string.format("  ·  boss %d/%d", r.hp, r.maxHp) or ""
+    local livesTxt = tonumber(r.lives) and ("  ·  lives " .. r.lives) or ""
+    S.status = string.format("%s: %s%s%s%s  ·  %d shots  ·  %d dodges", name, tostring(state),
+        bs.noBow and " · NO BOW in the bag" or (target and " · shooting" or ""), hpTxt, livesTxt, S.bossShots or 0, S.bossDodges or 0)
 end
 
 function RX.worldTick()
@@ -3725,9 +3821,16 @@ function RX.setWorldMode(mode)
         local orr = ob and G.PP:FindFirstChild(ob.remote)
         if orr then pcall(function() orr:FireServer("Leave") end) end
         RX.noclipPin(false)
+        -- measured: Leave does not take you out of a boss arena mid-fight; Spawn does, right away
+        if ob or old == "Dungeon" then
+            -- keep S.bs itself (the boss listener writes into it): only clear the run state
+            if S.bs then S.bs.run = nil; S.bs.endedAt = nil; S.bs.hazards = {}; S.bs.under = nil; S.bs.battle = nil end
+            S.dRun = nil
+            task.delay(0.3, function() pcall(function() G.Action:FireServer("Spawn") end) end)
+        end
         if mode == "Off" then
             S.worldBusy = false
-            pcall(function() G.Action:FireServer("Spawn") end)
+            if not (ob or old == "Dungeon") then pcall(function() G.Action:FireServer("Spawn") end) end
         end
     end
     RX.savePrefs()
@@ -3798,7 +3901,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.4.7")
+Window:SetVersion("v0.4.8")
 pcall(function() Library:SetToggleButtonVisible(true) end) -- the F circle that reopens the minimized window
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -4171,7 +4274,7 @@ for _, wt in ipairs(RX.WORLD_TABS) do
         if mode == "Dungeon" then
             ui.dPillar = toggle(box, "DPillar", "Fight from the pillars", "dPillar",
                 "Parks at the pillars: mobs cannot reach you there, you still hit them. Moves to the pillar nearest the mobs.")
-            ui.dPillarInside = toggle(box, "DPillarInside", "Inside the pillar (noclip)", "dPillarInside",
+            ui.dPillarInside = toggle(box, "DPillarInside", "Inside the pillar (drop to the floor)", "dPillarInside",
                 "Stands inside the pillar column itself instead of on its step.", function() RX._pillars = nil end)
             box:AddSlider("DLeaveWave", {
                 Text = "Leave at wave (0 = never)",
@@ -4353,6 +4456,55 @@ end
 pcall(RX.quietOn)
 
 --// ===================== LOOPS =====================
+-- older copies of this script (re-executions) stop their loops through the owner check below, but their event
+-- connections stayed alive (measured: 10 copies, 9 live connections closing the inventory etc). Stop them all and
+-- cut every connection whose handler still points at an old copy's state table
+pcall(function()
+    if typeof(filtergc) ~= "function" or typeof(getconnections) ~= "function" then return end
+    local old = filtergc("table", { Keys = { "useSellWand", "chestBusy", "autoMerchant" } }) or {}
+    local dead = {}
+    for _, t in ipairs(old) do
+        if t ~= S then
+            dead[t] = true
+            t.alive = false; t.chestAbort = true; t.chestWatch = false; t.spawnerBusy = false; t.menuShutUntil = 0
+        end
+    end
+    if next(dead) == nil or typeof(debug.getupvalues) ~= "function" then return end
+    local RS = game:GetService("RunService")
+    local sigs = { P.Idled, P.CharacterAdded, RS.Heartbeat, RS.Stepped, RS.RenderStepped, P.AttributeChanged }
+    for _, a in ipairs({ "RankIndex", "PickLevel", "PickPrestige", "Prestige", "Held", "MineLetter", "CrateSkip" }) do
+        sigs[#sigs + 1] = P:GetAttributeChangedSignal(a)
+    end
+    for _, root in ipairs({ G.PP, G.McRemotes }) do
+        for _, r in ipairs(root:GetDescendants()) do
+            if r:IsA("RemoteEvent") then sigs[#sigs + 1] = r.OnClientEvent end
+        end
+    end
+    local function refsDead(f, depth)
+        if type(f) ~= "function" or depth > 2 then return false end
+        local ok, ups = pcall(debug.getupvalues, f)
+        if not ok or type(ups) ~= "table" then return false end
+        for _, u in pairs(ups) do
+            if type(u) == "table" and dead[u] then return true end
+            if type(u) == "function" and refsDead(u, depth + 1) then return true end
+        end
+        return false
+    end
+    for _, sig in ipairs(sigs) do
+        local ok, cs = pcall(getconnections, sig)
+        if ok then
+            for _, c in ipairs(cs) do
+                if c.Function and refsDead(c.Function, 0) then pcall(function() c:Disconnect() end) end
+            end
+        end
+    end
+    for _, x in ipairs(workspace:GetChildren()) do
+        if x.Name == "FrutuosoFloor" then x:Destroy() end
+    end
+end)
+-- the Dungeon remote listener (shop state, profile, runs) is needed by the Dungeon Shop auto buy even when the
+-- Dungeon tab was never switched on (it used to be hooked only inside dungeonStep)
+pcall(RX.dungeonHook)
 -- only one instance may run: a newer execution takes ownership and any older loop shuts itself down
 getgenv().__frutuosoPPOwner = S
 function RX.isOwner()
@@ -4362,7 +4514,7 @@ function RX.isOwner()
 end
 task.spawn(function()
     while S.alive and RX.isOwner() do
-        for _, f in ipairs(S.spawnerBusy and {} or { RX.adminTick, RX.worldTick, RX.publicTick, RX.mineInfoTick, RX.autoMineLetterTick, RX.chestTick, RX.collectTick, RX.killTick, RX.repairTick, RX.mineTick, RX.sellTick, RX.dropsTick, RX.kitTick, RX.rankTick, RX.prestigeTick, RX.pickTick, RX.pickPrestigeTick, RX.mineUpTick, RX.claimTick, RX.petTick, RX.wearTick }) do
+        for _, f in ipairs(S.spawnerBusy and {} or { RX.adminTick, RX.worldTick, RX.publicTick, RX.mineInfoTick, RX.autoMineLetterTick, RX.chestTick, RX.collectTick, RX.killTick, RX.repairTick, RX.mineTick, RX.sellTick, RX.dropsTick, RX.fullBagTick, RX.kitTick, RX.rankTick, RX.prestigeTick, RX.pickTick, RX.pickPrestigeTick, RX.mineUpTick, RX.claimTick, RX.petTick, RX.wearTick }) do
             local ok, err = pcall(f)
             if not ok then S.lastErr = tostring(err) end
         end
@@ -4492,4 +4644,4 @@ end
 Library:OnUnload(function() S.alive = false end)
 
 getgenv().__frutuosoPrisonPrestigeDebug = { RX = RX, S = S, ui = ui, G = G }
-print("[Frutuoso HUB] Prison Prestige v0.3 loaded")
+print("[Frutuoso HUB] Prison Prestige v0.4.8 loaded")
