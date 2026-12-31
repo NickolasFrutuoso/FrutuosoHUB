@@ -2502,10 +2502,12 @@ function RX.spawnerCycle(n, cost)
             -- pick it up (pickaxe in hand, shift = the whole block) and drop it next to the big one
             stage = "pickup"
             assert(RX.holdSlotOf("pickaxe"), "no pickaxe")
-            for _ = 1, 40 do
-                if not newB.Parent then break end
-                pcall(function() G.Action:FireServer("MineSpawner", newB, true) end)
-                task.wait(0.35)
+            -- measured: without shift (false) ~5 hits take the WHOLE block; with shift it is one spawner per ~5 hits
+            local tPick = os.clock()
+            while newB.Parent and os.clock() - tPick < n * 3 + 20 do
+                if not tostring(P:GetAttribute("Held") or ""):find("pickaxe") then RX.holdSlotOf("pickaxe") end
+                pcall(function() G.Action:FireServer("MineSpawner", newB, false) end)
+                task.wait(0.3)
             end
             assert(not newB.Parent, "could not pick the block up")
             task.wait(0.5)
