@@ -140,6 +140,9 @@ local S = {
     autoPick = true,
     pickOrder = { "Speed", "Fortune", "TokenDetector", "Perks" },
     autoMineUp = false,
+    autoSpawnerBuy = true,
+    spawnerPack = 64,          -- how many Bedrock Golem spawners per cycle (1..64)
+     -- 64 Bedrock Golem spawners at a time, paid from the bank, levelled to 6 and merged
     autoKeys = true,           -- opens Christmas/Ancient/Mythical keys once there are keyMin of a kind (your auto-delete filter applies)
     keyMin = 50,
     autoBlackMarket = true,    -- buys every Black Market item in stock (Enchanted Golden Apple etc.) each rotation
@@ -180,7 +183,7 @@ local S = {
 local PREF_KEYS = { "autoMine", "blocksPerSec", "reach", "followBlocks", "autoSell", "sellAt",
     "autoRank", "keepCoins", "autoPrestige", "autoPick", "pickOrder", "autoMineUp", "autoClaim", "autoPets",
     "keepTokens", "autoWear", "wearBy", "antiAfk", "mineWhere", "fleeHp", "autoKill", "onlyMine", "autoSword",
-    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoBlackMarket", "autoKeys", "keyMin", "autoMineLetter", "autoPickPrestige", "autoMaster", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
+    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoBlackMarket", "autoKeys", "keyMin", "autoSpawnerBuy", "spawnerPack", "autoMineLetter", "autoPickPrestige", "autoMaster", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
     "worldMode", "buySel", "dLeaveWave", "dLeaveHp", "dPillar", "dPillarInside", "buy_essence", "buy_void", "buy_souls", "buy_ember", "buy_dungeon", "reaperDiff", "bossArc" }
 local PREF_FILE = "FrutuosoPrisonPrestige/prefs_v1.json"
 
@@ -1083,6 +1086,10 @@ function RX.standOn(pos)
         RX.floor.CanCollide = true
         RX.floor.Transparency = 1
         RX.floor.Size = Vector3.new(6, 1, 6)
+        -- invisible to mouse/raycasts: left where it was, it used to swallow every click on the
+        -- chests/blocks next to it (no right click, no mining)
+        RX.floor.CanQuery = false
+        RX.floor.CanTouch = false
         RX.floor.Parent = workspace
     end
     RX.floor.CFrame = CFrame.new(pos - Vector3.new(0, 3.5, 0))
@@ -2319,6 +2326,214 @@ function RX.keysTick()
         end
     end
     S.keyOpening = nil
+end
+
+-- Spawner cycle (all measured on the live game): ShopBuy 9/3/<key>, n<=64 -> "spawner_<mob>" (level 1);
+-- Action "PlaceSpawner", {pos, normal, target, shift} places it (shift = the whole held stack);
+-- BlackMarketRemote "Upgrade", block, "money" raises the whole block one level (price x Stack);
+-- Action "MineSpawner", block, shift with the pickaxe in hand (~4 hits) gives "spawner_<mob>_l6";
+-- placing that next to your level 6 block merges it. Money comes from the bank only.
+RX.SPAWNER = { mob = "bedrockgolem", shopName = "Bedrock Golem Spawner", pack = 64 }
+function RX.spawnerShop()
+    if RX._spShop then return RX._spShop end
+    for ci, cat in ipairs(G.ShopData.categories or {}) do
+        for pi, pg in ipairs(cat.pages or {}) do
+            for key, it in pairs(pg.items or {}) do
+                if type(it) == "table" and it.name == RX.SPAWNER.shopName then
+                    RX._spShop = { ci = ci, pi = pi, key = key, buy = tonumber(it.buy) or 0, tokens = tonumber(it.tokens) or 0, prestige = tonumber(it.prestige) or 0 }
+                    return RX._spShop
+                end
+            end
+        end
+    end
+end
+
+function RX.spawnerBig()
+    local folder = workspace:FindFirstChild("PrisonPrestigeMap") and workspace.PrisonPrestigeMap:FindFirstChild("Spawners")
+    local best
+    for _, x in ipairs(folder and folder:GetChildren() or {}) do
+        if x:IsA("BasePart") and tonumber(x:GetAttribute("Owner")) == P.UserId and x:GetAttribute("Mob") == RX.SPAWNER.mob
+            and (tonumber(x:GetAttribute("Level")) or 1) >= 6 then
+            if not best or (tonumber(x:GetAttribute("Stack")) or 1) > (tonumber(best:GetAttribute("Stack")) or 1) then best = x end
+        end
+    end
+    return best
+end
+
+function RX.spawnerCost(n)
+    local shop = RX.spawnerShop()
+    if not shop then return nil end
+    local up = 0
+    for lv = 1, 5 do
+        local ok, c = pcall(G.BlackMarketData.upgradeCost, lv, n)
+        up = up + (ok and tonumber(c) or 0)
+    end
+    return shop.buy * n + up, shop.tokens * n
+end
+
+function RX.bagSlot(id)
+    for i = 1, (G.ItemConfig.SLOTS or 36) do
+        local s = (G.ClientState.slots or {})[i]
+        if type(s) == "table" and s.id == id then return i, tonumber(s.count) or 1 end
+    end
+end
+
+function RX.holdSlotOf(match)
+    local slot
+    for i = 1, (G.ItemConfig.SLOTS or 36) do
+        local s = (G.ClientState.slots or {})[i]
+        if type(s) == "table" and tostring(s.id):find(match) then slot = i; break end
+    end
+    if not slot then return false end
+    if slot > (G.ItemConfig.HOTBAR or 9) then
+        G.ClientState.moveSeq = (G.ClientState.moveSeq or 0) + 1
+        pcall(function() G.Move:FireServer(slot, 3, nil, G.ClientState.moveSeq) end)
+        task.wait(0.6)
+        slot = nil
+        for i = 1, (G.ItemConfig.HOTBAR or 9) do
+            local s = (G.ClientState.slots or {})[i]
+            if type(s) == "table" and tostring(s.id):find(match) then slot = i; break end
+        end
+        if not slot then return false end
+    end
+    pcall(function() G.Select:FireServer(slot) end)
+    local t = os.clock()
+    repeat task.wait(0.1) until tostring(P:GetAttribute("Held") or ""):find(match) or os.clock() - t > 2
+    return tostring(P:GetAttribute("Held") or ""):find(match) ~= nil
+end
+
+function RX.spawnerTick()
+    if not S.autoSpawnerBuy or S.spawnerBusy or S.chestBusy or S.adminOn or S.worldBusy then return end
+    local now = os.clock()
+    if now < (S.nextSpawnerCheck or 0) then return end
+    S.nextSpawnerCheck = now + 15
+    local shop, big = RX.spawnerShop(), RX.spawnerBig()
+    if not shop or not big or not G.BlackMarketData then return end
+    local okR, reach = pcall(G.Prestige.reach, P)
+    if (okR and tonumber(reach) or RX.attr("Prestige", 0)) < shop.prestige then return end
+    local n = math.clamp(math.floor(tonumber(S.spawnerPack) or RX.SPAWNER.pack), 1, 64)
+    local cost, toks = RX.spawnerCost(n)
+    if not cost or RX.attr("Tokens", 0) < toks or RX.attr("Bank", 0) < cost * 1.02 then return end
+    if RX.freeSlots() < 3 then return end
+    RX.spawnerCycle(n, cost)
+end
+
+function RX.spawnerCycle(n, cost)
+    if S.spawnerBusy then return end
+    S.spawnerBusy = true
+    task.spawn(function()
+        local root = RX.root()
+        local home = root and root.CFrame
+        local pocket = RX.stat("Coins")
+        local stage = "start"
+        local ok, err = pcall(function()
+            local shop, big = RX.spawnerShop(), RX.spawnerBig()
+            assert(shop and big, "no shop item or no level 6 block")
+            local mob, st0 = RX.SPAWNER.mob, tonumber(big:GetAttribute("Stack")) or 1
+            task.wait(0.5)   -- let any tick in progress finish
+            -- a full inventory makes the shop refuse the purchase without a word (measured)
+            assert(RX.freeSlots() >= 2, "inventory full")
+            local _, already = RX.bagSlot("spawner_" .. mob)
+            already = already or 0
+            stage = "bank"
+            assert(RX.bankMove("withdraw", math.ceil(cost * 1.02)), "bank withdraw failed")
+            stage = "buy"
+            local tok0 = RX.attr("Tokens", 0)
+            task.wait(0.4)
+            -- spawners left in the bag by an interrupted cycle are used first
+            for _ = 1, (already >= n) and 0 or 3 do
+                pcall(function() G.Action:FireServer("ShopBuy", shop.ci, shop.pi, shop.key, n) end)
+                local t = os.clock()
+                repeat task.wait(0.1) until RX.attr("Tokens", 0) < tok0 or os.clock() - t > 4
+                if RX.attr("Tokens", 0) < tok0 then break end
+            end
+            local _, got = RX.bagSlot("spawner_" .. mob)
+            assert(got and got > 0, "purchase failed")
+            -- stand on the big block (placing/mining reach) and pick a free side
+            stage = "place"
+            local top = big.Position + Vector3.new(0, big.Size.Y / 2 + 3.5, 0)
+            RX.standOn(top); RX.tp(top)
+            task.wait(0.4)
+            local side
+            for _, d in ipairs({ Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 0, -1) }) do
+                local cell = big.Position + d * big.Size.X
+                local busy = false
+                for _, q in ipairs(workspace:GetPartBoundsInBox(CFrame.new(cell), big.Size * 0.8)) do
+                    -- only real blocks count: mobs, labels and effects floating there do not
+                    if q.Anchored and q.CanCollide and q ~= RX.floor and not q:IsDescendantOf(P.Character)
+                        and (q:GetAttribute("PPPlaced") or q:GetAttribute("Mob") or q.Parent == big.Parent or q:GetAttribute("PPFloor")) then
+                        busy = true; break
+                    end
+                end
+                if not busy then side = d; break end
+            end
+            assert(side, "no free side next to the block")
+            assert(RX.holdSlotOf("^spawner_" .. mob .. "$"), "could not hold the spawners")
+            local folder = big.Parent
+            local before = {}
+            for _, x in ipairs(folder:GetChildren()) do before[x] = true end
+            local newB
+            for _ = 1, 80 do
+                if not RX.bagSlot("spawner_" .. mob) then break end
+                if not newB then
+                    pcall(function() G.Action:FireServer("PlaceSpawner", { big.Position + side * (big.Size.X / 2), side, big, true }) end)
+                else
+                    pcall(function() G.Action:FireServer("PlaceSpawner", { newB.Position + side * (newB.Size.X / 2), side, newB, true }) end)
+                end
+                task.wait(0.35)
+                if not newB then
+                    for _, x in ipairs(folder:GetChildren()) do if not before[x] then newB = x end end
+                end
+                if not RX.holdSlotOf("^spawner_" .. mob .. "$") then break end
+            end
+            assert(newB, "place failed")
+            assert(not RX.bagSlot("spawner_" .. mob), "not every spawner was placed")
+            -- level the new block to 6
+            stage = "upgrade"
+            for _ = 1, 12 do
+                local lv = tonumber(newB:GetAttribute("Level")) or 1
+                if lv >= 6 then break end
+                pcall(function() G.BMRemote:FireServer("Upgrade", newB, "money") end)
+                local t = os.clock()
+                repeat task.wait(0.1) until (tonumber(newB:GetAttribute("Level")) or 1) ~= lv or os.clock() - t > 4
+                task.wait(0.3)
+            end
+            assert((tonumber(newB:GetAttribute("Level")) or 1) >= 6, "upgrade did not reach level 6")
+            -- pick it up (pickaxe in hand, shift = the whole block) and drop it next to the big one
+            stage = "pickup"
+            assert(RX.holdSlotOf("pickaxe"), "no pickaxe")
+            for _ = 1, 40 do
+                if not newB.Parent then break end
+                pcall(function() G.Action:FireServer("MineSpawner", newB, true) end)
+                task.wait(0.35)
+            end
+            assert(not newB.Parent, "could not pick the block up")
+            task.wait(0.5)
+            stage = "merge"
+            local l6 = "spawner_" .. mob .. "_l6"
+            for _ = 1, 80 do
+                if not RX.bagSlot(l6) then break end
+                if not RX.holdSlotOf("^" .. l6 .. "$") then break end
+                pcall(function() G.Action:FireServer("PlaceSpawner", { big.Position + side * (big.Size.X / 2), side, big, true }) end)
+                task.wait(0.35)
+            end
+            assert(not RX.bagSlot(l6), "merge incomplete")
+            S.spawnerBuys = (S.spawnerBuys or 0) + n
+            RX.say(string.format("spawners: +%d %s, block %d -> %d", n, mob, st0, tonumber(big:GetAttribute("Stack")) or 0))
+        end)
+        if not ok then
+            S.nextSpawnerCheck = os.clock() + 600
+            RX.say("spawner cycle stopped at " .. stage .. ": " .. tostring(err))
+        end
+        -- money that was not used goes back to the bank; the pocket stays as it was
+        local spare = RX.stat("Coins") - pocket
+        if spare >= 1e6 then RX.bankMove("deposit", spare) end
+        pcall(function() RX.holdSlotOf("pickaxe") end)
+        if home then pcall(function() local r = RX.root(); if r then r.CFrame = home; r.AssemblyLinearVelocity = Vector3.zero end end) end
+        pcall(function() G.ClientState.closePrisonMenu() end)
+        pcall(function() if RX.floor then RX.floor.CFrame = CFrame.new(0, -5000, 0) end end)
+        S.spawnerBusy = false
+    end)
 end
 
 --// ===================== REWARDS / PETS =====================
@@ -3581,7 +3796,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.4.6")
+Window:SetVersion("v0.4.7")
 pcall(function() Library:SetToggleButtonVisible(true) end) -- the F circle that reopens the minimized window
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -3705,6 +3920,13 @@ RX.tryBox("Traveling Merchant", function()
     RX.boxMerchant = UI:ControlBox(RX.tabFarm, "Left", "Traveling Merchant", "shopping-cart")
     ui.autoMerchant = toggle(RX.boxMerchant, "AutoMerchant", "Auto Buy Merchant", "autoMerchant",
         "When the Traveling Merchant is at spawn, buys every boost (up to 3 of each, above Keep Coins/Keep Tokens). Boosts activate on purchase.")
+    ui.autoSpawnerBuy = toggle(RX.boxMerchant, "AutoSpawnerBuy", "Auto Buy Bedrock Spawners", "autoSpawnerBuy",
+        "When you have tokens for 64 Bedrock Golem spawners and the bank covers buying + levelling them: pauses everything, takes the exact money from the bank, buys 64, places them (shift), levels the block to 6, picks it up and merges it into your level 6 Bedrock block, then puts the change back in the bank and resumes.")
+    RX.boxMerchant:AddSlider("SpawnerPack", {
+        Text = "Spawners Per Cycle", Default = S.spawnerPack, Min = 1, Max = 64, Rounding = 0,
+        Tooltip = "How many Bedrock Golem spawners each cycle buys. It starts only when you have the tokens for this many and the bank covers buying + levelling them.",
+        Callback = function(v) S.spawnerPack = v; S.nextSpawnerCheck = 0; RX.savePrefs() end,
+    })
     ui.autoKeys = toggle(RX.boxMerchant, "AutoKeys", "Auto Open Keys", "autoKeys",
         "Christmas, Mythical and Ancient keys: once you have Min Keys of a kind, opens them all from anywhere (100 per click). Your auto-delete filter in the key menu still applies. Christmas keys can give Server 2x Tokens.")
     RX.boxMerchant:AddSlider("KeyMin", {
@@ -4138,7 +4360,7 @@ function RX.isOwner()
 end
 task.spawn(function()
     while S.alive and RX.isOwner() do
-        for _, f in ipairs({ RX.adminTick, RX.worldTick, RX.publicTick, RX.mineInfoTick, RX.autoMineLetterTick, RX.chestTick, RX.collectTick, RX.killTick, RX.repairTick, RX.mineTick, RX.sellTick, RX.dropsTick, RX.kitTick, RX.rankTick, RX.prestigeTick, RX.pickTick, RX.pickPrestigeTick, RX.mineUpTick, RX.claimTick, RX.petTick, RX.wearTick }) do
+        for _, f in ipairs(S.spawnerBusy and {} or { RX.adminTick, RX.worldTick, RX.publicTick, RX.mineInfoTick, RX.autoMineLetterTick, RX.chestTick, RX.collectTick, RX.killTick, RX.repairTick, RX.mineTick, RX.sellTick, RX.dropsTick, RX.kitTick, RX.rankTick, RX.prestigeTick, RX.pickTick, RX.pickPrestigeTick, RX.mineUpTick, RX.claimTick, RX.petTick, RX.wearTick }) do
             local ok, err = pcall(f)
             if not ok then S.lastErr = tostring(err) end
         end
@@ -4192,9 +4414,12 @@ end)
 -- merchants first: own loop, never paused by worlds/admin/chest runs (remote buys, no walking)
 task.spawn(function()
     while S.alive and RX.isOwner() do
-        pcall(RX.merchantTick)
-        pcall(RX.blackMarketTick)
-        pcall(RX.keysTick)
+        if not S.spawnerBusy then
+            pcall(RX.merchantTick)
+            pcall(RX.blackMarketTick)
+            pcall(RX.keysTick)
+        end
+        pcall(RX.spawnerTick)
         task.wait(0.3)
     end
 end)
