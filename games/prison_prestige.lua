@@ -99,9 +99,12 @@ G.PickPerks = require(G.PP:WaitForChild("PickPerks"))
 G.PetList = require(G.PP:WaitForChild("PetList"))
 G.Rewards = require(G.PP:WaitForChild("Rewards"))
 G.MerchantRemote = G.PP:WaitForChild("MerchantRemote")
+G.BMRemote = G.PP:WaitForChild("BlackMarketRemote", 10)
 do
     local ok, mod = pcall(require, G.PP:WaitForChild("Merchant"))
     G.MerchantData = ok and mod or nil
+    local okB, bmod = pcall(require, G.PP:WaitForChild("BlackMarket", 10))
+    G.BlackMarketData = okB and bmod or nil
 end
 
 --// ===================== STATE =====================
@@ -137,6 +140,7 @@ local S = {
     autoPick = true,
     pickOrder = { "Speed", "Fortune", "TokenDetector", "Perks" },
     autoMineUp = false,
+    autoBlackMarket = true,    -- buys every Black Market item in stock (Enchanted Golden Apple etc.) each rotation
     autoMerchant = true,       -- buys every Traveling Merchant boost while he is at spawn (up to LIMIT each)
     useBank = true,            -- prestige: coins above its price go to /bank first (deposit only, never withdraws)
     autoPickPrestige = true,   -- pickaxe "Prestige All" whenever the pickaxe level allows it
@@ -173,7 +177,7 @@ local S = {
 local PREF_KEYS = { "autoMine", "blocksPerSec", "reach", "followBlocks", "autoSell", "sellAt",
     "autoRank", "keepCoins", "autoPrestige", "autoPick", "pickOrder", "autoMineUp", "autoClaim", "autoPets",
     "keepTokens", "autoWear", "wearBy", "antiAfk", "mineWhere", "fleeHp", "autoKill", "onlyMine", "autoSword",
-    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoMineLetter", "autoPickPrestige", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
+    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoBlackMarket", "autoMineLetter", "autoPickPrestige", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
     "worldMode", "buySel", "dLeaveWave", "dLeaveHp", "dPillar", "dPillarInside", "buy_essence", "buy_void", "buy_souls", "buy_ember", "buy_dungeon", "reaperDiff", "bossArc" }
 local PREF_FILE = "FrutuosoPrisonPrestige/prefs_v1.json"
 
@@ -2210,6 +2214,57 @@ function RX.merchantTick()
     S.nextMerchant = now + 0.55
 end
 
+-- Black Market (NPC at spawn, works from anywhere): BlackMarketRemote "Info" -> ("Info", {stock, bought,
+-- endsAt}), "Buy", key -> ("Bought", key). Stock rotates every 6 h (4 items + the tag); limit per item
+-- per rotation is in PPPrison.BlackMarket.byKey (measured: bought from the mine, base price)
+function RX.blackMarketTick()
+    if not S.autoBlackMarket or not G.BMRemote then return end
+    if not S.bmConn then
+        S.bm = S.bm or {}
+        S.bmConn = G.BMRemote.OnClientEvent:Connect(function(kind, data)
+            if kind == "Info" and type(data) == "table" then
+                S.bm.stock = data.stock or {}
+                S.bm.bought = data.bought or {}
+                S.bm.ends = tonumber(data.endsAt) or 0
+                S.bm.infoAt = os.clock()
+            elseif kind == "Bought" then
+                local k = tostring(data)
+                S.bm.bought = S.bm.bought or {}
+                S.bm.bought[k] = (tonumber(S.bm.bought[k]) or 0) + 1
+                if S.bm.pending == k then S.bm.pending = nil end
+                S.bmBuys = (S.bmBuys or 0) + 1
+                RX.say("black market: bought " .. k)
+            end
+        end)
+    end
+    local now = os.clock()
+    local bm = S.bm
+    -- refresh the stock every 2 min and right after a rotation ends
+    local rotated = (bm.ends or 0) > 0 and workspace:GetServerTimeNow() > bm.ends + 2
+    if (not bm.infoAt or now - bm.infoAt > 120 or rotated) and now >= (bm.askAt or 0) then
+        bm.askAt = now + 5
+        pcall(function() G.BMRemote:FireServer("Info") end)
+        return
+    end
+    if not bm.stock or now < (bm.nextBuy or 0) then return end
+    if bm.pending and now - (bm.pendingAt or 0) > 2.5 then
+        bm.block = bm.block or {}
+        bm.block[bm.pending] = now + 120   -- no "Bought": not enough money or capped (apples: max 4 kept)
+        bm.pending = nil
+    end
+    if bm.pending then return end
+    local byKey = (G.BlackMarketData or {}).byKey or {}
+    for _, key in ipairs(bm.stock) do
+        local def = byKey[key]
+        local limit = tonumber(def and def.limit) or 1
+        if (tonumber((bm.bought or {})[key]) or 0) < limit and now >= ((bm.block or {})[key] or 0) then
+            bm.pending, bm.pendingAt, bm.nextBuy = key, now, now + 0.7
+            pcall(function() G.BMRemote:FireServer("Buy", key) end)
+            return
+        end
+    end
+end
+
 --// ===================== REWARDS / PETS =====================
 -- each reward only when it is ready (attributes), so the game never answers "already claimed"
 function RX.claimAll()
@@ -3470,7 +3525,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.4.3")
+Window:SetVersion("v0.4.4")
 pcall(function() Library:SetToggleButtonVisible(true) end) -- the F circle that reopens the minimized window
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -3592,6 +3647,8 @@ RX.tryBox("Traveling Merchant", function()
     RX.boxMerchant = UI:ControlBox(RX.tabFarm, "Left", "Traveling Merchant", "shopping-cart")
     ui.autoMerchant = toggle(RX.boxMerchant, "AutoMerchant", "Auto Buy Merchant", "autoMerchant",
         "When the Traveling Merchant is at spawn, buys every boost (up to 3 of each, above Keep Coins/Keep Tokens). Boosts activate on purchase.")
+    ui.autoBlackMarket = toggle(RX.boxMerchant, "AutoBlackMarket", "Auto Buy Black Market", "autoBlackMarket",
+        "Buys every item in the Black Market stock (Enchanted Golden Apple, crystals, keys, spawners, tags...) each 6 h rotation, from anywhere. Runs before everything else.")
     RX.boxMerchant:AddButton({ Text = "Buy Merchant Now", Func = function()
         local v = RX.merchantView()
         if not v or not v.active then RX.say("traveling merchant is not here"); return end
@@ -4017,7 +4074,7 @@ function RX.isOwner()
 end
 task.spawn(function()
     while S.alive and RX.isOwner() do
-        for _, f in ipairs({ RX.adminTick, RX.worldTick, RX.publicTick, RX.mineInfoTick, RX.autoMineLetterTick, RX.chestTick, RX.collectTick, RX.killTick, RX.repairTick, RX.mineTick, RX.sellTick, RX.dropsTick, RX.kitTick, RX.rankTick, RX.prestigeTick, RX.pickTick, RX.pickPrestigeTick, RX.mineUpTick, RX.merchantTick, RX.claimTick, RX.petTick, RX.wearTick }) do
+        for _, f in ipairs({ RX.adminTick, RX.worldTick, RX.publicTick, RX.mineInfoTick, RX.autoMineLetterTick, RX.chestTick, RX.collectTick, RX.killTick, RX.repairTick, RX.mineTick, RX.sellTick, RX.dropsTick, RX.kitTick, RX.rankTick, RX.prestigeTick, RX.pickTick, RX.pickPrestigeTick, RX.mineUpTick, RX.claimTick, RX.petTick, RX.wearTick }) do
             local ok, err = pcall(f)
             if not ok then S.lastErr = tostring(err) end
         end
@@ -4068,6 +4125,14 @@ end)
 RX.rankZConn = P:GetAttributeChangedSignal("RankIndex"):Connect(function()
     if S.autoPrestige and (tonumber(P:GetAttribute("RankIndex")) or 0) >= 26 then RX.shutPrisonMenu(6) end
 end)
+-- merchants first: own loop, never paused by worlds/admin/chest runs (remote buys, no walking)
+task.spawn(function()
+    while S.alive and RX.isOwner() do
+        pcall(RX.merchantTick)
+        pcall(RX.blackMarketTick)
+        task.wait(0.3)
+    end
+end)
 RX.pickConn = P:GetAttributeChangedSignal("PickLevel"):Connect(function()
     S.nextPick = 0
 end)
@@ -4091,6 +4156,7 @@ function RX.unload()
     pcall(function() RX.idleConn:Disconnect() end)
     pcall(function() RX.pickConn:Disconnect() end)
     pcall(function() RX.rankZConn:Disconnect() end)
+    pcall(function() S.bmConn:Disconnect() end)
     pcall(function() RX.pickPrestigeConn:Disconnect() end)
     pcall(function() RX.floor:Destroy() end)
     pcall(function() RX.dConn:Disconnect() end)
