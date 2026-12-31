@@ -213,6 +213,17 @@ function RX.say(msg)
     S.last = tostring(msg)
 end
 
+function RX.tryBox(name, fn)
+    -- Blindagem do menu: cada caixa e montada dentro de pcall; uma caixa que falha (ex.: um
+    -- AddDropdown que exige capability) nao derruba o resto do menu nem as outras abas.
+    local ok, err = pcall(fn)
+    if not ok then
+        S.boxErr = tostring(name) .. ": " .. tostring(err)
+        pcall(RX.say, "menu box failed (" .. tostring(name) .. "): " .. tostring(err))
+    end
+    return ok
+end
+
 function RX.root()
     local char = P.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -265,34 +276,29 @@ end
 --// ===================== MINE HELPERS =====================
 function RX.mineLetterName(index)
     local n = tonumber(index) or 1
-    if G.MineMixes and type(G.MineMixes.letter) == "function" then
-        local ok, name = pcall(function() return G.MineMixes.letter(n) end)
-        if ok and name then return tostring(name) end
-    end
+    -- Nomes calculados aqui (A..Z, P1..Pn), sem G.MineMixes.letter: chamar funcao de modulo do jogo
+    -- a partir do nosso thread derruba a identidade dele em executor de identidade baixa (Delta) e
+    -- o proximo Instance.Parent falha com "lacking capability Plugin" (menu pela metade).
     if n >= 101 then return "P" .. tostring(n - 100) end
     if n >= 1 and n <= 26 then return string.char(64 + n) end
     return tostring(n)
 end
 
 function RX.mineReach()
-    local ok, v = pcall(function() return G.Prestige.mineReach(P) end)
-    return ok and math.max(0, math.floor(tonumber(v) or 0)) or 0
+    -- Local: alcance das minas P = atributo Prestige (0..100), sem G.Prestige.mineReach(P)
+    local reach = math.floor(tonumber(P:GetAttribute("Prestige")) or 0)
+    if reach < 0 then reach = 0 end
+    if reach > 100 then reach = 100 end
+    return reach
 end
 
 function RX.mineLetterOptions()
     local out = {}
-    local count = tonumber(G.MineMixes and G.MineMixes.COUNT) or 26
-    local rank = tonumber(P:GetAttribute("RankIndex")) or 1
-    local reach = RX.mineReach()
-    for i = 1, math.clamp(count, 1, 26) do
-        local v = i
-        if G.MineMixes and type(G.MineMixes.clampTo) == "function" then
-            local ok, clamped = pcall(function() return G.MineMixes.clampTo(i, rank, reach) end)
-            if ok and tonumber(clamped) then v = tonumber(clamped) end
-        end
-        if v == i then out[#out + 1] = RX.mineLetterName(i) end
-    end
-    for i = 1, reach do out[#out + 1] = RX.mineLetterName(100 + i) end
+    local count = math.clamp(tonumber(G.MineMixes and G.MineMixes.COUNT) or 26, 1, 26)
+    local rank = math.clamp(math.floor(tonumber(P:GetAttribute("RankIndex")) or 1), 1, count)
+    -- o que o clampTo do jogo liberava: A..letra do RankIndex e P1..P{reach} (tudo local)
+    for i = 1, rank do out[#out + 1] = RX.mineLetterName(i) end
+    for i = 1, RX.mineReach() do out[#out + 1] = RX.mineLetterName(100 + i) end
     return out
 end
 
@@ -334,14 +340,8 @@ function RX.bestMineLetterIndex()
     local count = math.clamp(tonumber(G.MineMixes and G.MineMixes.COUNT) or 26, 1, 26)
     local rank = math.clamp(math.floor(tonumber(P:GetAttribute("RankIndex")) or 1), 1, count)
     local reach = RX.mineReach()
-    -- rank unlocks A..Z (index = RankIndex); Prestige/Master/Ascension unlocks P1..P{n}
-    local candidate = (reach > 0) and (100 + reach) or rank
-    if G.MineMixes and type(G.MineMixes.clampTo) == "function" then
-        local ok, v = pcall(G.MineMixes.clampTo, candidate, rank, reach)
-        local n = ok and tonumber(v) or nil
-        if n then return math.floor(n) end
-    end
-    return candidate
+    -- rank unlocks A..Z (index = RankIndex); Prestige unlocks P1..P{n} (sem clampTo do jogo)
+    return (reach > 0) and (100 + reach) or rank
 end
 
 function RX.bestMineLetterName()
@@ -3425,7 +3425,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.4")
+Window:SetVersion("v0.4.1")
 pcall(function() Library:SetToggleButtonVisible(true) end) -- the F circle that reopens the minimized window
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -3475,213 +3475,247 @@ end
 
 --// Farm
 RX.tabFarm = Window:AddTab("Farm", "pickaxe")
-RX.boxMine = UI:ControlBox(RX.tabFarm, "Left", "Mining", "pickaxe")
-ui.autoMine = toggle(RX.boxMine, "AutoMine", "Auto Mine", "autoMine", "Mines the closest block with the pickaxe in hand.")
-RX.boxMine:AddSlider("BlocksPerSec", {
-    Text = "Shots / Second",
-    Default = math.min(S.blocksPerSec, 10), Min = 2, Max = 10, Rounding = 0,
-    Tooltip = "The server counts up to ~10 shots/s; with Wide/Deep one shot breaks several blocks.",
-    Callback = function(v) S.blocksPerSec = v; RX.savePrefs() end,
-})
-ui.follow = toggle(RX.boxMine, "FollowBlocks", "Move To Blocks", "followBlocks", "Hops to the next blocks when none are in reach.")
-ui.floorHop = toggle(RX.boxMine, "FloorHop", "New Spot On Mine Floor", "floorHop", "When it digs down to the mine floor, it jumps to a different random spot on top and keeps digging.")
-ui.autoAdmin = toggle(RX.boxMine, "AutoAdmin", "Auto Admin Event", "autoAdmin",
-    "During Admin Abuse: walks to the portal at spawn and mines in the Admin Mine at a normal pace (no teleports). Pauses the other automations meanwhile.")
-ui.mineWhere = RX.boxMine:AddDropdown("MineWhere", {
-    Text = "Mine",
-    Values = { "My Mine", "PvP Mine", "Visitor Mine" },
-    Default = S.mineWhere,
-    Tooltip = "PvP Mine pays more but is dangerous. Visitor Mine mines in other players' open mines (richer ores; owner gets a 10% tax).",
-    Callback = function(v)
-        local new = tostring(v)
-        if new ~= S.mineWhere then
-            S.mineWhere = new
-            if new ~= "Visitor Mine" then
-                S.visitSelling = false; S.visitSellAt = 0; S.visitSellTries = 0
-                S.visitHost = nil; S.visitTries = 0
+RX.tryBox("Mining", function()
+    RX.boxMine = UI:ControlBox(RX.tabFarm, "Left", "Mining", "pickaxe")
+    ui.autoMine = toggle(RX.boxMine, "AutoMine", "Auto Mine", "autoMine", "Mines the closest block with the pickaxe in hand.")
+    RX.boxMine:AddSlider("BlocksPerSec", {
+        Text = "Shots / Second",
+        Default = math.min(S.blocksPerSec, 10), Min = 2, Max = 10, Rounding = 0,
+        Tooltip = "The server counts up to ~10 shots/s; with Wide/Deep one shot breaks several blocks.",
+        Callback = function(v) S.blocksPerSec = v; RX.savePrefs() end,
+    })
+    ui.follow = toggle(RX.boxMine, "FollowBlocks", "Move To Blocks", "followBlocks", "Hops to the next blocks when none are in reach.")
+    ui.floorHop = toggle(RX.boxMine, "FloorHop", "New Spot On Mine Floor", "floorHop", "When it digs down to the mine floor, it jumps to a different random spot on top and keeps digging.")
+    ui.autoAdmin = toggle(RX.boxMine, "AutoAdmin", "Auto Admin Event", "autoAdmin",
+        "During Admin Abuse: walks to the portal at spawn and mines in the Admin Mine at a normal pace (no teleports). Pauses the other automations meanwhile.")
+    ui.mineWhere = RX.boxMine:AddDropdown("MineWhere", {
+        Text = "Mine",
+        Values = { "My Mine", "PvP Mine", "Visitor Mine" },
+        Default = S.mineWhere,
+        Tooltip = "PvP Mine pays more but is dangerous. Visitor Mine mines in other players' open mines (richer ores; owner gets a 10% tax).",
+        Callback = function(v)
+            local new = tostring(v)
+            if new ~= S.mineWhere then
+                S.mineWhere = new
+                if new ~= "Visitor Mine" then
+                    S.visitSelling = false; S.visitSellAt = 0; S.visitSellTries = 0
+                    S.visitHost = nil; S.visitTries = 0
+                end
+                RX.savePrefs()
             end
-            RX.savePrefs()
-        end
-    end,
-})
-ui.mineLetter = RX.boxMine:AddDropdown("MineLetter", {
-    Text = "Mine Letter",
-    Values = RX.mineLetterOptions(),
-    Default = RX.mineLetterName(P:GetAttribute("MineLetter") or 1),
-    Tooltip = "Changes your mine (MineSelect). Server cooldown: 60 s.",
-    Callback = function(v) RX.selectMineLetter(tostring(v)) end,
-})
-ui.autoMineLetter = toggle(RX.boxMine, "AutoMineLetter", "Auto Best Mine", "autoMineLetter",
-    "Always picks the best unlocked Mine Letter: A..Z by rank and P1+ by Prestige/Master/Ascension. Respects the 60 s MineSelect cooldown.")
-RX.boxMine:AddSlider("FleeHp", {
-    Text = "PvP: Escape At", Suffix = "% hp",
-    Default = S.fleeHp, Min = 0, Max = 90, Rounding = 0,
-    Tooltip = "In the PvP mine, goes to spawn below this health and waits 20 s.",
-    Callback = function(v) S.fleeHp = v; RX.savePrefs() end,
-})
+        end,
+    })
+    ui.mineLetter = RX.boxMine:AddDropdown("MineLetter", {
+        Text = "Mine Letter",
+        Values = RX.mineLetterOptions(),
+        Default = RX.mineLetterName(P:GetAttribute("MineLetter") or 1),
+        Tooltip = "Changes your mine (MineSelect). Server cooldown: 60 s.",
+        Callback = function(v) RX.selectMineLetter(tostring(v)) end,
+    })
+    ui.autoMineLetter = toggle(RX.boxMine, "AutoMineLetter", "Auto Best Mine", "autoMineLetter",
+        "Always picks the best unlocked Mine Letter: A..Z by rank and P1+ by Prestige/Master/Ascension. Respects the 60 s MineSelect cooldown.")
+    RX.boxMine:AddSlider("FleeHp", {
+        Text = "PvP: Escape At", Suffix = "% hp",
+        Default = S.fleeHp, Min = 0, Max = 90, Rounding = 0,
+        Tooltip = "In the PvP mine, goes to spawn below this health and waits 20 s.",
+        Callback = function(v) S.fleeHp = v; RX.savePrefs() end,
+    })
+end)
 
-RX.boxSell = UI:ControlBox(RX.tabFarm, "Left", "Sell & Rank", "coins")
-ui.autoSell = toggle(RX.boxSell, "AutoSell", "Auto Sell", "autoSell", "My Mine: sells inside your mine. PvP Mine: clicks every sell sign.")
-RX.boxSell:AddSlider("SellAt", {
-    Text = "Sell At", Suffix = " slots",
-    Default = S.sellAt, Min = 1, Max = 36, Rounding = 0,
-    Callback = function(v) S.sellAt = v; RX.savePrefs() end,
-})
-ui.autoRank = toggle(RX.boxSell, "AutoRank", "Auto Rank Up", "autoRank")
-ui.autoPrestige = toggle(RX.boxSell, "AutoPrestige", "Auto Prestige", "autoPrestige",
-    "At Rank Z with the blocks and coins needed. Resets your rank and coins.")
-ui.keepCoins = amountInput(RX.boxSell, "KeepCoins", "Keep Coins", "keepCoins", "ex: 1M")
-UI.ButtonRow(RX.boxSell, {
-    { Text = "Sell Now", Func = function() RX.sellNow("manual") end },
-    { Text = "Rank Up Max", Func = function() pcall(function() G.Action:FireServer("Rankup", "max") end) end },
-})
-RX.boxSell:AddButton({ Text = "Sell At PvP Signs", Func = function() S.nextSign = 0; RX.signSell("manual") end })
+RX.tryBox("Sell & Rank", function()
+    RX.boxSell = UI:ControlBox(RX.tabFarm, "Left", "Sell & Rank", "coins")
+    ui.autoSell = toggle(RX.boxSell, "AutoSell", "Auto Sell", "autoSell", "My Mine: sells inside your mine. PvP Mine: clicks every sell sign.")
+    RX.boxSell:AddSlider("SellAt", {
+        Text = "Sell At", Suffix = " slots",
+        Default = S.sellAt, Min = 1, Max = 36, Rounding = 0,
+        Callback = function(v) S.sellAt = v; RX.savePrefs() end,
+    })
+    ui.autoRank = toggle(RX.boxSell, "AutoRank", "Auto Rank Up", "autoRank")
+    ui.autoPrestige = toggle(RX.boxSell, "AutoPrestige", "Auto Prestige", "autoPrestige",
+        "At Rank Z with the blocks and coins needed. Resets your rank and coins.")
+    ui.keepCoins = amountInput(RX.boxSell, "KeepCoins", "Keep Coins", "keepCoins", "ex: 1M")
+    UI.ButtonRow(RX.boxSell, {
+        { Text = "Sell Now", Func = function() RX.sellNow("manual") end },
+        { Text = "Rank Up Max", Func = function() pcall(function() G.Action:FireServer("Rankup", "max") end) end },
+    })
+    RX.boxSell:AddButton({ Text = "Sell At PvP Signs", Func = function() S.nextSign = 0; RX.signSell("manual") end })
+end)
 
-RX.boxMerchant = UI:ControlBox(RX.tabFarm, "Left", "Traveling Merchant", "shopping-cart")
-ui.autoMerchant = toggle(RX.boxMerchant, "AutoMerchant", "Auto Buy Merchant", "autoMerchant",
-    "When the Traveling Merchant is at spawn, buys every boost (up to 3 of each, above Keep Coins/Keep Tokens). Boosts activate on purchase.")
-RX.boxMerchant:AddButton({ Text = "Buy Merchant Now", Func = function()
-    local v = RX.merchantView()
-    if not v or not v.active then RX.say("traveling merchant is not here"); return end
-    if not S.autoMerchant then RX.say("enable Auto Buy Merchant first"); return end
-    S.merchantBlock = {}; S.nextMerchant = 0
-end })
+RX.tryBox("Traveling Merchant", function()
+    RX.boxMerchant = UI:ControlBox(RX.tabFarm, "Left", "Traveling Merchant", "shopping-cart")
+    ui.autoMerchant = toggle(RX.boxMerchant, "AutoMerchant", "Auto Buy Merchant", "autoMerchant",
+        "When the Traveling Merchant is at spawn, buys every boost (up to 3 of each, above Keep Coins/Keep Tokens). Boosts activate on purchase.")
+    RX.boxMerchant:AddButton({ Text = "Buy Merchant Now", Func = function()
+        local v = RX.merchantView()
+        if not v or not v.active then RX.say("traveling merchant is not here"); return end
+        if not S.autoMerchant then RX.say("enable Auto Buy Merchant first"); return end
+        S.merchantBlock = {}; S.nextMerchant = 0
+    end })
+end)
 
-RX.boxFarmStatus = UI:StatusBox(RX.tabFarm, "Right", "Session", "activity")
-ui.tiles = UI.Tiles(RX.boxFarmStatus, { Columns = 3, Items = {
-    { Key = "coins", Label = "Coins", Value = "0" },
-    { Key = "blocks", Label = "Blocks", Value = "0" },
-    { Key = "rate", Label = "Coins / min", Value = "0" },
-} })
-ui.rank = UI.ProgressCard(RX.boxFarmStatus, { Title = "Rank", Right = "—", Progress = 0 })
-ui.state = UI.Row(RX.boxFarmStatus, { Label = "Status", Value = "idle" })
-ui.bag = UI.Row(RX.boxFarmStatus, { Label = "Bag", Value = "—" })
-ui.mineRow = UI.Row(RX.boxFarmStatus, { Label = "Mine", Value = "—" })
-ui.merchantRow = UI.Row(RX.boxFarmStatus, { Label = "Merchant", Value = "—" })
-ui.prestige = UI.Row(RX.boxFarmStatus, { Label = "Prestige", Value = "—" })
-ui.last = UI.Row(RX.boxFarmStatus, { Label = "Last", Value = "—", Last = true })
+RX.tryBox("Session", function()
+    RX.boxFarmStatus = UI:StatusBox(RX.tabFarm, "Right", "Session", "activity")
+    ui.tiles = UI.Tiles(RX.boxFarmStatus, { Columns = 3, Items = {
+        { Key = "coins", Label = "Coins", Value = "0" },
+        { Key = "blocks", Label = "Blocks", Value = "0" },
+        { Key = "rate", Label = "Coins / min", Value = "0" },
+    } })
+    ui.rank = UI.ProgressCard(RX.boxFarmStatus, { Title = "Rank", Right = "—", Progress = 0 })
+    ui.state = UI.Row(RX.boxFarmStatus, { Label = "Status", Value = "idle" })
+    ui.bag = UI.Row(RX.boxFarmStatus, { Label = "Bag", Value = "—" })
+    ui.mineRow = UI.Row(RX.boxFarmStatus, { Label = "Mine", Value = "—" })
+    ui.merchantRow = UI.Row(RX.boxFarmStatus, { Label = "Merchant", Value = "—" })
+    ui.prestige = UI.Row(RX.boxFarmStatus, { Label = "Prestige", Value = "—" })
+    ui.last = UI.Row(RX.boxFarmStatus, { Label = "Last", Value = "—", Last = true })
+end)
 
 --// Mobs
 RX.tabMobs = Window:AddTab("Mobs", "swords")
-RX.boxMobs = UI:ControlBox(RX.tabMobs, "Left", "Spawners", "swords")
-ui.autoKill = toggle(RX.boxMobs, "AutoKill", "Auto Kill Mobs", "autoKill", "Hits every mob in reach. Mining pauses while there are mobs.")
-ui.onlyMine = toggle(RX.boxMobs, "OnlyMine", "Only My Spawners", "onlyMine")
-ui.autoSword = toggle(RX.boxMobs, "AutoSword", "Auto Sword", "autoSword", "Holds a sword; claims the free PvP kit when none is left.")
-ui.autoCollect = toggle(RX.boxMobs, "AutoCollect", "Auto Collect Drops", "autoCollect", "Walks over your drops on the ground, then goes back.")
-ui.autoRepair = toggle(RX.boxMobs, "AutoRepair", "Auto Repair Sword", "autoRepair", "Anvil repair below 50%: Diamond (crafts Diamond blocks), else a spare sword from the PvP kit.")
-RX.boxDrops = UI:ControlBox(RX.tabMobs, "Left", "Drops & Kits", "coins")
-ui.autoDrops = toggle(RX.boxDrops, "AutoDrops", "Auto Sell Drops", "autoDrops", "Sells mob drops (wool, rabbit foot, leather...) at the shop.")
-ui.autoKits = toggle(RX.boxDrops, "AutoKits", "Auto Money Kit", "autoKits", "Claims the daily Money kit.")
-UI.ButtonRow(RX.boxDrops, {
-    { Text = "Sell Drops", Func = function() RX.sellDrops("manual") end },
-    { Text = "PvP Kit", Func = function() task.spawn(RX.claimKit, "PvP") end },
-})
-RX.boxChests = UI:ControlBox(RX.tabMobs, "Left", "Hopper Farm", "package")
-ui.autoChests = toggle(RX.boxChests, "AutoChests", "Auto Collect Chests", "autoChests",
-    "Empties every hopper-fed chest of your farm and sells the mob drops. From far away it hops to the chests and back.")
-ui.useSellWand = toggle(RX.boxChests, "UseSellWand", "Use Sell Wand", "useSellWand",
-    "If you have a Sell Wand: one right click per chest sells it all (moved to the last hotbar slot if needed). Without one, the normal method is used.")
-RX.boxChests:AddSlider("ChestTarget", {
-    Text = "Collect At", Suffix = " items",
-    Default = S.chestTarget, Min = 500, Max = 20000, Rounding = 0,
-    Tooltip = "Collects once about this many drops have piled up, timed from the measured fill rate.",
-    Callback = function(v) S.chestTarget = v; RX.savePrefs() end,
-})
-RX.boxChests:AddSlider("ChestEvery", {
-    Text = "Min Wait", Suffix = " s",
-    Default = S.chestEvery, Min = 10, Max = 120, Rounding = 0,
-    Tooltip = "Never teleports to the chests more often than this.",
-    Callback = function(v) S.chestEvery = v; RX.savePrefs() end,
-})
-RX.boxChests:AddButton({ Text = "Collect Chests Now", Func = function() RX.emptyChests("manual") end })
-RX.boxMobStatus = UI:StatusBox(RX.tabMobs, "Right", "Mobs", "activity")
-ui.mobTiles = UI.Tiles(RX.boxMobStatus, { Columns = 3, Items = {
-    { Key = "kills", Label = "Kills", Value = "0" },
-    { Key = "drops", Label = "Drops Sold", Value = "0" },
-    { Key = "bag", Label = "Drops Value", Value = "0" },
-} })
-ui.mobList = UI.ValueList(RX.boxMobStatus, { Empty = "no mobs nearby" })
-ui.sword = UI.Row(RX.boxMobStatus, { Label = "Sword", Value = "—" })
-ui.chests = UI.Row(RX.boxMobStatus, { Label = "Farm Chests", Value = "—" })
-ui.xp = UI.Row(RX.boxMobStatus, { Label = "XP Level", Value = "—", Last = true })
+RX.tryBox("Spawners", function()
+    RX.boxMobs = UI:ControlBox(RX.tabMobs, "Left", "Spawners", "swords")
+    ui.autoKill = toggle(RX.boxMobs, "AutoKill", "Auto Kill Mobs", "autoKill", "Hits every mob in reach. Mining pauses while there are mobs.")
+    ui.onlyMine = toggle(RX.boxMobs, "OnlyMine", "Only My Spawners", "onlyMine")
+    ui.autoSword = toggle(RX.boxMobs, "AutoSword", "Auto Sword", "autoSword", "Holds a sword; claims the free PvP kit when none is left.")
+    ui.autoCollect = toggle(RX.boxMobs, "AutoCollect", "Auto Collect Drops", "autoCollect", "Walks over your drops on the ground, then goes back.")
+    ui.autoRepair = toggle(RX.boxMobs, "AutoRepair", "Auto Repair Sword", "autoRepair", "Anvil repair below 50%: Diamond (crafts Diamond blocks), else a spare sword from the PvP kit.")
+end)
+RX.tryBox("Drops & Kits", function()
+    RX.boxDrops = UI:ControlBox(RX.tabMobs, "Left", "Drops & Kits", "coins")
+    ui.autoDrops = toggle(RX.boxDrops, "AutoDrops", "Auto Sell Drops", "autoDrops", "Sells mob drops (wool, rabbit foot, leather...) at the shop.")
+    ui.autoKits = toggle(RX.boxDrops, "AutoKits", "Auto Money Kit", "autoKits", "Claims the daily Money kit.")
+    UI.ButtonRow(RX.boxDrops, {
+        { Text = "Sell Drops", Func = function() RX.sellDrops("manual") end },
+        { Text = "PvP Kit", Func = function() task.spawn(RX.claimKit, "PvP") end },
+    })
+end)
+RX.tryBox("Hopper Farm", function()
+    RX.boxChests = UI:ControlBox(RX.tabMobs, "Left", "Hopper Farm", "package")
+    ui.autoChests = toggle(RX.boxChests, "AutoChests", "Auto Collect Chests", "autoChests",
+        "Empties every hopper-fed chest of your farm and sells the mob drops. From far away it hops to the chests and back.")
+    ui.useSellWand = toggle(RX.boxChests, "UseSellWand", "Use Sell Wand", "useSellWand",
+        "If you have a Sell Wand: one right click per chest sells it all (moved to the last hotbar slot if needed). Without one, the normal method is used.")
+    RX.boxChests:AddSlider("ChestTarget", {
+        Text = "Collect At", Suffix = " items",
+        Default = S.chestTarget, Min = 500, Max = 20000, Rounding = 0,
+        Tooltip = "Collects once about this many drops have piled up, timed from the measured fill rate.",
+        Callback = function(v) S.chestTarget = v; RX.savePrefs() end,
+    })
+    RX.boxChests:AddSlider("ChestEvery", {
+        Text = "Min Wait", Suffix = " s",
+        Default = S.chestEvery, Min = 10, Max = 120, Rounding = 0,
+        Tooltip = "Never teleports to the chests more often than this.",
+        Callback = function(v) S.chestEvery = v; RX.savePrefs() end,
+    })
+    RX.boxChests:AddButton({ Text = "Collect Chests Now", Func = function() RX.emptyChests("manual") end })
+end)
+RX.tryBox("Mobs status", function()
+    RX.boxMobStatus = UI:StatusBox(RX.tabMobs, "Right", "Mobs", "activity")
+    ui.mobTiles = UI.Tiles(RX.boxMobStatus, { Columns = 3, Items = {
+        { Key = "kills", Label = "Kills", Value = "0" },
+        { Key = "drops", Label = "Drops Sold", Value = "0" },
+        { Key = "bag", Label = "Drops Value", Value = "0" },
+    } })
+    ui.mobList = UI.ValueList(RX.boxMobStatus, { Empty = "no mobs nearby" })
+    ui.sword = UI.Row(RX.boxMobStatus, { Label = "Sword", Value = "—" })
+    ui.chests = UI.Row(RX.boxMobStatus, { Label = "Farm Chests", Value = "—" })
+    ui.xp = UI.Row(RX.boxMobStatus, { Label = "XP Level", Value = "—", Last = true })
+end)
 
 --// Upgrades
 RX.tabUp = Window:AddTab("Upgrades", "arrow-up-circle")
-RX.boxPick = UI:ControlBox(RX.tabUp, "Left", "Pickaxe", "pickaxe")
-ui.autoPick = toggle(RX.boxPick, "AutoPick", "Auto Upgrade Pickaxe", "autoPick", "Buys every pickaxe stat and ability as soon as its level/prestige requirement is met; new abilities are detected automatically.")
-ui.autoPickPrestige = toggle(RX.boxPick, "AutoPickPrestige", "Auto Pickaxe Prestige All", "autoPickPrestige", "Uses the pickaxe's Prestige All (right click on the pickaxe) as soon as your pickaxe level allows it; level and upgrades stay.")
-RX.boxPick:AddButton({ Text = "Upgrade All Now", Func = function() pcall(function() G.Action:FireServer("PickUpgradeAll") end) end })
+RX.tryBox("Pickaxe", function()
+    RX.boxPick = UI:ControlBox(RX.tabUp, "Left", "Pickaxe", "pickaxe")
+    ui.autoPick = toggle(RX.boxPick, "AutoPick", "Auto Upgrade Pickaxe", "autoPick", "Buys every pickaxe stat and ability as soon as its level/prestige requirement is met; new abilities are detected automatically.")
+    ui.autoPickPrestige = toggle(RX.boxPick, "AutoPickPrestige", "Auto Pickaxe Prestige All", "autoPickPrestige", "Uses the pickaxe's Prestige All (right click on the pickaxe) as soon as your pickaxe level allows it; level and upgrades stay.")
+    RX.boxPick:AddButton({ Text = "Upgrade All Now", Func = function() pcall(function() G.Action:FireServer("PickUpgradeAll") end) end })
+end)
 
-RX.boxMineUp = UI:ControlBox(RX.tabUp, "Left", "Private Mine", "layers")
-ui.autoMineUp = toggle(RX.boxMineUp, "AutoMineUp", "Auto Upgrade Mine", "autoMineUp", "Free upgrades unlock every 5 Pickaxe Levels; Wide and Deep cost coins above Keep Coins.")
+RX.tryBox("Private Mine", function()
+    RX.boxMineUp = UI:ControlBox(RX.tabUp, "Left", "Private Mine", "layers")
+    ui.autoMineUp = toggle(RX.boxMineUp, "AutoMineUp", "Auto Upgrade Mine", "autoMineUp", "Free upgrades unlock every 5 Pickaxe Levels; Wide and Deep cost coins above Keep Coins.")
+end)
 
-RX.boxUpStatus = UI:StatusBox(RX.tabUp, "Right", "Upgrades", "activity")
-ui.pickRow = UI.Row(RX.boxUpStatus, { Label = "Pickaxe", Value = "—" })
-ui.pickTokens = UI.Row(RX.boxUpStatus, { Label = "Pick Tokens", Value = "—" })
-ui.mineUp = UI.ValueList(RX.boxUpStatus, { Empty = "—" })
-ui.upLast = UI.Row(RX.boxUpStatus, { Label = "Bought", Value = "—", Last = true })
+RX.tryBox("Upgrades status", function()
+    RX.boxUpStatus = UI:StatusBox(RX.tabUp, "Right", "Upgrades", "activity")
+    ui.pickRow = UI.Row(RX.boxUpStatus, { Label = "Pickaxe", Value = "—" })
+    ui.pickTokens = UI.Row(RX.boxUpStatus, { Label = "Pick Tokens", Value = "—" })
+    ui.mineUp = UI.ValueList(RX.boxUpStatus, { Empty = "—" })
+    ui.upLast = UI.Row(RX.boxUpStatus, { Label = "Bought", Value = "—", Last = true })
+end)
 
 --// Rewards
 RX.tabRew = Window:AddTab("Rewards", "gift")
-RX.boxRew = UI:ControlBox(RX.tabRew, "Left", "Rewards", "gift")
-ui.autoClaim = toggle(RX.boxRew, "AutoClaim", "Auto Claim", "autoClaim", "Daily, playtime, wheel, group and friend rewards.")
-RX.boxRew:AddButton({ Text = "Claim Now", Func = function() task.spawn(RX.claimAll) end })
-RX.boxPets = UI:ControlBox(RX.tabRew, "Left", "Pets", "paw-print")
-ui.autoPets = toggle(RX.boxPets, "AutoPets", "Auto Open Eggs", "autoPets")
-ui.keepTokens = amountInput(RX.boxPets, "KeepTokens", "Keep Tokens", "keepTokens", "ex: 5K")
-ui.autoWear = toggle(RX.boxPets, "AutoWear", "Wear Best Pet", "autoWear")
-RX.boxPets:AddDropdown("WearBy", {
-    Text = "Best By",
-    Values = { "Money", "XP", "Speed" },
-    Default = S.wearBy,
-    Callback = function(v) S.wearBy = tostring(v); S.nextWear = 0; RX.savePrefs() end,
-})
-RX.boxRewStatus = UI:StatusBox(RX.tabRew, "Right", "Rewards", "activity")
-ui.tokens = UI.Row(RX.boxRewStatus, { Label = "Tokens", Value = "—" })
-ui.eggs = UI.Row(RX.boxRewStatus, { Label = "Pets", Value = "0" })
-ui.wheel = UI.Row(RX.boxRewStatus, { Label = "Wheel", Value = "—", Last = true })
+RX.tryBox("Rewards", function()
+    RX.boxRew = UI:ControlBox(RX.tabRew, "Left", "Rewards", "gift")
+    ui.autoClaim = toggle(RX.boxRew, "AutoClaim", "Auto Claim", "autoClaim", "Daily, playtime, wheel, group and friend rewards.")
+    RX.boxRew:AddButton({ Text = "Claim Now", Func = function() task.spawn(RX.claimAll) end })
+end)
+RX.tryBox("Pets", function()
+    RX.boxPets = UI:ControlBox(RX.tabRew, "Left", "Pets", "paw-print")
+    ui.autoPets = toggle(RX.boxPets, "AutoPets", "Auto Open Eggs", "autoPets")
+    ui.keepTokens = amountInput(RX.boxPets, "KeepTokens", "Keep Tokens", "keepTokens", "ex: 5K")
+    ui.autoWear = toggle(RX.boxPets, "AutoWear", "Wear Best Pet", "autoWear")
+    RX.boxPets:AddDropdown("WearBy", {
+        Text = "Best By",
+        Values = { "Money", "XP", "Speed" },
+        Default = S.wearBy,
+        Callback = function(v) S.wearBy = tostring(v); S.nextWear = 0; RX.savePrefs() end,
+    })
+end)
+RX.tryBox("Rewards status", function()
+    RX.boxRewStatus = UI:StatusBox(RX.tabRew, "Right", "Rewards", "activity")
+    ui.tokens = UI.Row(RX.boxRewStatus, { Label = "Tokens", Value = "—" })
+    ui.eggs = UI.Row(RX.boxRewStatus, { Label = "Pets", Value = "0" })
+    ui.wheel = UI.Row(RX.boxRewStatus, { Label = "Wheel", Value = "—", Last = true })
+end)
 
 --// Teleport
 RX.tabTp = Window:AddTab("Teleport", "map-pin")
-RX.boxTp = UI:ControlBox(RX.tabTp, "Left", "Teleport", "map-pin")
-UI.ButtonRow(RX.boxTp, {
-    { Text = "My Mine", Func = function() pcall(function() G.Action:FireServer("MineHome") end) end },
-    { Text = "Spawn", Func = function() pcall(function() G.Action:FireServer("Spawn") end) end },
-})
-UI.ButtonRow(RX.boxTp, {
-    { Text = "PvP Mine", Func = function() RX.tp(RX.PVP_MINE) end },
-    { Text = "PvP Signs", Func = function() RX.tp(RX.PVP_SIGNS) end },
-})
-UI.ButtonRow(RX.boxTp, {
-    { Text = "Reset Mine", Func = function()
-        local cd = RX.mineResetLeft()
-        if cd and cd > 0 then RX.say(string.format("reset on cooldown (%dm%02ds)", cd // 60, cd % 60)); return end
-        pcall(function() G.Action:FireServer("MineReset") end)
-        S.nextMineInfo = 0
-    end },
-})
+RX.tryBox("Teleport", function()
+    RX.boxTp = UI:ControlBox(RX.tabTp, "Left", "Teleport", "map-pin")
+    UI.ButtonRow(RX.boxTp, {
+        { Text = "My Mine", Func = function() pcall(function() G.Action:FireServer("MineHome") end) end },
+        { Text = "Spawn", Func = function() pcall(function() G.Action:FireServer("Spawn") end) end },
+    })
+    UI.ButtonRow(RX.boxTp, {
+        { Text = "PvP Mine", Func = function() RX.tp(RX.PVP_MINE) end },
+        { Text = "PvP Signs", Func = function() RX.tp(RX.PVP_SIGNS) end },
+    })
+    UI.ButtonRow(RX.boxTp, {
+        { Text = "Reset Mine", Func = function()
+            local cd = RX.mineResetLeft()
+            if cd and cd > 0 then RX.say(string.format("reset on cooldown (%dm%02ds)", cd // 60, cd % 60)); return end
+            pcall(function() G.Action:FireServer("MineReset") end)
+            S.nextMineInfo = 0
+        end },
+    })
+end)
 
 -- Public mines: open mines from other players, highest Rank first; pick and press Visit.
-RX.boxPub = UI:ControlBox(RX.tabTp, "Left", "Public Mines", "map-pin")
-ui.publicMines = RX.boxPub:AddDropdown("PublicMines", {
-    Text = "Public Mine",
-    Values = { "no public mines" },
-    Default = "no public mines",
-    Tooltip = "Open mines sorted by Rank (highest first). Select one and press Visit.",
-    Callback = function(v) S.publicMineChoice = tostring(v) end,
-})
-UI.ButtonRow(RX.boxPub, {
-    { Text = "Refresh", Func = function()
-        local list = RX.refreshPublicMines()
-        RX.say("public mines: " .. tostring(#list) .. " open")
-    end },
-    { Text = "Visit", Func = function() RX.visitPublicMine() end },
-})
-RX.boxPubStatus = UI:StatusBox(RX.tabTp, "Right", "Public Mines", "activity")
-ui.pubCount = UI.Row(RX.boxPubStatus, { Label = "Open", Value = "—" })
-ui.pubSelected = UI.Row(RX.boxPubStatus, { Label = "Selected", Value = "—" })
-ui.pubList = UI.ValueList(RX.boxPubStatus, { Empty = "no public mines" })
-RX.refreshPublicMines()
+RX.tryBox("Public Mines", function()
+    RX.boxPub = UI:ControlBox(RX.tabTp, "Left", "Public Mines", "map-pin")
+    ui.publicMines = RX.boxPub:AddDropdown("PublicMines", {
+        Text = "Public Mine",
+        Values = { "no public mines" },
+        Default = "no public mines",
+        Tooltip = "Open mines sorted by Rank (highest first). Select one and press Visit.",
+        Callback = function(v) S.publicMineChoice = tostring(v) end,
+    })
+    UI.ButtonRow(RX.boxPub, {
+        { Text = "Refresh", Func = function()
+            local list = RX.refreshPublicMines()
+            RX.say("public mines: " .. tostring(#list) .. " open")
+        end },
+        { Text = "Visit", Func = function() RX.visitPublicMine() end },
+    })
+end)
+RX.tryBox("Public Mines status", function()
+    RX.boxPubStatus = UI:StatusBox(RX.tabTp, "Right", "Public Mines", "activity")
+    ui.pubCount = UI.Row(RX.boxPubStatus, { Label = "Open", Value = "—" })
+    ui.pubSelected = UI.Row(RX.boxPubStatus, { Label = "Selected", Value = "—" })
+    ui.pubList = UI.ValueList(RX.boxPubStatus, { Empty = "no public mines" })
+end)
+RX.tryBox("Public mines refresh", RX.refreshPublicMines)
 
 --// Config
 --// Worlds: one tab each
@@ -3723,76 +3757,80 @@ end
 
 for _, wt in ipairs(RX.WORLD_TABS) do
     local mode = wt.mode
-    local tab = Window:AddTab(mode, wt.icon)
-    local box = UI:ControlBox(tab, "Left", mode, wt.icon)
-    box:AddLabel(wt.about, true)
-    ui.worldToggles[mode] = box:AddToggle("World_" .. mode:gsub(" ", ""), {
-        Text = "Farm " .. mode,
-        Default = S.worldMode == mode,
-        Tooltip = "Only one world runs at a time; the normal mine/mob farms pause while it runs.",
-        Callback = function(v)
-            if v then
-                RX.setWorldMode(mode)
-                for other, tg in pairs(ui.worldToggles) do
-                    if other ~= mode then pcall(function() tg:SetValue(false) end) end
+    RX.tryBox("World " .. mode, function()
+        local tab = Window:AddTab(mode, wt.icon)
+        local box = UI:ControlBox(tab, "Left", mode, wt.icon)
+        box:AddLabel(wt.about, true)
+        ui.worldToggles[mode] = box:AddToggle("World_" .. mode:gsub(" ", ""), {
+            Text = "Farm " .. mode,
+            Default = S.worldMode == mode,
+            Tooltip = "Only one world runs at a time; the normal mine/mob farms pause while it runs.",
+            Callback = function(v)
+                if v then
+                    RX.setWorldMode(mode)
+                    for other, tg in pairs(ui.worldToggles) do
+                        if other ~= mode then pcall(function() tg:SetValue(false) end) end
+                    end
+                elseif S.worldMode == mode then
+                    RX.setWorldMode("Off")
                 end
-            elseif S.worldMode == mode then
-                RX.setWorldMode("Off")
-            end
-        end,
-    })
-    if mode == "Dungeon" then
-        ui.dPillar = toggle(box, "DPillar", "Fight from the pillars", "dPillar",
-            "Parks at the pillars: mobs cannot reach you there, you still hit them. Moves to the pillar nearest the mobs.")
-        ui.dPillarInside = toggle(box, "DPillarInside", "Inside the pillar (noclip)", "dPillarInside",
-            "Stands inside the pillar column itself instead of on its step.", function() RX._pillars = nil end)
-        box:AddSlider("DLeaveWave", {
-            Text = "Leave at wave (0 = never)",
-            Default = S.dLeaveWave, Min = 0, Max = 100, Rounding = 0,
-            Callback = function(v) S.dLeaveWave = math.floor(tonumber(v) or 0); RX.savePrefs() end,
+            end,
         })
-        box:AddSlider("DLeaveHp", {
-            Text = "Leave below % health (0 = never)",
-            Default = S.dLeaveHp, Min = 0, Max = 90, Rounding = 0,
-            Callback = function(v) S.dLeaveHp = math.floor(tonumber(v) or 0); RX.savePrefs() end,
-        })
-    elseif mode == "Reaper King" then
-        box:AddDropdown("ReaperDiff", {
-            Text = "Difficulty",
-            Values = { "Normal", "Nightmare", "Death" },
-            Default = ({ "Normal", "Nightmare", "Death" })[math.clamp(S.reaperDiff, 1, 3)],
-            Callback = function(v) S.reaperDiff = table.find({ "Normal", "Nightmare", "Death" }, tostring(v)) or 1; RX.savePrefs() end,
-        })
-    end
-    if mode == "Void Dragon" or mode == "Reaper King" or mode == "Hollow Miner" then
-        box:AddSlider("BossArc_" .. mode:gsub(" ", ""), {
-            Text = "Bow aim lift",
-            Default = math.floor(S.bossArc * 100), Min = 0, Max = 40, Rounding = 0,
-            Callback = function(v) S.bossArc = (tonumber(v) or 12) / 100; RX.savePrefs() end,
-        })
-    end
-    local rows = {}
-    if wt.shop then
-        local shopBox = UI:ControlBox(tab, "Left", RX.SHOP_TITLES[wt.shop], "shopping-cart")
-        RX.addShopBuy(shopBox, wt.shop)
-    end
-    local st = UI:StatusBox(tab, "Right", mode, "activity")
-    rows.status = UI.Row(st, { Label = "Status", Value = "—", Last = not wt.shop })
-    if wt.shop then
-        rows.shop = UI.Row(st, { Label = RX.SHOP_TITLES[wt.shop], Value = "—" })
-        rows.buys = UI.Row(st, { Label = "Purchases", Value = "0", Last = true })
-    end
-    ui.worldTabs[mode] = rows
+        if mode == "Dungeon" then
+            ui.dPillar = toggle(box, "DPillar", "Fight from the pillars", "dPillar",
+                "Parks at the pillars: mobs cannot reach you there, you still hit them. Moves to the pillar nearest the mobs.")
+            ui.dPillarInside = toggle(box, "DPillarInside", "Inside the pillar (noclip)", "dPillarInside",
+                "Stands inside the pillar column itself instead of on its step.", function() RX._pillars = nil end)
+            box:AddSlider("DLeaveWave", {
+                Text = "Leave at wave (0 = never)",
+                Default = S.dLeaveWave, Min = 0, Max = 100, Rounding = 0,
+                Callback = function(v) S.dLeaveWave = math.floor(tonumber(v) or 0); RX.savePrefs() end,
+            })
+            box:AddSlider("DLeaveHp", {
+                Text = "Leave below % health (0 = never)",
+                Default = S.dLeaveHp, Min = 0, Max = 90, Rounding = 0,
+                Callback = function(v) S.dLeaveHp = math.floor(tonumber(v) or 0); RX.savePrefs() end,
+            })
+        elseif mode == "Reaper King" then
+            box:AddDropdown("ReaperDiff", {
+                Text = "Difficulty",
+                Values = { "Normal", "Nightmare", "Death" },
+                Default = ({ "Normal", "Nightmare", "Death" })[math.clamp(S.reaperDiff, 1, 3)],
+                Callback = function(v) S.reaperDiff = table.find({ "Normal", "Nightmare", "Death" }, tostring(v)) or 1; RX.savePrefs() end,
+            })
+        end
+        if mode == "Void Dragon" or mode == "Reaper King" or mode == "Hollow Miner" then
+            box:AddSlider("BossArc_" .. mode:gsub(" ", ""), {
+                Text = "Bow aim lift",
+                Default = math.floor(S.bossArc * 100), Min = 0, Max = 40, Rounding = 0,
+                Callback = function(v) S.bossArc = (tonumber(v) or 12) / 100; RX.savePrefs() end,
+            })
+        end
+        local rows = {}
+        if wt.shop then
+            local shopBox = UI:ControlBox(tab, "Left", RX.SHOP_TITLES[wt.shop], "shopping-cart")
+            RX.addShopBuy(shopBox, wt.shop)
+        end
+        local st = UI:StatusBox(tab, "Right", mode, "activity")
+        rows.status = UI.Row(st, { Label = "Status", Value = "—", Last = not wt.shop })
+        if wt.shop then
+            rows.shop = UI.Row(st, { Label = RX.SHOP_TITLES[wt.shop], Value = "—" })
+            rows.buys = UI.Row(st, { Label = "Purchases", Value = "0", Last = true })
+        end
+        ui.worldTabs[mode] = rows
+    end)
 end
 
 RX.tabCfg = Window:AddTab("Config", "settings")
-RX.boxMenu = UI:ControlBox(RX.tabCfg, "Left", "Menu", "monitor")
-RX.boxMenu:AddLabel("Toggle UI"):AddKeyPicker("MenuKeybind", { Default = "RightControl", NoUI = true, Text = "Toggle UI", Mode = "Toggle" })
-ui.antiAfk = toggle(RX.boxMenu, "AntiAfk", "Anti AFK", "antiAfk")
-ui.quiet = toggle(RX.boxMenu, "Quiet", "Quiet Mode", "quiet", "Hides the chat lines and banners the automation causes (sales, claims, ranks).",
-    function(v) if v then pcall(RX.quietOn) end end)
-RX.boxMenu:AddButton({ Text = "Unload", Risky = true, Func = function() RX.unload() end })
-do
+RX.tryBox("Menu", function()
+    RX.boxMenu = UI:ControlBox(RX.tabCfg, "Left", "Menu", "monitor")
+    RX.boxMenu:AddLabel("Toggle UI"):AddKeyPicker("MenuKeybind", { Default = "RightControl", NoUI = true, Text = "Toggle UI", Mode = "Toggle" })
+    ui.antiAfk = toggle(RX.boxMenu, "AntiAfk", "Anti AFK", "antiAfk")
+    ui.quiet = toggle(RX.boxMenu, "Quiet", "Quiet Mode", "quiet", "Hides the chat lines and banners the automation causes (sales, claims, ranks).",
+        function(v) if v then pcall(RX.quietOn) end end)
+    RX.boxMenu:AddButton({ Text = "Unload", Risky = true, Func = function() RX.unload() end })
+end)
+RX.tryBox("Config managers", function()
     local ThemeManager, SaveManager = Library.ThemeManager, Library.SaveManager
     ThemeManager:SetLibrary(Library)
     SaveManager:SetLibrary(Library)
@@ -3802,7 +3840,7 @@ do
     SaveManager:SetFolder("FrutuosoHUB/" .. tostring(game.PlaceId))
     SaveManager:BuildConfigSection(RX.tabCfg)
     ThemeManager:ApplyToTab(RX.tabCfg)
-end
+end)
 
 --// ===================== LABELS =====================
 function RX.refreshLabels()
@@ -3990,7 +4028,7 @@ end
 RX.control.OnInvoke = function(cmd, arg)
     if cmd == "Status" then
         return {
-            placeId = game.PlaceId, status = S.status, last = S.last, lastErr = S.lastErr, labelErr = S.labelErr,
+            placeId = game.PlaceId, status = S.status, last = S.last, lastErr = S.lastErr, labelErr = S.labelErr, boxErr = S.boxErr,
             coins = RX.stat("Coins"), blocks = RX.stat("Blocks"), rankIndex = RX.attr("RankIndex", 1),
             mined = S.mined, sold = S.sold, ranks = S.ranks, pickBuys = S.pickBuys, mineBuys = S.mineBuys,
             pets = S.pets, gap = RX.gap(), kills = S.kills, dropsSold = S.dropsSold, signSells = S.signSells,
