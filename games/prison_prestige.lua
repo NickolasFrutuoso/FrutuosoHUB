@@ -138,6 +138,7 @@ local S = {
     pickOrder = { "Speed", "Fortune", "TokenDetector", "Perks" },
     autoMineUp = false,
     autoMerchant = true,       -- buys every Traveling Merchant boost while he is at spawn (up to LIMIT each)
+    useBank = true,            -- prestige: coins above its price go to /bank first (deposit only, never withdraws)
     autoPickPrestige = true,   -- pickaxe "Prestige All" whenever the pickaxe level allows it
     autoMineLetter = true,     -- always select the best unlocked Mine Letter (highest rank/prestige)
     -- rewards
@@ -172,7 +173,7 @@ local S = {
 local PREF_KEYS = { "autoMine", "blocksPerSec", "reach", "followBlocks", "autoSell", "sellAt",
     "autoRank", "keepCoins", "autoPrestige", "autoPick", "pickOrder", "autoMineUp", "autoClaim", "autoPets",
     "keepTokens", "autoWear", "wearBy", "antiAfk", "mineWhere", "fleeHp", "autoKill", "onlyMine", "autoSword",
-    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoMineLetter", "autoPickPrestige", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
+    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoMineLetter", "autoPickPrestige", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
     "worldMode", "buySel", "dLeaveWave", "dLeaveHp", "dPillar", "dPillarInside", "buy_essence", "buy_void", "buy_souls", "buy_ember", "buy_dungeon", "reaperDiff", "bossArc" }
 local PREF_FILE = "FrutuosoPrisonPrestige/prefs_v1.json"
 
@@ -836,6 +837,23 @@ function RX.sellTick()
     RX.sellNow(used .. " slots")
 end
 
+-- /bank (Action "Bank", "deposit"|"withdraw", amount): money in it survives a prestige. Measured:
+-- plain digit strings work and the Bank attribute updates within ~1 s
+function RX.bankMove(kind, amount)
+    amount = math.floor(tonumber(amount) or 0)
+    if amount < 1 then return false end
+    local b0 = RX.attr("Bank", 0)
+    pcall(function() G.Action:FireServer("Bank", kind, string.format("%.0f", amount)) end)
+    local t = os.clock()
+    repeat task.wait(0.1) until RX.attr("Bank", 0) ~= b0 or os.clock() - t > 3
+    local moved = RX.attr("Bank", 0) ~= b0
+    if moved then
+        S.bankMoves = (S.bankMoves or 0) + 1
+        RX.say(string.format("bank %s %s", kind, RX.short and RX.short(amount) or tostring(amount)))
+    end
+    return moved
+end
+
 function RX.rankTick()
     if not S.autoRank then return end
     local now = os.clock()
@@ -864,10 +882,29 @@ function RX.prestigeTick()
     if now < S.nextPrestige or RX.attr("RankIndex", 1) < 26 then return end
     S.nextPrestige = now + 5
     local need, price, mined = RX.prestigeInfo()
-    if need and price and mined and mined >= need and RX.stat("Coins") >= price then
-        pcall(function() G.Action:FireServer("Perk", "prestigego", "") end)
-        RX.say("prestige " .. (RX.attr("Prestige", 0) + 1))
+    if not (need and price and mined and mined >= need) then return end
+    if RX.stat("Coins") < price then return end
+    -- a prestige wipes the coins: everything above the price goes to the bank first (only deposits)
+    if S.useBank then
+        local spare = RX.stat("Coins") - math.ceil(price) - 1000
+        if spare >= 1e6 then RX.bankMove("deposit", spare) end
+        if RX.stat("Coins") < price then return end
     end
+    local p0 = RX.attr("Prestige", 0)
+    pcall(function() G.Action:FireServer("Perk", "prestigego", "") end)
+    RX.say("prestige " .. (p0 + 1))
+    -- the game pops its Prestige menu (PPPrisonMenu chest) open after a prestige; closeScreen does not
+    -- touch it, ClientState.closePrisonMenu does (measured). Keep it shut for a few seconds
+    task.spawn(function()
+        local t = os.clock()
+        while os.clock() - t < 6 do
+            pcall(function()
+                local CS = G.ClientState
+                if CS and type(CS.prisonMenuOpen) == "function" and CS.prisonMenuOpen() then CS.closePrisonMenu() end
+            end)
+            task.wait(0.1)
+        end
+    end)
 end
 
 
@@ -3425,7 +3462,7 @@ local Window = Library:CreateWindow({
     Resizable = true,
     ToggleKeybind = Enum.KeyCode.RightControl,
 })
-Window:SetVersion("v0.4.2")
+Window:SetVersion("v0.4.3")
 pcall(function() Library:SetToggleButtonVisible(true) end) -- the F circle that reopens the minimized window
 Window:AddHomeTab({
     Username = P.DisplayName,
@@ -3533,6 +3570,8 @@ RX.tryBox("Sell & Rank", function()
     ui.autoRank = toggle(RX.boxSell, "AutoRank", "Auto Rank Up", "autoRank")
     ui.autoPrestige = toggle(RX.boxSell, "AutoPrestige", "Auto Prestige", "autoPrestige",
         "At Rank Z with the blocks and coins needed. Resets your rank and coins.")
+    ui.useBank = toggle(RX.boxSell, "UseBank", "Use Bank", "useBank",
+        "Before a prestige the coins above its price go to /bank (bank money survives a prestige). Only deposits: it never takes money out of the bank.")
     ui.keepCoins = amountInput(RX.boxSell, "KeepCoins", "Keep Coins", "keepCoins", "ex: 1M")
     UI.ButtonRow(RX.boxSell, {
         { Text = "Sell Now", Func = function() RX.sellNow("manual") end },
