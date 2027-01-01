@@ -165,7 +165,10 @@ local S = {
     chestRate = 0, chestLastDone = 0, chestWatch = false, chestAbort = false, chestBlocked = false,
     useSellWand = false, wandSales = 0, wandChestPos = {}, wandRestocks = 0,
     floorHop = true, floorHopAt = 0, floorSpots = {}, floorHops = 0,
-    worldMode = "Off", worldBusy = false, buySel = {}, dLeaveWave = 0, dLeaveHp = 50, dPillar = true, dPillarInside = true, reaperDiff = 1, bossArc = 0.12,
+    worldMode = "Off", worldBusy = false, buySel = {}, dLeaveWave = 0, dLeaveHp = 50, dPillar = true, dPillarInside = true,
+    -- "Pillars (rotate)" moves between the pillars; "Saved spot" parks at one spot (offset from the dungeon's pivot).
+    -- Default spot: inside the base of a pillar where no mob reached Nickolas (measured Dec 31, wave 14, full hp)
+    dSpotMode = "Pillars (rotate)", dSaved = { 86.35, -44.07, 13.55 }, reaperDiff = 1, bossArc = 0.12,
     buy_essence = false, buy_void = false, buy_souls = false, buy_dungeon = false,
     autoAdmin = false, adminOn = false, adminNext = 0, adminSpawnAt = 0, adminScanAt = 0, adminMined = 0,
     repairs = 0, nextRepair = 0, killPos = false, collecting = false, nextCollect = 0, collected = 0, mobHit = setmetatable({}, { __mode = "k" }),
@@ -185,7 +188,7 @@ local PREF_KEYS = { "autoMine", "blocksPerSec", "reach", "followBlocks", "autoSe
     "autoRank", "keepCoins", "autoPrestige", "autoPick", "pickOrder", "autoMineUp", "autoClaim", "autoPets",
     "keepTokens", "autoWear", "wearBy", "antiAfk", "mineWhere", "fleeHp", "autoKill", "onlyMine", "autoSword",
     "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoMinions", "autoBlackMarket", "autoKeys", "keyMin", "autoSpawnerBuy", "spawnerPack", "autoMineLetter", "autoPickPrestige", "autoMaster", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
-    "worldMode", "buySel", "dLeaveWave", "dLeaveHp", "dPillar", "dPillarInside", "buy_essence", "buy_void", "buy_souls", "buy_dungeon", "reaperDiff", "bossArc" }
+    "worldMode", "buySel", "dLeaveWave", "dLeaveHp", "dPillar", "dPillarInside", "dSpotMode", "dSaved", "buy_essence", "buy_void", "buy_souls", "buy_dungeon", "reaperDiff", "bossArc" }
 -- one settings file per Roblox account: two accounts on the same PC used to share (and overwrite) one file
 local PREF_FILE = "FrutuosoPrisonPrestige/prefs_v1_" .. tostring(P.UserId) .. ".json"
 
@@ -590,6 +593,37 @@ function RX.ownMineGrid()
     end
 end
 
+-- the same geometry for any mine whose blocks carry Grid (Void, Essence, a visited plot): the depth and size are
+-- the deepest layer / widest column ever seen there (kept per mine, the bottom layers may already be gone)
+function RX.mineGridFor(id)
+    if not id then return nil end
+    if id == "plot_" .. tostring(P.UserId) then return RX.ownMineGrid() end
+    local folder = RX.blocksFolder()
+    if not folder then return nil end
+    S.gridSeen = S.gridSeen or {}
+    local seen = S.gridSeen[id] or { depth = 0, size = 0 }
+    S.gridSeen[id] = seen
+    local ref, rgx, rgy, rgz
+    for _, b in ipairs(RX.blockList(folder)) do
+        if b:IsA("BasePart") and b:GetAttribute("MineId") == id then
+            local gx, gy, gz = tostring(b:GetAttribute("Grid") or ""):match("^(%d+),(%d+),(%d+)$")
+            gx, gy, gz = tonumber(gx), tonumber(gy), tonumber(gz)
+            if gx then
+                if gy > seen.depth then seen.depth = gy end
+                if gx > seen.size then seen.size = gx end
+                if gz > seen.size then seen.size = gz end
+                ref, rgx, rgy, rgz = b, gx, gy, gz
+            end
+        end
+    end
+    if not ref or seen.depth < 2 or seen.size < 6 then return nil end
+    local c = RX.CELL
+    local topY = ref.Position.Y + (rgy - 1) * c
+    local bottomY = topY - (seen.depth - 1) * c
+    return { own = id, x0 = ref.Position.X - (rgx - 1) * c, z0 = ref.Position.Z - (rgz - 1) * c,
+        size = seen.size, depth = seen.depth, bottomY = bottomY, topY = topY }
+end
+
 -- standing on the mine floor (below the bottom ore layer's centre, inside the mine's footprint)
 function RX.atMineFloor(root, g)
     local p = root.Position
@@ -631,8 +665,14 @@ function RX.floorHop(root, g)
 end
 
 function RX.mineHere(root, now)
-    if S.floorHop and S.mineWhere == "My Mine" and now >= S.floorHopAt then
-        local g = RX.ownMineGrid()
+    if S.floorHop and now >= S.floorHopAt and now >= (S.floorCheckAt or 0) then
+        S.floorCheckAt = now + 0.8   -- the checks scan every block: not on every 0.1 s mining tick
+        -- your own mine, the Void/Essence mines and a visited plot: on the floor, jump to a fresh spot on top
+        local id = RX.currentMineId(root)
+        local own = "plot_" .. tostring(P.UserId)
+        local okMine = id and (id == own or id == "void" or id == "essence"
+            or (S.mineWhere == "Visitor Mine" and tostring(id):find("^plot_")))
+        local g = okMine and RX.mineGridFor(id) or nil
         if g and RX.atMineFloor(root, g) then
             S.floorHopAt = now + 2
             if RX.floorHop(root, g) then
@@ -2559,7 +2599,7 @@ function RX.spawnerTick()
     if orphan then
         local on = tonumber(orphan:GetAttribute("Stack")) or 1
         local up = RX.spawnerUpCost(tonumber(orphan:GetAttribute("Level")) or 1, on)
-        if not up or RX.attr("Bank", 0) + RX.stat("Coins") < up * 1.02 or RX.freeSlots() < 2 then return end
+        if not up or RX.attr("Bank", 0) + RX.stat("Coins") < up * 1.02 then return end
         RX.spawnerCycle(on, up, orphan)
         return
     end
@@ -2573,7 +2613,6 @@ function RX.spawnerTick()
     local n = math.clamp(math.floor(tonumber(S.spawnerPack) or RX.SPAWNER.pack), 1, 64)
     local cost, toks = RX.spawnerCost(n)
     if not cost or RX.attr("Tokens", 0) < toks or RX.attr("Bank", 0) < cost * 1.02 then return end
-    if RX.freeSlots() < 3 then return end
     RX.spawnerCycle(n, cost)
 end
 
@@ -2595,7 +2634,16 @@ function RX.spawnerCycle(n, cost, orphan)
             local mob, st0 = RX.SPAWNER.mob, tonumber(big:GetAttribute("Stack")) or 1
             task.wait(0.5)   -- let any tick in progress finish
             -- a full inventory makes the shop refuse the purchase without a word (measured)
-            assert(RX.freeSlots() >= 2, "inventory full")
+            -- measured on the main account: mining fills the 36 slots between two sales, so the bag is nearly always
+            -- full when the cycle starts. Mining is paused now: sell what is in the bag (own plot) and wait for room
+            for _ = 1, 4 do
+                if RX.freeSlots() >= 3 then break end
+                pcall(function() G.Action:FireServer("SellAll") end)
+                pcall(RX.sellDrops, "spawner cycle")
+                local t = os.clock()
+                repeat task.wait(0.2) until RX.freeSlots() >= 3 or os.clock() - t > 2.5
+            end
+            assert(RX.freeSlots() >= 2, "inventory full (sell failed - are you in your own mine?)")
             local _, already = RX.bagSlot("spawner_" .. mob)
             already = already or 0
             -- the cycle's money comes out of the bank (+2% margin); whatever is not spent goes back at the end
@@ -3353,6 +3401,31 @@ function RX.dungeonPillarSpots()
     return S.dPillarInside and #cores > 0 and cores or spots
 end
 
+-- the dungeon model whose pivot the saved spot is measured from
+function RX.dungeonModel()
+    local folder = workspace:FindFirstChild("PPDungeons")
+    for _, c in ipairs(folder and folder:GetChildren() or {}) do
+        if c:IsA("Model") and c:FindFirstChild("Blocks") then return c end
+    end
+end
+
+function RX.dungeonSavedSpot()
+    local dun, o = RX.dungeonModel(), S.dSaved
+    if not dun or type(o) ~= "table" or not tonumber(o[1]) then return nil end
+    return dun:GetPivot().Position + Vector3.new(tonumber(o[1]), tonumber(o[2]), tonumber(o[3]))
+end
+
+function RX.dungeonSaveHere()
+    local dun, root = RX.dungeonModel(), RX.root()
+    if not dun or not root then RX.say("dungeon: go inside the dungeon first"); return end
+    local r = root.Position - dun:GetPivot().Position
+    S.dSaved = { math.floor(r.X * 100 + 0.5) / 100, math.floor(r.Y * 100 + 0.5) / 100, math.floor(r.Z * 100 + 0.5) / 100 }
+    S.dSpotMode = "Saved spot"
+    pcall(function() ui.dSpotMode:SetValue("Saved spot") end)
+    RX.savePrefs()
+    RX.say(string.format("dungeon: spot saved (%.1f, %.1f, %.1f from the dungeon centre)", r.X, r.Y, r.Z))
+end
+
 function RX.dungeonStep(root, now)
     RX.dungeonHook()
     local R = G.PP:FindFirstChild("Dungeon")
@@ -3455,6 +3528,27 @@ function RX.dungeonStep(root, now)
                     end
                 end
             end
+        end
+    end
+    -- saved spot: stand there the whole run and hit whatever comes in reach
+    if S.dSpotMode == "Saved spot" then
+        local spot = RX.dungeonSavedSpot()
+        if spot then
+            if (root.Position - spot).Magnitude > 3 and now >= (S.dMoveAt or 0) then
+                S.dMoveAt = now + 1
+                RX.tp(spot)
+            end
+            S.dPin, S.dPinPillar = nil, false
+            local n = 0
+            for _, m in ipairs(RX.dungeonMobs()) do
+                n = n + 1
+                if (m:GetPivot().Position - root.Position).Magnitude <= RX.D_RANGE + 0.3 and now >= (S.mobHit[m] or 0) then
+                    S.mobHit[m] = now + 0.5
+                    pcall(function() G.Mine:FireServer("attack", m) end)
+                end
+            end
+            S.status = string.format("dungeon: saved spot  ·  wave %d  ·  %d mobs  ·  %.0f%% hp", wave, n, hpPct)
+            return
         end
     end
     local best, bd = nil, math.huge
@@ -4579,6 +4673,16 @@ for _, wt in ipairs(RX.WORLD_TABS) do
                 "Parks at the pillars: mobs cannot reach you there, you still hit them. Moves to the pillar nearest the mobs.")
             ui.dPillarInside = toggle(box, "DPillarInside", "Inside the pillar (drop to the floor)", "dPillarInside",
                 "Stands inside the pillar column itself instead of on its step.", function() RX._pillars = nil end)
+            ui.dSpotMode = box:AddDropdown("DSpotMode", {
+                Text = "Where to fight",
+                Values = { "Pillars (rotate)", "Saved spot" },
+                Default = S.dSpotMode,
+                Callback = function(v) S.dSpotMode = tostring(v); RX.savePrefs() end,
+            })
+            pcall(function()
+                box:AddButton({ Text = "Save My Position Here", Tooltip = "Stand where the mobs cannot hurt you, press it, and the dungeon farm parks there every run.",
+                    Func = function() RX.dungeonSaveHere() end })
+            end)
             box:AddSlider("DLeaveWave", {
                 Text = "Leave at wave (0 = never)",
                 Default = S.dLeaveWave, Min = 0, Max = 100, Rounding = 0,
