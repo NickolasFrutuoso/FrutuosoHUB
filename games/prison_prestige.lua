@@ -140,6 +140,7 @@ local S = {
     autoPick = true,
     pickOrder = { "Speed", "Fortune", "TokenDetector", "Perks" },
     autoMineUp = false,
+    abOffByScript = false,     -- the spawner cycle turned the abilities off and must turn them back on
     autoSpawnerBuy = true,
     spawnerPack = 64,          -- how many Bedrock Golem spawners per cycle (1..64)
      -- 64 Bedrock Golem spawners at a time, paid from the bank, levelled to 6 and merged
@@ -187,7 +188,7 @@ local S = {
 local PREF_KEYS = { "autoMine", "blocksPerSec", "reach", "followBlocks", "autoSell", "sellAt",
     "autoRank", "keepCoins", "autoPrestige", "autoPick", "pickOrder", "autoMineUp", "autoClaim", "autoPets",
     "keepTokens", "autoWear", "wearBy", "antiAfk", "mineWhere", "fleeHp", "autoKill", "onlyMine", "autoSword",
-    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoMinions", "autoBlackMarket", "autoKeys", "keyMin", "autoSpawnerBuy", "spawnerPack", "autoMineLetter", "autoPickPrestige", "autoMaster", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
+    "autoDrops", "autoKits", "autoRepair", "autoCollect", "autoChests", "chestEvery", "chestTarget", "chestMax", "quiet", "autoMerchant", "autoMinions", "autoBlackMarket", "autoKeys", "keyMin", "autoSpawnerBuy", "spawnerPack", "abOffByScript", "autoMineLetter", "autoPickPrestige", "autoMaster", "useBank", "useSellWand", "wandChestPos", "autoAdmin", "floorHop",
     "worldMode", "buySel", "dLeaveWave", "dLeaveHp", "dPillar", "dPillarInside", "dSpotMode", "dSaved", "buy_essence", "buy_void", "buy_souls", "buy_dungeon", "reaperDiff", "bossArc" }
 -- one settings file per Roblox account: two accounts on the same PC used to share (and overwrite) one file
 local PREF_FILE = "FrutuosoPrisonPrestige/prefs_v1_" .. tostring(P.UserId) .. ".json"
@@ -2559,6 +2560,21 @@ function RX.holdSlotOf(match)
     return tostring(P:GetAttribute("Held") or ""):find(match) ~= nil
 end
 
+-- the game's "All Abilities" switch (MC.Remotes.Setting "AbilitiesOff" toggles the player attribute AbilitiesOff).
+-- Turned back on only when this script turned it off (also after a crash/reload: S.abOffByScript is saved)
+function RX.abilitiesRestore()
+    if not S.abOffByScript then return end
+    if P:GetAttribute("AbilitiesOff") == true then
+        pcall(function() game:GetService("ReplicatedStorage").MC.Remotes.Setting:FireServer("AbilitiesOff") end)
+        local t = os.clock()
+        repeat task.wait(0.2) until P:GetAttribute("AbilitiesOff") ~= true or os.clock() - t > 4
+    end
+    if P:GetAttribute("AbilitiesOff") ~= true then
+        S.abOffByScript = false
+        RX.savePrefs()
+    end
+end
+
 -- a block of ours below level 6 (a cycle stopped after placing): finished first, before buying more
 function RX.spawnerOrphan(big)
     local folder = big and big.Parent
@@ -2588,6 +2604,8 @@ end
 
 -- runs from the main loop, between two ticks: no other routine is half-way through a teleport or a payment
 function RX.spawnerTick()
+    -- a cycle cut short (crash, rejoin, reload) left the abilities off: turn them back on
+    if S.abOffByScript and not S.spawnerBusy then pcall(RX.abilitiesRestore) end
     if not S.autoSpawnerBuy or S.spawnerBusy or S.chestBusy or S.adminOn or S.worldBusy then return end
     if S.adminWaiting or S.bossFinish or S.collecting or S.chestHome or os.clock() < (S.signBusyUntil or 0) then return end
     local now = os.clock()
@@ -2634,14 +2652,25 @@ function RX.spawnerCycle(n, cost, orphan)
             local mob, st0 = RX.SPAWNER.mob, tonumber(big:GetAttribute("Stack")) or 1
             task.wait(0.5)   -- let any tick in progress finish
             -- a full inventory makes the shop refuse the purchase without a word (measured)
-            -- measured on the main account: mining fills the 36 slots between two sales, so the bag is nearly always
-            -- full when the cycle starts. Mining is paused now: sell what is in the bag (own plot) and wait for room
-            for _ = 1, 4 do
+            -- measured on the main account: the pickaxe abilities set each other off (the blocks one breaks can fire
+            -- the next), so the bag keeps filling even with mining paused. Turn every ability off for the cycle (the
+            -- game's own "All Abilities" switch), let the running ones end, then sell and wait for room
+            if P:GetAttribute("AbilitiesOff") ~= true then
+                pcall(function() game:GetService("ReplicatedStorage").MC.Remotes.Setting:FireServer("AbilitiesOff") end)
+                local t = os.clock()
+                repeat task.wait(0.2) until P:GetAttribute("AbilitiesOff") == true or os.clock() - t > 4
+                if P:GetAttribute("AbilitiesOff") == true then
+                    S.abOffByScript = true
+                    RX.savePrefs()
+                end
+                task.wait(3)   -- abilities already running finish breaking their blocks
+            end
+            for _ = 1, 8 do
                 if RX.freeSlots() >= 3 then break end
                 pcall(function() G.Action:FireServer("SellAll") end)
                 pcall(RX.sellDrops, "spawner cycle")
                 local t = os.clock()
-                repeat task.wait(0.2) until RX.freeSlots() >= 3 or os.clock() - t > 2.5
+                repeat task.wait(0.2) until RX.freeSlots() >= 3 or os.clock() - t > 2
             end
             assert(RX.freeSlots() >= 2, "inventory full (sell failed - are you in your own mine?)")
             local _, already = RX.bagSlot("spawner_" .. mob)
@@ -2765,6 +2794,8 @@ function RX.spawnerCycle(n, cost, orphan)
             local spare = RX.stat("Coins") - pocket
             if spare >= 1000 then RX.bankMove("deposit", spare) end
         end)
+        -- abilities back on (only if this script turned them off)
+        pcall(RX.abilitiesRestore)
         pcall(function() RX.holdSlotOf("pickaxe") end)
         if home then pcall(function() local r = RX.root(); if r then r.CFrame = home; r.AssemblyLinearVelocity = Vector3.zero end end) end
         pcall(function() G.ClientState.closePrisonMenu() end)
@@ -2866,6 +2897,7 @@ end
 RX.loadPrefs()
 -- a saved world that is gone from the game (Hollow Miner, Dec 31) falls back to Off
 if S.worldMode == "Hollow Miner" then S.worldMode = "Off" end
+
 S.startCoins, S.startBlocks = RX.stat("Coins"), RX.stat("Blocks")
 
 --// ===================== WORLDS: Essence Mine, Void Mine, Dungeons, shops =====================
